@@ -16976,6 +16976,7 @@ dependencies = [
  "menu",
  "node_runtime",
  "notifications",
+ "paths",
  "platform_title_bar",
  "pretty_assertions",
  "project",
