@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
 
       - name: Sync
-        uses: https://gitea.xetk.co.uk/xetk/ci-kit/upstream-sync@feat/24-upstream-sync
+        uses: https://gitea.xetk.co.uk/xetk-infra/ci-kit/upstream-sync@feat/24-upstream-sync
         with:
           upstream-url: https://github.com/zed-industries/zed.git
           sync-branch: sync/upstream-main-action
