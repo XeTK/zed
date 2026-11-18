@@ -44,7 +44,8 @@ jobs:
           GITEA_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
           git -c "http.extraheader=Authorization: token ${GITEA_TOKEN}" clone --quiet --depth 1 \
-            --branch "$CI_KIT_REF" https://gitea.xetk.co.uk/xetk-infra/ci-kit.git "$RUNNER_TEMP/ci-kit"
+            --branch "$CI_KIT_REF" https://gitea.xetk.co.uk/xetk-infra/ci-kit.git "$GITHUB_WORKSPACE/.ci-kit"
+          echo .ci-kit >>.git/info/exclude
 
       - name: Prepare (merge; no model)
         env:
@@ -58,17 +59,17 @@ jobs:
 
             - N/A
           SYNC_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
-        run: nix run "$RUNNER_TEMP/ci-kit#upstream-sync-prepare"
+        run: nix run "$GITHUB_WORKSPACE/.ci-kit#upstream-sync-prepare"
 
       - name: Rework (gateway key only; runs only on a conflict)
         env:
           SYNC_LLM_KEY: ${{ secrets.LITELLM_KEY }}
-          SYNC_PROMPT: ${{ runner.temp }}/ci-kit/upstream-sync/prompt.md
+          SYNC_PROMPT: ${{ github.workspace }}/.ci-kit/upstream-sync/prompt.md
           SYNC_NOTES: |
             Keep the fork-only behaviour: MCP thread control in crates/agent_ui and crates/cli,
             and the sidebar additions. Take upstream for everything else.
           SYNC_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
-        run: nix run "$RUNNER_TEMP/ci-kit#upstream-sync-claude"
+        run: nix run "$GITHUB_WORKSPACE/.ci-kit#upstream-sync-claude"
 
       - name: Publish (Gitea token; checks the result, pushes, opens the PR or the issue)
         if: ${{ !cancelled() }}
@@ -83,4 +84,4 @@ jobs:
 
             - N/A
           SYNC_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
-        run: nix run "$RUNNER_TEMP/ci-kit#upstream-sync-publish"
+        run: nix run "$GITHUB_WORKSPACE/.ci-kit#upstream-sync-publish"
