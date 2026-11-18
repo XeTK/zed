@@ -1,0 +1,51 @@
+# Trial of ci-kit's `upstream-sync` action (xetk-infra/ci-kit#24, issue #68). Manual only,
+# and a dry run unless you untick it: the daily `sync-upstream.yml` (ci/upstream-sync) stays
+# the live sync until this has proven itself. When a real run is wanted, it uses its own
+# branch (`sync/upstream-main-action`) so it cannot fight the daily sync's PR.
+#
+# Clean merge: no model. Conflict: headless Claude (through the lab LiteLLM gateway, key
+# LITELLM_KEY from the xetk user secrets) resolves it; the action only accepts a resolution
+# confined to the conflicted files, otherwise it opens the "sync blocked" issue.
+#
+# The action ref is the ci-kit PR branch while that PR is open; move it to `@v1` once merged.
+name: sync-upstream-action
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Read-only: report what would happen, push/open nothing, call no model"
+        type: boolean
+        default: true
+
+concurrency:
+  group: sync-upstream-action
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync with zed-industries/zed (ci-kit action)
+    runs-on: nixos-deploy
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync
+        uses: https://gitea.xetk.co.uk/xetk/ci-kit/upstream-sync@feat/24-upstream-sync
+        with:
+          upstream-url: https://github.com/zed-industries/zed.git
+          sync-branch: sync/upstream-main-action
+          gitea-token: ${{ secrets.SYNC_TOKEN }}
+          llm-key: ${{ secrets.LITELLM_KEY }}
+          dry-run: ${{ github.event.inputs.dry_run == 'true' }}
+          notes: |
+            Keep the fork-only behaviour: MCP thread control in crates/agent_ui and crates/cli,
+            and the sidebar additions. Take upstream for everything else.
+          pr-footer: |
+            Release Notes:
+
+            - N/A
