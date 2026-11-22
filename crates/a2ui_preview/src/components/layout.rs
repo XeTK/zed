@@ -128,7 +128,7 @@ pub struct DividerProps {
     pub axis: Axis,
 }
 
-fn invalid(spec: &ComponentSpec, prop: &str, message: String) -> ProtocolError {
+pub(crate) fn invalid(spec: &ComponentSpec, prop: &str, message: String) -> ProtocolError {
     ProtocolError::new(
         ErrorCode::ParseError,
         format!("{} {:?}, prop `{prop}`: {message}", spec.component, spec.id),
@@ -137,7 +137,7 @@ fn invalid(spec: &ComponentSpec, prop: &str, message: String) -> ProtocolError {
 
 /// Maps a text prop to one of `choices`. A missing prop takes `default`; any other
 /// text is an error, because silently falling back would hide a typo from the author.
-fn choice<T: Copy>(
+pub(crate) fn choice<T: Copy>(
     spec: &ComponentSpec,
     prop: &str,
     text: Option<String>,
@@ -160,7 +160,7 @@ fn choice<T: Copy>(
     }
 }
 
-fn non_negative(
+pub(crate) fn non_negative(
     spec: &ComponentSpec,
     prop: &str,
     value: Option<f64>,
