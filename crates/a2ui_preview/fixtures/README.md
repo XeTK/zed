@@ -6,8 +6,10 @@ are described here.
 - `minimal.a2ui.jsonl`: one `createSurface` with a column, a title and a bound text.
 - `flake-report.a2ui.jsonl`: the report from the spike mockup on #72, exported
   from its messages. Uses components from the CopilotKit catalog. Where the
-  mockup's `Stat` tones (`good`, `bad`, `neutral`) are not on the CopilotKit page,
-  they are the page's names (`positive`, `negative`, `default`) (#78).
+  mockup used a shape that the CopilotKit component pages do not list, the
+  fixture follows the pages (#78): `StatGroup` takes `items` with `label`,
+  `value`, `delta` and `trend`. The mockup's per-stat tones and sparkline are
+  not in those items, so they are dropped.
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`

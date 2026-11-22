@@ -1,5 +1,5 @@
 Feature: Report components
-  Stat shows a figure a report is built from.
+  Stat and StatGroup show the figures a report is built from.
 
   Scenario: A stat reads its label, value, delta and trend
     Given a stat with a label, a value, a delta and an up trend
@@ -11,7 +11,17 @@ Feature: Report components
     When the stat is parsed
     Then a "PARSE_ERROR" is reported for the tone
 
+  Scenario: A stat group has one entry per item
+    Given a stat group with two items
+    When the group is parsed
+    Then the group has two stats in the order listed
+
+  Scenario: A stat group item reads its value from the data model
+    Given a stat group whose item value is a binding to the data model
+    When the group is parsed
+    Then the item shows the bound value
+
   Scenario: Stats render without errors
-    Given a stat and a second stat with an icon
+    Given a stat group and a stat
     When they are rendered
     Then no error is reported
