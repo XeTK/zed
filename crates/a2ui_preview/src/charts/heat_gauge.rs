@@ -1,7 +1,9 @@
 //! `Heatmap` draws a grid of `{x, y, value}` cells. Each cell is shaded from the element
 //! background towards the theme's error colour, in proportion to its value.
 
-use gpui::{AnyElement, App, ElementId, FontWeight, Window, div};
+use std::f32::consts::PI;
+
+use gpui::{AnyElement, App, ElementId, FontWeight, Window, canvas, div, point, px};
 use serde_json::Value;
 use ui::Tooltip;
 use ui::prelude::*;
@@ -11,6 +13,7 @@ use crate::catalog::Catalog;
 use crate::charts::basic::{FORMATS, FormatName, format_of};
 use crate::charts::category_label;
 use crate::charts::format::{Format, format_value};
+use crate::charts::paint::paint_arc;
 use crate::components::layout::{choice, invalid, non_negative};
 use crate::components::report::{EmptyStateProps, empty_state};
 use crate::error::ProtocolError;
@@ -20,6 +23,7 @@ use crate::render_context::RenderContext;
 
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Heatmap", render_heatmap);
+    catalog.register("Gauge", render_gauge);
 }
 
 const CELL_HEIGHT: f32 = 18.0;
@@ -255,6 +259,132 @@ fn heatmap_grid(
         .into_any_element()
 }
 
+const GAUGE_WIDTH: f32 = 160.0;
+const GAUGE_STROKE: f32 = 14.0;
+const GAUGE_HEIGHT: f32 = GAUGE_WIDTH / 2.0 + GAUGE_STROKE;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaugeProps {
+    pub title: Option<String>,
+    pub label: Option<String>,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub format: Format,
+}
+
+/// Where `value` sits between `min` and `max`, from 0 to 1. The value is clamped first. A span
+/// that is not positive and finite gives 0, so the division never sees a zero span.
+pub fn gauge_fraction(value: f64, min: f64, max: f64) -> f32 {
+    let span = max - min;
+    if !value.is_finite() || !span.is_finite() || span <= 0.0 {
+        return 0.0;
+    }
+    ((value.clamp(min, max) - min) / span) as f32
+}
+
+/// <https://a2ui.open.bot/components/Gauge>. The page lists `min` and `max` without defaults.
+/// Here `min` defaults to 0, and `max` is required, because the arc needs a span above zero.
+pub fn parse_gauge_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<GaugeProps, ProtocolError> {
+    let value = context
+        .number(spec, "value")
+        .ok_or_else(|| invalid(spec, "value", "is required".to_string()))?;
+    let min = context.number(spec, "min").unwrap_or(0.0);
+    let max = context
+        .number(spec, "max")
+        .ok_or_else(|| invalid(spec, "max", "is required".to_string()))?;
+    if !min.is_finite() || !max.is_finite() || max <= min {
+        return Err(invalid(
+            spec,
+            "max",
+            format!("{max} must be greater than min {min}"),
+        ));
+    }
+    let format_text = context.string(spec, "format");
+    let format_name = choice(spec, "format", format_text, FORMATS, FormatName::Number)?;
+    Ok(GaugeProps {
+        title: context.string(spec, "title"),
+        label: context.string(spec, "label"),
+        value,
+        min,
+        max,
+        format: format_of(format_name),
+    })
+}
+
+/// <https://a2ui.open.bot/components/Gauge>
+pub fn render_gauge(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = match parse_gauge_props(spec, context) {
+        Ok(props) => props,
+        Err(error) => {
+            context.report(error);
+            return no_data_state();
+        }
+    };
+    let value_text = match format_value(props.value, &props.format) {
+        Ok(text) => text,
+        Err(error) => {
+            context.report(error);
+            String::new()
+        }
+    };
+    let fraction = gauge_fraction(props.value, props.min, props.max);
+    let track = cx.theme().colors().border;
+    let fill = Color::Accent.color(cx);
+    let dial = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let stroke = px(GAUGE_STROKE);
+            let radius = bounds.size.width / 2.0 - stroke / 2.0;
+            let center = point(
+                bounds.origin.x + bounds.size.width / 2.0,
+                bounds.origin.y + bounds.size.height - stroke / 2.0,
+            );
+            paint_arc(window, center, radius, PI, PI, stroke, track);
+            paint_arc(window, center, radius, PI, PI * fraction, stroke, fill);
+        },
+    )
+    .absolute()
+    .size_full();
+    let value_label = div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .text_center()
+        .child(
+            Label::new(value_text)
+                .size(LabelSize::Large)
+                .weight(FontWeight::BOLD),
+        );
+    let arc = div()
+        .relative()
+        .w(px(GAUGE_WIDTH))
+        .h(px(GAUGE_HEIGHT))
+        .child(dial)
+        .child(value_label);
+    v_flex()
+        .gap_1()
+        .when_some(props.title, |element, title| {
+            element.child(Label::new(title).weight(FontWeight::BOLD))
+        })
+        .child(v_flex().items_center().gap_0p5().child(arc).when_some(
+            props.label,
+            |column, label| {
+                column.child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+            },
+        ))
+        .into_any_element()
+}
+
 fn no_data_state() -> AnyElement {
     empty_state(EmptyStateProps {
         title: "No data".to_string(),
@@ -452,6 +582,84 @@ mod tests {
         let mut catalog = Catalog::new();
         register(&mut catalog);
         let errors = render_in_view(cx, surface, catalog, &["heat"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    fn parse_gauge_with(
+        component: Value,
+    ) -> (Result<GaugeProps, ProtocolError>, Vec<ProtocolError>) {
+        let surface = Surface::new("test");
+        let spec = ComponentSpec::from_value(component).expect("valid component");
+        let catalog = Catalog::new();
+        let mut context = RenderContext::new(&surface, &catalog);
+        let result = parse_gauge_props(&spec, &mut context);
+        (result, context.take_errors())
+    }
+
+    #[test]
+    fn scenario_a_gauge_reads_its_value_min_max_label_and_format() {
+        let (result, errors) = parse_gauge_with(json!({
+            "id": "gauge", "component": "Gauge", "title": "Runner load", "value": 11.4,
+            "min": 1, "max": 16, "label": "load avg", "format": "compact"
+        }));
+        let props = result.expect("valid gauge");
+        assert!(errors.is_empty());
+        assert_eq!(props.title.as_deref(), Some("Runner load"));
+        assert_eq!(props.label.as_deref(), Some("load avg"));
+        assert_eq!(props.value, 11.4);
+        assert_eq!(props.min, 1.0);
+        assert_eq!(props.max, 16.0);
+        assert_eq!(props.format, Format::Compact);
+    }
+
+    #[test]
+    fn scenario_a_gauge_needs_a_value_and_a_max_above_its_min() {
+        let cases = [
+            json!({"id": "gauge", "component": "Gauge", "max": 16}),
+            json!({"id": "gauge", "component": "Gauge", "value": 1}),
+            json!({"id": "gauge", "component": "Gauge", "value": 1, "max": 0}),
+            json!({"id": "gauge", "component": "Gauge", "value": 1, "max": -5}),
+            json!({"id": "gauge", "component": "Gauge", "value": 1, "min": 4, "max": 4}),
+        ];
+        for case in cases {
+            let (result, _) = parse_gauge_with(case.clone());
+            assert_eq!(
+                result.expect_err("invalid gauge").code,
+                crate::error::ErrorCode::ParseError,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_a_gauge_fills_to_its_value_and_is_clamped_to_its_range() {
+        assert_eq!(gauge_fraction(0.0, 0.0, 16.0), 0.0);
+        assert_eq!(gauge_fraction(4.0, 0.0, 16.0), 0.25);
+        assert_eq!(gauge_fraction(16.0, 0.0, 16.0), 1.0);
+        assert_eq!(gauge_fraction(-3.0, 0.0, 16.0), 0.0);
+        assert_eq!(gauge_fraction(40.0, 0.0, 16.0), 1.0);
+        assert_eq!(gauge_fraction(0.0, -10.0, 10.0), 0.5);
+        assert_eq!(gauge_fraction(f64::NAN, 0.0, 16.0), 0.0);
+        assert_eq!(gauge_fraction(5.0, 4.0, 4.0), 0.0);
+        assert_eq!(gauge_fraction(5.0, f64::MIN, f64::MAX), 0.0);
+    }
+
+    #[gpui::test]
+    fn scenario_gauges_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "gauge", "component": "Gauge", "title": "Runner load at failure",
+                   "value": 11.4, "max": 16, "label": "load avg"}),
+            json!({"id": "over", "component": "Gauge", "value": 40, "max": 16}),
+            json!({"id": "under", "component": "Gauge", "value": -2, "min": -4, "max": 16}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["gauge", "over", "under"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 }
