@@ -2,7 +2,9 @@
 //! plain data with no GPUI dependency, so the logic is tested without a window. Props are read
 //! through `RenderContext`, like every other component.
 
-use gpui::{AnyElement, App, Context, ElementId, Entity, FontWeight, Subscription, Window, div};
+use gpui::{
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Styled, Subscription, Window, div,
+};
 use serde_json::{Map, Value};
 use ui::{Button, Label, Table, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
@@ -61,6 +63,33 @@ const ALIGNS: &[(&str, Align)] = &[
     ("center", Align::Center),
     ("right", Align::Right),
 ];
+
+/// Where a column's text sits. Headers and cells both use it, so a right-aligned number column
+/// has a right-aligned heading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placement {
+    Start,
+    Center,
+    End,
+}
+
+impl Align {
+    pub fn placement(self) -> Placement {
+        match self {
+            Align::Left => Placement::Start,
+            Align::Center => Placement::Center,
+            Align::Right => Placement::End,
+        }
+    }
+}
+
+fn place<Element: Styled>(element: Element, placement: Placement) -> Element {
+    match placement {
+        Placement::Start => element,
+        Placement::Center => element.justify_center(),
+        Placement::End => element.justify_end(),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnProps {
@@ -524,11 +553,12 @@ pub fn render_data_table(
                 _ => None,
             };
             let sort_state = state.clone();
-            div()
+            let header = div()
                 .id(ElementId::from(format!(
                     "a2ui/{surface_id}/{}/sort/{index}",
                     spec.id
                 )))
+                .w_full()
                 .flex()
                 .items_center()
                 .gap_1()
@@ -542,8 +572,8 @@ pub fn render_data_table(
                 .child(Label::new(column.label.clone()).weight(FontWeight::BOLD))
                 .when_some(arrow, |this, icon| {
                     this.child(Icon::new(icon).size(IconSize::XSmall))
-                })
-                .into_any_element()
+                });
+            place(header, column.align.placement()).into_any_element()
         })
         .collect();
 
@@ -633,13 +663,9 @@ fn cell_element(context: &mut RenderContext, column: &ColumnProps, value: &Value
         ColumnFormat::Badge => Label::new(text.clone()).color(badge_tone(&text).color()),
         _ => Label::new(text),
     };
-    let cell = div().w_full().flex();
-    let cell = match column.align {
-        Align::Left => cell,
-        Align::Center => cell.justify_center(),
-        Align::Right => cell.justify_end(),
-    };
-    cell.child(label).into_any_element()
+    place(div().w_full().flex(), column.align.placement())
+        .child(label)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -990,6 +1016,23 @@ mod tests {
         );
         view.update_data(&keys(&["name"]), &[json!({"name": "a"})], 1);
         assert_eq!(view.sort(), None);
+    }
+
+    #[test]
+    fn scenario_a_numeric_column_header_is_right_aligned() {
+        assert_eq!(Align::Right.placement(), Placement::End);
+        assert_eq!(Align::Center.placement(), Placement::Center);
+        assert_eq!(Align::Left.placement(), Placement::Start);
+        let (result, _) = parse_with(
+            json!({
+                "id": "t", "component": "DataTable",
+                "columns": [{"key": "minutes", "format": "number", "align": "right"}],
+                "rows": []
+            }),
+            parse_data_table_props,
+        );
+        let props = result.expect("valid table");
+        assert_eq!(props.columns[0].align.placement(), Placement::End);
     }
 
     #[test]
