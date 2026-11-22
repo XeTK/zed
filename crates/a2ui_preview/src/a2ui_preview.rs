@@ -9,9 +9,13 @@ pub mod data_model;
 pub mod error;
 pub mod formatting;
 pub mod functions;
+pub mod preview_view;
 pub mod protocol;
 pub mod render_context;
 pub mod surface;
+
+use gpui::{App, actions};
+use workspace::Workspace;
 
 pub use catalog::{Catalog, RenderFn};
 pub use data_model::DataModel;
@@ -19,3 +23,23 @@ pub use error::{ErrorCode, ProtocolError};
 pub use protocol::{ComponentSpec, Envelope, ServerMessage, parse_envelope, parse_jsonl};
 pub use render_context::RenderContext;
 pub use surface::{Surface, SurfaceStore};
+
+actions!(
+    a2ui,
+    [
+        /// Opens a preview of the active A2UI file.
+        OpenPreview,
+        /// Opens a preview of the active A2UI file to the side of the current pane.
+        OpenPreviewToTheSide
+    ]
+);
+
+pub fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        let Some(window) = window else {
+            return;
+        };
+        preview_view::A2uiPreviewView::register(workspace, window, cx);
+    })
+    .detach();
+}

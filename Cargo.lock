@@ -7,14 +7,21 @@ name = "a2ui_preview"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "db",
+ "editor",
+ "fs",
  "gpui",
+ "language",
  "log",
+ "multi_buffer",
  "regex",
  "serde_json",
  "settings",
  "theme",
  "theme_settings",
  "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]
@@ -22953,6 +22960,7 @@ dependencies = [
 name = "zed"
 version = "1.22.0"
 dependencies = [
+ "a2ui_preview",
  "acp_thread",
  "acp_tools",
  "action_log",
