@@ -34,6 +34,9 @@ mod tests {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+            // The DataTable search box needs the editor factory, which is process-global and
+            // otherwise only set by whichever test happens to run `editor::init` first.
+            editor::init(cx);
         });
     }
 

@@ -45,7 +45,20 @@ pub struct ChartScales {
 impl ChartScales {
     /// Fits both axes to the data. With no points, both axes cover 0 to 1.
     pub fn fit(series: &[Series], plot: PlotArea) -> Self {
-        let ((x_low, x_high), (y_low, y_high)) = extent(series);
+        Self::fit_to(series, plot, false)
+    }
+
+    /// Like `fit`, but the y axis always reaches zero, so areas fill from the zero line.
+    pub fn fit_from_zero(series: &[Series], plot: PlotArea) -> Self {
+        Self::fit_to(series, plot, true)
+    }
+
+    fn fit_to(series: &[Series], plot: PlotArea, include_zero: bool) -> Self {
+        let ((x_low, x_high), (mut y_low, mut y_high)) = extent(series);
+        if include_zero {
+            y_low = y_low.min(0.0);
+            y_high = y_high.max(0.0);
+        }
         ChartScales {
             x: LinearScale {
                 domain: (x_low, x_high),
@@ -212,6 +225,16 @@ mod tests {
         assert_eq!(scales.y.domain, (0.0, 1.0));
         let (x, y) = scales.project(&Point { x: 0.5, y: 0.5 });
         assert!(x.is_finite() && y.is_finite());
+    }
+
+    #[test]
+    fn zero_based_scales_reach_zero_even_when_the_data_does_not() {
+        let data = [series("a", &[(0.0, 5.0), (10.0, 10.0)])];
+        assert_eq!(ChartScales::fit(&data, plot()).y.domain, (5.0, 10.0));
+        assert_eq!(
+            ChartScales::fit_from_zero(&data, plot()).y.domain,
+            (0.0, 10.0)
+        );
     }
 
     #[test]

@@ -51,6 +51,77 @@ pub fn group_series(data: &[Value]) -> Result<Vec<Series>, ProtocolError> {
     Ok(series)
 }
 
+/// Points whose `x` is a category label (text or a number), for bar charts. Each distinct label
+/// gets the next index, in first-appearance order, and a point's `x` becomes that index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Categories {
+    pub labels: Vec<String>,
+    pub series: Vec<Series>,
+}
+
+pub fn group_categories(data: &[Value]) -> Result<Categories, ProtocolError> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut series: Vec<Series> = Vec::new();
+    for item in data {
+        let Value::Object(fields) = item else {
+            return Err(expression_error(format!(
+                "a chart point must be an object, found {}",
+                kind(item)
+            )));
+        };
+        let label = category_label(fields)?;
+        let index = match labels.iter().position(|found| *found == label) {
+            Some(index) => index,
+            None => {
+                labels.push(label);
+                labels.len() - 1
+            }
+        };
+        let point = Point {
+            x: index as f64,
+            y: number_argument(fields, "y")?,
+        };
+        let name = optional_text_argument(fields, "series")?
+            .unwrap_or_default()
+            .to_string();
+        match series.iter_mut().find(|found| found.name == name) {
+            Some(found) => found.points.push(point),
+            None => series.push(Series {
+                name,
+                points: vec![point],
+            }),
+        }
+    }
+    Ok(Categories { labels, series })
+}
+
+fn category_label(fields: &Map<String, Value>) -> Result<String, ProtocolError> {
+    match fields.get("x") {
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(Value::Number(number)) => Ok(number.to_string()),
+        _ => Err(expression_error(
+            "a category point needs an `x` that is text or a number",
+        )),
+    }
+}
+
+/// Adds each series to the running total of the series before it, at the same `x`. A series
+/// with no point at some `x` adds nothing there.
+pub fn stack_series(series: &mut [Series]) {
+    let mut totals: Vec<(f64, f64)> = Vec::new();
+    for found in series.iter_mut() {
+        for point in found.points.iter_mut() {
+            match totals.iter_mut().find(|(x, _)| *x == point.x) {
+                Some((_, total)) => {
+                    *total += point.y;
+                    point.y = *total;
+                }
+                None => totals.push((point.x, point.y)),
+            }
+        }
+    }
+}
+
 fn parse_point(fields: &Map<String, Value>) -> Result<Point, ProtocolError> {
     Ok(Point {
         x: number_argument(fields, "x")?,
@@ -101,6 +172,64 @@ mod tests {
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].name, "");
         assert_eq!(series[0].points, vec![at(1.0, 1.0), at(2.0, 4.0)]);
+    }
+
+    #[test]
+    fn categories_are_indexed_in_first_appearance_order() {
+        let data = [
+            json!({"x": "tests", "y": 4, "series": "a"}),
+            json!({"x": "docs", "y": 2, "series": "a"}),
+            json!({"x": "tests", "y": 6, "series": "b"}),
+            json!({"x": 2024, "y": 1}),
+        ];
+        let categories = group_categories(&data).expect("valid points");
+        assert_eq!(categories.labels, ["tests", "docs", "2024"]);
+        assert_eq!(categories.series.len(), 3);
+        assert_eq!(categories.series[0].name, "a");
+        assert_eq!(
+            categories.series[0].points,
+            vec![at(0.0, 4.0), at(1.0, 2.0)]
+        );
+        assert_eq!(categories.series[1].points, vec![at(0.0, 6.0)]);
+        assert_eq!(categories.series[2].points, vec![at(2.0, 1.0)]);
+    }
+
+    #[test]
+    fn invalid_categories_are_expression_errors() {
+        let cases = [
+            json!(5),
+            json!({"y": 1}),
+            json!({"x": null, "y": 1}),
+            json!({"x": ["a"], "y": 1}),
+            json!({"x": "a"}),
+            json!({"x": "a", "y": 1, "series": 3}),
+        ];
+        for case in cases {
+            let error = group_categories(std::slice::from_ref(&case)).expect_err("invalid point");
+            assert_eq!(error.code, ErrorCode::ExpressionError, "{case}");
+        }
+    }
+
+    #[test]
+    fn stacking_adds_each_series_to_the_ones_before_it() {
+        let mut series = vec![
+            Series {
+                name: "a".into(),
+                points: vec![at(0.0, 1.0), at(1.0, 2.0)],
+            },
+            Series {
+                name: "b".into(),
+                points: vec![at(0.0, 10.0)],
+            },
+            Series {
+                name: "c".into(),
+                points: vec![at(1.0, 5.0)],
+            },
+        ];
+        stack_series(&mut series);
+        assert_eq!(series[0].points, vec![at(0.0, 1.0), at(1.0, 2.0)]);
+        assert_eq!(series[1].points, vec![at(0.0, 11.0)]);
+        assert_eq!(series[2].points, vec![at(1.0, 7.0)]);
     }
 
     #[test]
