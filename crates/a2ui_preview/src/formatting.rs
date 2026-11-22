@@ -1,13 +1,31 @@
-//! The formatting functions: `formatNumber`, `formatCurrency` and `pluralize`.
+//! The formatting functions: `formatString`, `formatNumber`, `formatCurrency`,
+//! `formatDate`, `pluralize` and `openUrl`.
 //!
 //! Output is deterministic and reads no locale data: separators are English (`,` and
-//! `.`) and currency symbols are fixed.
+//! `.`), currency symbols are fixed, and dates use English names.
 
+use std::fmt::Write as _;
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde_json::{Map, Value};
 
-use crate::binding::{expression_error, kind};
+use crate::binding::{Scope, expression_error, interpolate, kind};
 use crate::error::ProtocolError;
 use crate::functions::argument;
+
+/// `formatString(value: DynamicString)`. Each `${path}` is replaced with the value at that
+/// path, where `null` is empty text. `\${` is a literal `${`. Function calls inside `${...}`
+/// are not supported yet. Sources: catalog.json `formatString`
+/// (<https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>) and the
+/// implementation guide, section "formatString"
+/// (<https://github.com/google/A2UI/blob/main/catalogs/basic/v1/basic_catalog_implementation_guide.md>).
+pub(crate) fn format_string(
+    args: &Map<String, Value>,
+    scope: &Scope,
+) -> Result<Value, ProtocolError> {
+    let template = text_argument(args, "value")?;
+    interpolate(template, scope).map(Value::String)
+}
 
 /// `formatNumber(value: DynamicNumber, decimals?: DynamicNumber, grouping?: DynamicBoolean)`.
 /// Rounds to `decimals` places when given, otherwise prints the shortest exact form. `grouping`
@@ -64,6 +82,23 @@ pub(crate) fn format_currency(args: &Map<String, Value>) -> Result<Value, Protoc
     Ok(Value::String(format!("{sign}{prefix}{digits}")))
 }
 
+/// `formatDate(value: DynamicValue, format: DynamicString)`. `value` is ISO 8601: a date, or
+/// a date and time with or without an offset (the offset is kept as written, not converted).
+/// `format` is a Unicode TR35 pattern with these tokens from the catalog: yy, yyyy, MMMM,
+/// MMM, MM, M, dd, d, EEEE, EEE, E, HH, H, hh, h, mm, ss and a (AM/PM). Other letters are
+/// errors and other characters are copied through, so `%` is literal. Sources: catalog.json
+/// `formatDate` (<https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>)
+/// and the implementation guide, section "formatDate"
+/// (<https://github.com/google/A2UI/blob/main/catalogs/basic/v1/basic_catalog_implementation_guide.md>).
+pub(crate) fn format_date(args: &Map<String, Value>) -> Result<Value, ProtocolError> {
+    let datetime = parse_iso(text_argument(args, "value")?)?;
+    let strftime = strftime_for(text_argument(args, "format")?)?;
+    let mut output = String::new();
+    write!(output, "{}", datetime.format(&strftime))
+        .map_err(|_| expression_error("the date does not fit the format"))?;
+    Ok(Value::String(output))
+}
+
 /// `pluralize(value: DynamicNumber, zero?, one?, two?, few?, many?, other)`, all text.
 /// English rules: `zero` (when given) for 0, `one` for 1, `other` otherwise. A missing `one`
 /// falls back to `other`. `two`, `few` and `many` are accepted but never chosen, as English
@@ -82,6 +117,13 @@ pub(crate) fn pluralize(args: &Map<String, Value>) -> Result<Value, ProtocolErro
         _ => other,
     };
     Ok(Value::String(text.to_string()))
+}
+
+/// `openUrl(url)`. The catalog marks it `requiresUserActivation`, and the preview does not
+/// forward a user gesture yet, so this always fails. Sources: catalog.json `openUrl`
+/// (<https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>).
+pub(crate) fn open_url() -> Result<Value, ProtocolError> {
+    Err(expression_error("requires user activation"))
 }
 
 fn text_argument<'a>(args: &'a Map<String, Value>, name: &str) -> Result<&'a str, ProtocolError> {
@@ -166,17 +208,85 @@ fn group_thousands(text: &str) -> String {
     }
 }
 
+fn parse_iso(text: &str) -> Result<NaiveDateTime, ProtocolError> {
+    if let Ok(with_offset) = DateTime::parse_from_rfc3339(text) {
+        return Ok(with_offset.naive_local());
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"] {
+        if let Ok(datetime) = NaiveDateTime::parse_from_str(text, format) {
+            return Ok(datetime);
+        }
+    }
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .ok_or_else(|| expression_error(format!("{text:?} is not an ISO 8601 date")))
+}
+
+/// Turns the pattern's runs of one letter into `strftime` specifiers. `%` is escaped.
+fn strftime_for(pattern: &str) -> Result<String, ProtocolError> {
+    let mut output = String::new();
+    let mut letters = pattern.chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter.is_ascii_alphabetic() {
+            let mut run = letter.to_string();
+            while letters.peek() == Some(&letter) {
+                run.push(letter);
+                letters.next();
+            }
+            output.push_str(date_token(&run)?);
+        } else if letter == '%' {
+            output.push_str("%%");
+        } else {
+            output.push(letter);
+        }
+    }
+    Ok(output)
+}
+
+fn date_token(run: &str) -> Result<&'static str, ProtocolError> {
+    Ok(match run {
+        "yyyy" => "%Y",
+        "yy" => "%y",
+        "MMMM" => "%B",
+        "MMM" => "%b",
+        "MM" => "%m",
+        "M" => "%-m",
+        "dd" => "%d",
+        "d" => "%-d",
+        "EEEE" => "%A",
+        "EEE" | "E" => "%a",
+        "HH" => "%H",
+        "H" => "%-H",
+        "hh" => "%I",
+        "h" => "%-I",
+        "mm" => "%M",
+        "ss" => "%S",
+        "a" => "%p",
+        other => {
+            return Err(expression_error(format!(
+                "{other:?} is not a date pattern token"
+            )));
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding::Scope;
     use crate::data_model::DataModel;
     use crate::error::ErrorCode;
     use crate::functions::call_function;
     use serde_json::json;
 
+    fn model() -> DataModel {
+        DataModel::new(
+            json!({"name": "Ada", "n": 3, "nothing": null, "guests": [{"name": "Grace"}]}),
+        )
+    }
+
     fn call(name: &str, args: Value) -> Result<Value, ProtocolError> {
-        let model = DataModel::default();
+        let model = model();
         let scope = Scope {
             model: &model,
             base_path: None,
@@ -194,6 +304,50 @@ mod tests {
 
     fn text(value: &str) -> Result<Value, ProtocolError> {
         Ok(Value::String(value.to_string()))
+    }
+
+    #[test]
+    fn scenario_format_string_expands_paths() {
+        assert_eq!(
+            call(
+                "formatString",
+                json!({"value": "Hi ${/name}, you have ${/n} ${/nothing}."})
+            ),
+            text("Hi Ada, you have 3 .")
+        );
+        assert_eq!(
+            call("formatString", json!({"value": "no placeholders"})),
+            text("no placeholders")
+        );
+        assert_eq!(
+            call("formatString", json!({"value": "cost: $5 ${/missing}!"})),
+            text("cost: $5 !")
+        );
+        assert_eq!(
+            call("formatString", json!({"value": "literal \\${/name}"})),
+            text("literal ${/name}"),
+            "a backslash before the marker escapes it"
+        );
+    }
+
+    #[test]
+    fn format_string_rejects_bad_templates() {
+        assert_eq!(
+            code("formatString", json!({"value": "${/name"})),
+            ErrorCode::ExpressionError
+        );
+        assert_eq!(
+            code("formatString", json!({"value": "${formatNumber(/n)}"})),
+            ErrorCode::ExpressionError
+        );
+        assert_eq!(
+            code("formatString", json!({"value": "${/guests}"})),
+            ErrorCode::ExpressionError
+        );
+        assert_eq!(
+            code("formatString", json!({"value": 1})),
+            ErrorCode::ExpressionError
+        );
     }
 
     #[test]
@@ -315,6 +469,71 @@ mod tests {
     }
 
     #[test]
+    fn scenario_dates_format_from_iso_8601() {
+        assert_eq!(
+            call(
+                "formatDate",
+                json!({"value": "2026-11-22", "format": "E MMM d, yyyy h:mm a"})
+            ),
+            text("Sun Nov 22, 2026 12:00 AM")
+        );
+        assert_eq!(
+            call(
+                "formatDate",
+                json!({"value": "2026-11-22T09:30:00+01:00", "format": "E MMM d, yyyy h:mm a"})
+            ),
+            text("Sun Nov 22, 2026 9:30 AM"),
+            "the offset is kept as written"
+        );
+        assert_eq!(
+            call(
+                "formatDate",
+                json!({"value": "2026-03-05T14:07", "format": "MMMM dd yyyy HH:mm:ss"})
+            ),
+            text("March 05 2026 14:07:00")
+        );
+        assert_eq!(
+            call(
+                "formatDate",
+                json!({"value": "2026-11-22", "format": "100% yyyy"})
+            ),
+            text("100% 2026")
+        );
+    }
+
+    #[test]
+    fn format_date_rejects_bad_input() {
+        for value in ["2026-13-01", "22/11/2026", "2026-11-22T09:30:00.5", ""] {
+            assert_eq!(
+                code("formatDate", json!({"value": value, "format": "yyyy"})),
+                ErrorCode::ExpressionError,
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            code(
+                "formatDate",
+                json!({"value": "2026-11-22", "format": "yyyy q"})
+            ),
+            ErrorCode::ExpressionError,
+            "unknown token"
+        );
+        assert_eq!(
+            code(
+                "formatDate",
+                json!({"value": "2026-11-22", "format": "DD MM"})
+            ),
+            ErrorCode::ExpressionError,
+            "D is the day of the year in TR35, which is not supported"
+        );
+        assert_eq!(
+            code("formatDate", json!({"value": "2026-11-22"})),
+            ErrorCode::ExpressionError,
+            "missing format"
+        );
+    }
+
+    #[test]
     fn scenario_pluralize_picks_a_form() {
         let args =
             |count: Value| json!({"value": count, "one": "item", "other": "items", "zero": "none"});
@@ -373,6 +592,13 @@ mod tests {
             code("pluralize", json!({"value": 1, "one": 1, "other": "items"})),
             ErrorCode::ExpressionError
         );
+    }
+
+    #[test]
+    fn scenario_opening_a_url_needs_user_activation() {
+        let error = call("openUrl", json!({"url": "https://a2ui.org/"})).expect_err("error");
+        assert_eq!(error.code, ErrorCode::ExpressionError);
+        assert_eq!(error.message, "requires user activation");
     }
 
     #[test]

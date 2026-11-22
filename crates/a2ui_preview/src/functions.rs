@@ -26,15 +26,18 @@ const DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
 pub fn call_function(
     name: &str,
     args: &Map<String, Value>,
-    _scope: &Scope,
+    scope: &Scope,
 ) -> Result<Value, ProtocolError> {
     match name {
         "and" => all_of(args),
         "or" => any_of(args),
         "not" => not(args),
+        "formatString" => formatting::format_string(args, scope),
         "formatNumber" => formatting::format_number(args),
         "formatCurrency" => formatting::format_currency(args),
+        "formatDate" => formatting::format_date(args),
         "pluralize" => formatting::pluralize(args),
+        "openUrl" => formatting::open_url(),
         "required" => required(args),
         "regex" => regex_matches(args),
         "length" => length_in_range(args),
