@@ -13,6 +13,7 @@ are described here.
   `KeyValueList` items use `label` where the mockup used `key`.
   `Timeline` items use `title` and `status` where the mockup used `text` and `tone`.
   `Progress` values are on the 0 to 100 scale, where the mockup used 0 to 1.
+  The `Accordion` takes `items`; its one item starts closed, so the failure trace is hidden until opened (the page gives no default state).
   `Callout` keeps the mockup's `tone` (`warning`). The CopilotKit page lists no `tone` for Callout; the preview reads it anyway (#78 deviation).
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:

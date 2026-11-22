@@ -1,12 +1,14 @@
 //! Report components: `Stat`, `StatGroup`, `KeyValueList`, `Callout`, `Alert`, `EmptyState`,
-//! `Skeleton`, `CodeBlock`, `Timeline`, `Progress` and `RadialProgress`. Each `parse_*_props` reads props through
+//! `Skeleton`, `CodeBlock`, `Timeline`, `Progress`, `RadialProgress` and `Accordion`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
 
-use gpui::{AnyElement, App, Div, FontWeight, Window, div};
+use std::collections::BTreeSet;
+
+use gpui::{AnyElement, App, Div, Entity, FontWeight, Window, div};
 use serde_json::{Map, Value};
-use ui::{Callout, CircularProgress, ProgressBar, prelude::*};
+use ui::{Callout, CircularProgress, Disclosure, ProgressBar, prelude::*};
 
 use super::icon::icon_for_name;
 use super::layout::{choice, invalid};
@@ -27,6 +29,7 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("RadialProgress", render_radial_progress);
     catalog.register("Callout", render_callout);
     catalog.register("Alert", render_alert);
+    catalog.register("Accordion", render_accordion);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -900,6 +903,115 @@ pub fn render_radial_progress(
         .into_any_element()
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccordionItem {
+    pub title: String,
+    pub text: Option<String>,
+    pub child: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccordionProps {
+    pub items: Vec<AccordionItem>,
+    pub multiple: bool,
+}
+
+/// <https://a2ui.open.bot/components/Accordion>. Items start closed, because the page gives no
+/// default state.
+pub fn parse_accordion_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<AccordionProps, ProtocolError> {
+    let multiple = context.bool(spec, "multiple").unwrap_or(false);
+    let items = context
+        .list(spec, "items")
+        .ok_or_else(|| invalid(spec, "items", "is required".to_string()))?
+        .iter()
+        .map(|item| -> Result<AccordionItem, ProtocolError> {
+            let object = item_object(spec, "items", item)?;
+            Ok(AccordionItem {
+                title: item_required(spec, "items", object, "title")?,
+                text: literal_text(object, "text"),
+                child: literal_text(object, "child"),
+            })
+        })
+        .collect::<Result<Vec<_>, ProtocolError>>()?;
+    Ok(AccordionProps { items, multiple })
+}
+
+/// Opens or closes one item. Without `multiple`, opening an item closes the others.
+fn toggle_open(open: &mut BTreeSet<usize>, index: usize, multiple: bool) {
+    if !open.remove(&index) {
+        if !multiple {
+            open.clear();
+        }
+        open.insert(index);
+    }
+}
+
+/// The open items of an accordion. The key is the surface and component IDs, so the state
+/// survives a re-parse that keeps the ID and starts fresh for a new one.
+fn accordion_open_state(
+    window: &mut Window,
+    cx: &mut App,
+    surface_id: &str,
+    component_id: &str,
+) -> Entity<BTreeSet<usize>> {
+    window.use_keyed_state(
+        ElementId::from(format!("a2ui/{surface_id}/{component_id}")),
+        cx,
+        |_, _| BTreeSet::new(),
+    )
+}
+
+/// <https://a2ui.open.bot/components/Accordion>
+pub fn render_accordion(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_accordion_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        AccordionProps::default()
+    });
+    let open_state = accordion_open_state(window, cx, &context.surface().id, &spec.id);
+    let open = open_state.read(cx).clone();
+    let mut element = div().flex().flex_col().gap_1();
+    for (index, item) in props.items.into_iter().enumerate() {
+        let is_open = open.contains(&index);
+        let state = open_state.clone();
+        let multiple = props.multiple;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Disclosure::new(format!("accordion-{}-{index}", spec.id), is_open).on_click(
+                    move |_, _, cx| {
+                        state.update(cx, |open, cx| {
+                            toggle_open(open, index, multiple);
+                            cx.notify();
+                        });
+                    },
+                ),
+            )
+            .child(Label::new(item.title).weight(FontWeight::BOLD));
+        let mut content = div().flex().flex_col().gap_1().pl_4();
+        if is_open {
+            if let Some(text) = item.text {
+                content =
+                    content.child(Label::new(text).size(LabelSize::Small).color(Color::Muted));
+            }
+            if let Some(child) = item.child {
+                content = content.child(context.render_component(&child, window, cx));
+            }
+        }
+        element = element.child(div().flex().flex_col().child(header).child(content));
+    }
+    element.into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -907,6 +1019,8 @@ mod tests {
     use serde_json::json;
 
     use crate::data_model::DataModel;
+    use gpui::{Context, IntoElement, Render};
+
     use crate::render_context::test_view::render_in_view;
     use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
@@ -1396,6 +1510,195 @@ mod tests {
             parse_radial_progress_props,
         );
         assert!(message_of(&result).contains("prop `tone`"));
+    }
+
+    #[test]
+    fn scenario_an_accordion_needs_items_with_titles() {
+        let (result, errors) = parse_with(
+            json!({"id": "acc", "component": "Accordion", "multiple": true, "items": [
+                {"title": "Failures", "text": "Two runs", "child": "stat"},
+                {"title": "Timing"}
+            ]}),
+            parse_accordion_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(AccordionProps {
+                items: vec![
+                    AccordionItem {
+                        title: "Failures".to_string(),
+                        text: Some("Two runs".to_string()),
+                        child: Some("stat".to_string()),
+                    },
+                    AccordionItem {
+                        title: "Timing".to_string(),
+                        ..AccordionItem::default()
+                    },
+                ],
+                multiple: true,
+            })
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "acc", "component": "Accordion", "items": [{"text": "no title"}]}),
+            parse_accordion_props,
+        );
+        assert!(message_of(&result).contains("items need `title`"));
+
+        let (result, _) = parse_with(
+            json!({"id": "acc", "component": "Accordion"}),
+            parse_accordion_props,
+        );
+        assert!(message_of(&result).contains("prop `items`: is required"));
+    }
+
+    #[test]
+    fn scenario_an_accordion_opens_one_item_unless_it_allows_several() {
+        let mut open = BTreeSet::new();
+        toggle_open(&mut open, 0, false);
+        assert_eq!(open, BTreeSet::from([0]));
+        toggle_open(&mut open, 1, false);
+        assert_eq!(open, BTreeSet::from([1]));
+        toggle_open(&mut open, 1, false);
+        assert_eq!(open, BTreeSet::new());
+
+        toggle_open(&mut open, 0, true);
+        toggle_open(&mut open, 2, true);
+        assert_eq!(open, BTreeSet::from([0, 2]));
+        toggle_open(&mut open, 0, true);
+        assert_eq!(open, BTreeSet::from([2]));
+    }
+
+    /// A view that keeps the open state of `watch`, as the preview pane does, so the tests can
+    /// toggle an accordion and read its state back.
+    struct AccordionView {
+        surface: Surface,
+        catalog: Catalog,
+        roots: Vec<String>,
+        watch: String,
+        watched: Option<Entity<BTreeSet<usize>>>,
+        errors: Vec<ProtocolError>,
+    }
+
+    impl Render for AccordionView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut context = RenderContext::new(&self.surface, &self.catalog);
+            let mut children = Vec::new();
+            for root in &self.roots {
+                children.push(context.render_component(root, window, cx));
+            }
+            self.errors = context.take_errors();
+            self.watched = Some(accordion_open_state(
+                window,
+                cx,
+                &self.surface.id,
+                &self.watch,
+            ));
+            div().children(children)
+        }
+    }
+
+    fn accordion_surface(component_id: &str, first_title: &str) -> Surface {
+        let mut surface = Surface::new("report");
+        surface.upsert_component(
+            ComponentSpec::from_value(
+                json!({"id": component_id, "component": "Accordion", "items": [
+                    {"title": first_title, "text": "First body"},
+                    {"title": "Timing", "text": "Second body"}
+                ]}),
+            )
+            .expect("valid component"),
+        );
+        surface
+    }
+
+    fn accordion_view<'a>(
+        cx: &'a mut TestAppContext,
+        surface: Surface,
+        component_id: &str,
+    ) -> (Entity<AccordionView>, &'a mut gpui::VisualTestContext) {
+        cx.add_window_view(|_, _| AccordionView {
+            surface,
+            catalog: report_catalog(),
+            roots: vec![component_id.to_string()],
+            watch: component_id.to_string(),
+            watched: None,
+            errors: Vec::new(),
+        })
+    }
+
+    fn report_catalog() -> Catalog {
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        catalog
+    }
+
+    #[gpui::test]
+    fn scenario_accordion_state_survives_a_re_parse_with_the_same_id(cx: &mut TestAppContext) {
+        init(cx);
+        let (view, cx) = accordion_view(cx, accordion_surface("acc", "Failures"), "acc");
+        cx.run_until_parked();
+        let state = view
+            .read_with(cx, |view, _| view.watched.clone())
+            .expect("the accordion rendered");
+        state.update(cx, |open, _| toggle_open(open, 1, false));
+
+        view.update(cx, |view, cx| {
+            view.surface = accordion_surface("acc", "Failures, renamed");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let after = view
+            .read_with(cx, |view, _| view.watched.clone())
+            .expect("the accordion rendered again");
+        assert_eq!(after, state, "the same ID keeps the same state");
+        assert_eq!(
+            after.read_with(cx, |open, _| open.clone()),
+            BTreeSet::from([1])
+        );
+        let errors = view.update(cx, |view, _| std::mem::take(&mut view.errors));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_accordion_state_resets_for_a_new_id(cx: &mut TestAppContext) {
+        init(cx);
+        let (view, cx) = accordion_view(cx, accordion_surface("acc", "Failures"), "acc");
+        cx.run_until_parked();
+        let state = view
+            .read_with(cx, |view, _| view.watched.clone())
+            .expect("the accordion rendered");
+        state.update(cx, |open, _| toggle_open(open, 0, false));
+
+        view.update(cx, |view, cx| {
+            view.surface = accordion_surface("acc-2", "Failures");
+            view.roots = vec!["acc-2".to_string()];
+            view.watch = "acc-2".to_string();
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let fresh = view
+            .read_with(cx, |view, _| view.watched.clone())
+            .expect("the new accordion rendered");
+        assert_ne!(fresh, state, "a new ID gets a new state");
+        assert_eq!(fresh.read_with(cx, |open, _| open.clone()), BTreeSet::new());
+    }
+
+    #[gpui::test]
+    fn scenario_accordions_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = accordion_surface("acc", "Failures");
+        surface.upsert_component(
+            ComponentSpec::from_value(
+                json!({"id": "stat", "component": "Stat", "label": "Runs", "value": "14"}),
+            )
+            .expect("valid component"),
+        );
+        let errors = render_in_view(cx, surface, report_catalog(), &["acc"]);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     fn init(cx: &mut TestAppContext) {

@@ -95,3 +95,28 @@ Feature: Report components
     Given a callout and an alert
     When they are rendered
     Then no error is reported
+
+  Scenario: An accordion needs items with titles
+    Given an accordion with an item that has no title
+    When it is parsed
+    Then a "PARSE_ERROR" is reported for the title
+
+  Scenario: An accordion opens one item unless it allows several
+    Given an accordion with three items
+    When items are opened and closed
+    Then only one item is open unless the accordion allows several
+
+  Scenario: Accordion state survives a re-parse with the same ID
+    Given an open item in an accordion
+    When the surface is parsed again with the same accordion ID
+    Then the item is still open
+
+  Scenario: Accordion state resets for a new ID
+    Given an open item in an accordion
+    When the accordion has a new ID
+    Then no item is open
+
+  Scenario: Accordions render without errors
+    Given an accordion with a child
+    When they are rendered
+    Then no error is reported
