@@ -1,4 +1,4 @@
-//! Report components: `Stat`, `StatGroup` and `KeyValueList`. Each `parse_*_props` reads props through
+//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `EmptyState` and `Skeleton`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
@@ -18,6 +18,8 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Stat", render_stat);
     catalog.register("StatGroup", render_stat_group);
     catalog.register("KeyValueList", render_key_value_list);
+    catalog.register("EmptyState", render_empty_state);
+    catalog.register("Skeleton", render_skeleton);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -109,6 +111,26 @@ fn required_text(
     context
         .string(spec, prop)
         .ok_or_else(|| invalid(spec, prop, "is required".to_string()))
+}
+
+/// A whole number of at least one, such as a column count. An absent prop takes `default`.
+fn whole_count(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    prop: &str,
+    default: u16,
+) -> Result<u16, ProtocolError> {
+    let Some(text) = context.string(spec, prop) else {
+        return Ok(default);
+    };
+    match text.parse::<u16>() {
+        Ok(count) if count >= 1 => Ok(count),
+        _ => Err(invalid(
+            spec,
+            prop,
+            format!("{text:?} must be a whole number of at least 1"),
+        )),
+    }
 }
 
 fn optional_trend(
@@ -212,19 +234,7 @@ pub fn parse_key_value_list_props(
     context: &mut RenderContext,
 ) -> Result<KeyValueListProps, ProtocolError> {
     let title = context.string(spec, "title");
-    let columns = match context.string(spec, "columns") {
-        None => 1,
-        Some(text) => match text.parse::<u16>() {
-            Ok(columns) if columns >= 1 => columns,
-            _ => {
-                return Err(invalid(
-                    spec,
-                    "columns",
-                    format!("{text:?} must be a whole number of at least 1"),
-                ));
-            }
-        },
-    };
+    let columns = whole_count(spec, context, "columns", 1)?;
     let items = context
         .list(spec, "items")
         .ok_or_else(|| invalid(spec, "items", "is required".to_string()))?
@@ -368,6 +378,135 @@ pub fn render_key_value_list(
         })
         .child(cells)
         .into_any_element()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EmptyStateProps {
+    pub title: String,
+    pub description: Option<String>,
+    pub icon: Option<IconName>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SkeletonVariant {
+    #[default]
+    Text,
+    Card,
+    Chart,
+}
+
+const SKELETON_VARIANTS: &[(&str, SkeletonVariant)] = &[
+    ("text", SkeletonVariant::Text),
+    ("card", SkeletonVariant::Card),
+    ("chart", SkeletonVariant::Chart),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkeletonProps {
+    pub lines: u16,
+    pub variant: SkeletonVariant,
+}
+
+/// <https://a2ui.open.bot/components/EmptyState>. `actionLabel` and `onAction` are not
+/// rendered yet.
+pub fn parse_empty_state_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<EmptyStateProps, ProtocolError> {
+    Ok(EmptyStateProps {
+        title: required_text(spec, context, "title")?,
+        description: context.string(spec, "description"),
+        icon: optional_icon(spec, context)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Skeleton>. The page gives no defaults, so there are three
+/// text lines. `lines` only applies to the `text` variant.
+pub fn parse_skeleton_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<SkeletonProps, ProtocolError> {
+    let lines = whole_count(spec, context, "lines", 3)?;
+    let variant = context.string(spec, "variant");
+    Ok(SkeletonProps {
+        lines,
+        variant: choice(
+            spec,
+            "variant",
+            variant,
+            SKELETON_VARIANTS,
+            SkeletonVariant::Text,
+        )?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/EmptyState>
+pub fn render_empty_state(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_empty_state_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        EmptyStateProps::default()
+    });
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .p_4()
+        .when_some(props.icon, |element, icon| {
+            element.child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+        })
+        .child(Label::new(props.title).weight(FontWeight::BOLD))
+        .when_some(props.description, |element, description| {
+            element.child(
+                Label::new(description)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+        })
+        .into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Skeleton>
+pub fn render_skeleton(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_skeleton_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        SkeletonProps {
+            lines: 3,
+            variant: SkeletonVariant::Text,
+        }
+    });
+    let color = cx.theme().colors().element_background;
+    match props.variant {
+        SkeletonVariant::Text => div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .children((0..props.lines).map(|_| div().h(px(12.)).w_full().rounded_sm().bg(color)))
+            .into_any_element(),
+        SkeletonVariant::Card => div()
+            .h(px(96.))
+            .w_full()
+            .rounded_sm()
+            .bg(color)
+            .into_any_element(),
+        SkeletonVariant::Chart => div()
+            .h(px(160.))
+            .w_full()
+            .rounded_sm()
+            .bg(color)
+            .into_any_element(),
+    }
 }
 
 #[cfg(test)]
@@ -625,6 +764,67 @@ mod tests {
         assert!(message_of(&result).contains("items need `value`"));
     }
 
+    #[test]
+    fn scenario_an_empty_state_needs_a_title() {
+        let (result, _) = parse_with(
+            json!({"id": "e", "component": "EmptyState", "description": "Nothing yet"}),
+            parse_empty_state_props,
+        );
+        assert!(message_of(&result).contains("prop `title`: is required"));
+
+        let (result, _) = parse_with(
+            json!({"id": "e", "component": "EmptyState", "title": "No runs", "icon": "info"}),
+            parse_empty_state_props,
+        );
+        assert_eq!(
+            result,
+            Ok(EmptyStateProps {
+                title: "No runs".to_string(),
+                description: None,
+                icon: icon_for_name("info"),
+            })
+        );
+    }
+
+    #[test]
+    fn scenario_a_skeleton_has_as_many_lines_as_asked() {
+        let (result, _) = parse_with(
+            json!({"id": "s", "component": "Skeleton"}),
+            parse_skeleton_props,
+        );
+        assert_eq!(
+            result,
+            Ok(SkeletonProps {
+                lines: 3,
+                variant: SkeletonVariant::Text,
+            })
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "s", "component": "Skeleton", "lines": 2, "variant": "card"}),
+            parse_skeleton_props,
+        );
+        assert_eq!(
+            result,
+            Ok(SkeletonProps {
+                lines: 2,
+                variant: SkeletonVariant::Card,
+            })
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "s", "component": "Skeleton", "lines": 0}),
+            parse_skeleton_props,
+        );
+        assert!(message_of(&result).contains("prop `lines`"));
+
+        let (result, _) = parse_with(
+            json!({"id": "s", "component": "Skeleton", "variant": "table"}),
+            parse_skeleton_props,
+        );
+        assert!(message_of(&result).contains("prop `variant`"));
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -696,6 +896,42 @@ mod tests {
                 let element = context.render_root(window, cx);
                 errors = context.take_errors();
                 element
+            },
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The renderers draw without reporting errors.
+    #[gpui::test]
+    fn scenario_empty_states_and_skeletons_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("report");
+        for component in [
+            json!({"id": "empty", "component": "EmptyState", "title": "No runs", "description": "Nothing yet", "icon": "info"}),
+            json!({"id": "skeleton", "component": "Skeleton", "lines": 2}),
+            json!({"id": "card", "component": "Skeleton", "variant": "card"}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let catalog = {
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            catalog
+        };
+        let window = cx.add_empty_window();
+        let mut errors = Vec::new();
+        window.draw(
+            point(px(0.), px(0.)),
+            size(px(800.), px(600.)),
+            |window, cx| {
+                let mut context = RenderContext::new(&surface, &catalog);
+                let mut children = Vec::new();
+                for id in ["empty", "skeleton", "card"] {
+                    children.push(context.render_component(id, window, cx));
+                }
+                errors = context.take_errors();
+                div().children(children).into_any_element()
             },
         );
         assert!(errors.is_empty(), "{errors:?}");

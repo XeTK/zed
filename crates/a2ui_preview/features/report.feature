@@ -36,3 +36,18 @@ Feature: Report components
     When it is rendered
     Then no error is reported
 
+  Scenario: An empty state needs a title
+    Given an empty state with only a description
+    When it is parsed
+    Then a "PARSE_ERROR" is reported for the title
+
+  Scenario: A skeleton has as many lines as asked
+    Given a skeleton with two lines and a skeleton with zero lines
+    When they are parsed
+    Then the first has two lines and the second is reported
+
+  Scenario: Empty states and skeletons render without errors
+    Given one of each component
+    When they are rendered
+    Then no error is reported
+
