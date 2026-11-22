@@ -47,6 +47,21 @@ Feature: Chart core
     When the axis labels are formatted as numbers
     Then the labels are -2, 0, 2, 4 and 6
 
+  Scenario: The legend lists series in first-appearance order
+    Given points for series "b", then "a", then "b" again
+    When the chart's legend is built
+    Then the legend lists "b" and then "a"
+
+  Scenario: Hovering a point selects it for the tooltip
+    Given a chart with two points in one series
+    When the cursor moves onto the second point
+    Then the second point is the hovered point
+
+  Scenario: A chart with no data still draws its frame
+    Given a chart with no points
+    When the chart is drawn
+    Then it draws its axes and has no hovered point
+
   Scenario: Chart marks paint into a canvas
     Given a background, a line, a smooth line, an area and a ring
     When the canvas is drawn in a test window

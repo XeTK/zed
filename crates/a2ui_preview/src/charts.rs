@@ -2,6 +2,7 @@
 
 pub mod axis;
 pub mod format;
+pub mod frame;
 pub mod paint;
 pub mod palette;
 pub mod scale;
