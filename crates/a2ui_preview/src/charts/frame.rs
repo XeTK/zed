@@ -1,14 +1,14 @@
 //! The chart view. It draws the grid, axes, tick labels, series lines or areas, a legend when
 //! there is more than one series, and a tooltip for the point under the cursor. Geometry is built
-//! when the data changes, and the paths are built when the chart's bounds change, not on every
-//! frame.
+//! from the data, in plot units, when the data changes. Each paint maps it to the pixels of the
+//! bounds the chart is given, and the marks are rebuilt only when those bounds change.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, Div, MouseMoveEvent, Path, Pixels, Point, Render, Window, canvas, point,
-    px, size,
+    AnyElement, App, Bounds, Context, Div, ElementId, MouseMoveEvent, Path, Pixels, Point, Render,
+    Window, canvas, point, px, relative, size,
 };
 use serde_json::Value;
 use ui::Tooltip;
@@ -36,6 +36,13 @@ const NO_MARGINS: Margins = Margins {
     right: 0.0,
     top: 0.0,
     bottom: 0.0,
+};
+/// The whole plot, in plot units. Geometry is built against it, and mapped to pixels on paint.
+const UNIT_PLOT: PlotArea = PlotArea {
+    left: 0.0,
+    top: 0.0,
+    width: 1.0,
+    height: 1.0,
 };
 const LABEL_CHARACTER_WIDTH: f64 = 6.5;
 const MAX_CATEGORY_MARGIN: f64 = 200.0;
@@ -67,6 +74,8 @@ pub struct FrameOptions {
     pub annotated: bool,
     /// Draws bars instead of lines. The `x` of each point names its category.
     pub bar: Option<Orientation>,
+    /// The width in pixels. `None` fills the width the chart is given.
+    pub width: Option<f64>,
 }
 
 impl Default for FrameOptions {
@@ -78,6 +87,7 @@ impl Default for FrameOptions {
             unit: None,
             annotated: true,
             bar: None,
+            width: None,
         }
     }
 }
@@ -100,16 +110,29 @@ fn margins_for(options: &FrameOptions, labels: &[String]) -> Margins {
     MARGINS
 }
 
-/// Everything derived from the data and the chart size. Built once for each set of data.
+/// The slot of a vertical bar's category label, as (left, width) in plot units. Each category
+/// gets an equal share of the plot width, so neighbouring labels cannot overlap. Its text is
+/// truncated to that share, and the full name is in the tooltip.
+pub(crate) fn category_slot(index: usize, count: usize) -> (f32, f32) {
+    if count == 0 {
+        return (0.0, 1.0);
+    }
+    let width = 1.0 / count as f32;
+    (index as f32 * width, width)
+}
+
+/// Everything derived from the data. Geometry is in plot units, where each axis runs from 0 to 1
+/// with the top left at (0, 0), so it does not depend on the width the chart is given. Paint maps
+/// it to pixels, using the bounds it is painted into.
 struct ChartGeometry {
     source: Vec<Value>,
     series: Vec<Series>,
     labels: Vec<String>,
-    size: (f64, f64),
+    height: f64,
     format: Format,
     options: FrameOptions,
-    plot: PlotArea,
-    /// Where area fills end, in chart-local pixels: the zero line, or the bottom of the plot.
+    margins: Margins,
+    /// Where area fills end, in plot units: the zero line, or the bottom of the plot.
     baseline: f64,
     positions: Vec<Vec<(f64, f64)>>,
     bars: Vec<Vec<Bar>>,
@@ -118,18 +141,21 @@ struct ChartGeometry {
     marks: RefCell<Option<CachedMarks>>,
 }
 
-/// The fills and lines as paths in window coordinates, built for the bounds they were painted
-/// into.
+/// The paths, bar rectangles and hover points in window coordinates, built for the bounds they
+/// were painted into. A repaint with the same bounds reuses them.
 struct CachedMarks {
     bounds: Bounds<Pixels>,
     fills: Vec<(usize, Path<Pixels>)>,
     lines: Vec<(usize, Path<Pixels>)>,
+    bars: Vec<(usize, Bounds<Pixels>)>,
+    /// The hover points in chart-local pixels, in the same order as `positions`.
+    points: Vec<Vec<(f64, f64)>>,
 }
 
 impl ChartGeometry {
     fn new(
         data: &[Value],
-        size: (f64, f64),
+        height: f64,
         format: Format,
         options: FrameOptions,
     ) -> Result<Self, ProtocolError> {
@@ -148,14 +174,14 @@ impl ChartGeometry {
         if options.stacked {
             stack_series(&mut series);
         }
-        let plot = PlotArea::new(size, margins_for(&options, &labels));
-        let mut baseline = plot.top + plot.height;
+        let margins = margins_for(&options, &labels);
+        let mut baseline = UNIT_PLOT.top + UNIT_PLOT.height;
         let (mut x_ticks, mut y_ticks, positions, bars) = match options.bar {
             Some(orientation) => {
                 let layout = bar_layout(
                     &series,
                     &labels,
-                    plot,
+                    UNIT_PLOT,
                     orientation,
                     options.stacked,
                     &format,
@@ -177,11 +203,11 @@ impl ChartGeometry {
             }
             None => {
                 let scales = if options.area {
-                    let scales = ChartScales::fit_from_zero(&series, plot);
+                    let scales = ChartScales::fit_from_zero(&series, UNIT_PLOT);
                     baseline = scales.y.map(0.0);
                     scales
                 } else {
-                    ChartScales::fit(&series, plot)
+                    ChartScales::fit(&series, UNIT_PLOT)
                 };
                 let positions = positions(&series, &scales);
                 let x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
@@ -197,10 +223,10 @@ impl ChartGeometry {
             source: data.to_vec(),
             series,
             labels,
-            size,
+            height,
             format,
             options,
-            plot,
+            margins,
             baseline,
             positions,
             bars,
@@ -211,22 +237,16 @@ impl ChartGeometry {
     }
 
     /// A chart with no points. It draws its frame and nothing else.
-    fn blank(size: (f64, f64), options: FrameOptions) -> Self {
-        let margins = if options.annotated {
-            MARGINS
-        } else {
-            NO_MARGINS
-        };
-        let plot = PlotArea::new(size, margins);
+    fn blank(height: f64, options: FrameOptions) -> Self {
         Self {
             source: Vec::new(),
             series: Vec::new(),
             labels: Vec::new(),
-            size,
+            height,
             format: Format::Number,
+            margins: margins_for(&options, &[]),
             options,
-            plot,
-            baseline: plot.top + plot.height,
+            baseline: UNIT_PLOT.top + UNIT_PLOT.height,
             positions: Vec::new(),
             bars: Vec::new(),
             x_ticks: Vec::new(),
@@ -240,15 +260,30 @@ impl ChartGeometry {
         self.options.annotated && self.series.len() > 1
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        if self.options.annotated {
-            self.paint_grid(bounds, window, cx);
-        }
-        let mut marks = self.marks.borrow_mut();
+    /// The plot in chart-local pixels for a chart painted into `bounds`.
+    fn plot_for(&self, bounds: Bounds<Pixels>) -> PlotArea {
+        let width = f64::from(f32::from(bounds.size.width));
+        let height = f64::from(f32::from(bounds.size.height));
+        PlotArea::new((width, height), self.margins)
+    }
+
+    /// Rebuilds the marks when the bounds changed, and reports whether it did. A repaint with
+    /// the same bounds keeps the marks, and the hover points with them.
+    fn refresh_marks(&self, marks: &mut Option<CachedMarks>, bounds: Bounds<Pixels>) -> bool {
         let stale = marks.as_ref().is_none_or(|cached| cached.bounds != bounds);
         if stale {
-            *marks = Some(self.build_marks(bounds));
+            *marks = Some(self.build_marks(bounds, self.plot_for(bounds)));
         }
+        stale
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let plot = self.plot_for(bounds);
+        if self.options.annotated {
+            self.paint_grid(bounds, plot, window, cx);
+        }
+        let mut marks = self.marks.borrow_mut();
+        self.refresh_marks(&mut marks, bounds);
         if let Some(cached) = marks.as_ref() {
             for (series_index, path) in &cached.fills {
                 let fill = series_palette(cx, *series_index).opacity(AREA_OPACITY);
@@ -257,86 +292,92 @@ impl ChartGeometry {
             for (series_index, path) in &cached.lines {
                 window.paint_path(path.clone(), series_palette(cx, *series_index));
             }
-        }
-        for (series_index, series_bars) in self.bars.iter().enumerate() {
-            let color = series_palette(cx, series_index);
-            for bar in series_bars {
-                let origin = point(
-                    bounds.origin.x + px(bar.left as f32),
-                    bounds.origin.y + px(bar.top as f32),
-                );
-                paint_rect(
-                    window,
-                    Bounds::new(origin, size(px(bar.width as f32), px(bar.height as f32))),
-                    color,
-                );
+            for (series_index, rect) in &cached.bars {
+                paint_rect(window, *rect, series_palette(cx, *series_index));
             }
         }
     }
 
-    fn build_marks(&self, bounds: Bounds<Pixels>) -> CachedMarks {
-        if self.options.bar.is_some() {
-            return CachedMarks {
-                bounds,
-                fills: Vec::new(),
-                lines: Vec::new(),
-            };
-        }
-        let baseline = bounds.origin.y + px(self.baseline as f32);
+    fn build_marks(&self, bounds: Bounds<Pixels>, plot: PlotArea) -> CachedMarks {
+        let to_local =
+            |(x, y): (f64, f64)| (plot.left + x * plot.width, plot.top + y * plot.height);
+        let points: Vec<Vec<(f64, f64)>> = self
+            .positions
+            .iter()
+            .map(|series| series.iter().map(|&position| to_local(position)).collect())
+            .collect();
+        let bars = self
+            .bars
+            .iter()
+            .enumerate()
+            .flat_map(|(series_index, series_bars)| {
+                series_bars.iter().map(move |bar| {
+                    let origin = point(
+                        bounds.origin.x + px((plot.left + bar.left * plot.width) as f32),
+                        bounds.origin.y + px((plot.top + bar.top * plot.height) as f32),
+                    );
+                    let extent = size(
+                        px((bar.width * plot.width) as f32),
+                        px((bar.height * plot.height) as f32),
+                    );
+                    (series_index, Bounds::new(origin, extent))
+                })
+            })
+            .collect();
         let mut fills = Vec::new();
         let mut lines = Vec::new();
-        for (series_index, series_positions) in self.positions.iter().enumerate() {
-            let points: Vec<Point<Pixels>> = series_positions
-                .iter()
-                .map(|(x, y)| {
-                    point(
-                        bounds.origin.x + px(*x as f32),
-                        bounds.origin.y + px(*y as f32),
-                    )
-                })
-                .collect();
-            if self.options.area {
-                if let Some(path) = area_path(&points, baseline) {
-                    fills.push((series_index, path));
+        if self.options.bar.is_none() {
+            let baseline = bounds.origin.y + px((plot.top + self.baseline * plot.height) as f32);
+            for (series_index, local) in points.iter().enumerate() {
+                let window_points: Vec<Point<Pixels>> = local
+                    .iter()
+                    .map(|(x, y)| {
+                        point(
+                            bounds.origin.x + px(*x as f32),
+                            bounds.origin.y + px(*y as f32),
+                        )
+                    })
+                    .collect();
+                if self.options.area {
+                    if let Some(path) = area_path(&window_points, baseline) {
+                        fills.push((series_index, path));
+                    }
                 }
-            }
-            if let Some(path) = line_path(&points, self.options.curve) {
-                lines.push((series_index, path));
+                if let Some(path) = line_path(&window_points, self.options.curve) {
+                    lines.push((series_index, path));
+                }
             }
         }
         CachedMarks {
             bounds,
             fills,
             lines,
+            bars,
+            points,
         }
     }
 
-    fn paint_grid(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
+    fn paint_grid(&self, bounds: Bounds<Pixels>, plot: PlotArea, window: &mut Window, cx: &App) {
         let grid = cx.theme().colors().border_variant;
         let rule = cx.theme().colors().border;
-        let plot = self.plot;
         let origin = bounds.origin;
         for tick in &self.y_ticks {
+            let y = plot.top + tick.position * plot.height;
             paint_rect(
                 window,
                 Bounds::new(
-                    point(
-                        origin.x + px(plot.left as f32),
-                        origin.y + px(tick.position as f32),
-                    ),
+                    point(origin.x + px(plot.left as f32), origin.y + px(y as f32)),
                     size(px(plot.width as f32), px(RULE_WIDTH)),
                 ),
                 grid,
             );
         }
         for tick in &self.x_ticks {
+            let x = plot.left + tick.position * plot.width;
             paint_rect(
                 window,
                 Bounds::new(
-                    point(
-                        origin.x + px(tick.position as f32),
-                        origin.y + px(plot.top as f32),
-                    ),
+                    point(origin.x + px(x as f32), origin.y + px(plot.top as f32)),
                     size(px(RULE_WIDTH), px(plot.height as f32)),
                 ),
                 grid,
@@ -402,42 +443,42 @@ pub struct ChartFrame {
 impl ChartFrame {
     pub fn new(
         data: &[Value],
-        size: (f64, f64),
+        height: f64,
         format: Format,
         options: FrameOptions,
     ) -> Result<Self, ProtocolError> {
         Ok(Self {
-            geometry: Rc::new(ChartGeometry::new(data, size, format, options)?),
+            geometry: Rc::new(ChartGeometry::new(data, height, format, options)?),
             hovered: None,
         })
     }
 
     /// A frame with no data yet. Its geometry is rebuilt by the first `set_data` call.
-    pub fn empty(size: (f64, f64), options: FrameOptions) -> Self {
+    pub fn empty(height: f64, options: FrameOptions) -> Self {
         Self {
-            geometry: Rc::new(ChartGeometry::blank(size, options)),
+            geometry: Rc::new(ChartGeometry::blank(height, options)),
             hovered: None,
         }
     }
 
-    /// Replaces the data, size, format and options, and rebuilds the geometry only when one of
+    /// Replaces the data, height, format and options, and rebuilds the geometry only when one of
     /// them changed. Hover survives a re-render with the same data, because the component
     /// calls this on every render.
     pub fn set_data(
         &mut self,
         data: &[Value],
-        size: (f64, f64),
+        height: f64,
         format: Format,
         options: FrameOptions,
     ) -> Result<(), ProtocolError> {
         let unchanged = self.geometry.source == data
-            && self.geometry.size == size
+            && self.geometry.height == height
             && self.geometry.format == format
             && self.geometry.options == options;
         if unchanged {
             return Ok(());
         }
-        self.geometry = Rc::new(ChartGeometry::new(data, size, format, options)?);
+        self.geometry = Rc::new(ChartGeometry::new(data, height, format, options)?);
         self.hovered = None;
         Ok(())
     }
@@ -455,20 +496,17 @@ impl ChartFrame {
         if !self.geometry.options.annotated {
             return;
         }
-        let Some(origin) = self
-            .geometry
-            .marks
-            .borrow()
-            .as_ref()
-            .map(|cached| cached.bounds.origin)
-        else {
-            return;
+        let hovered = {
+            let marks = self.geometry.marks.borrow();
+            let Some(cached) = marks.as_ref() else {
+                return;
+            };
+            let cursor = (
+                f64::from(f32::from(position.x - cached.bounds.origin.x)),
+                f64::from(f32::from(position.y - cached.bounds.origin.y)),
+            );
+            nearest_point(&cached.points, cursor, HOVER_RADIUS)
         };
-        let cursor = (
-            f64::from(f32::from(position.x - origin.x)),
-            f64::from(f32::from(position.y - origin.y)),
-        );
-        let hovered = nearest_point(&self.geometry.positions, cursor, HOVER_RADIUS);
         if hovered != self.hovered {
             self.hovered = hovered;
             cx.notify();
@@ -501,33 +539,74 @@ impl ChartFrame {
 impl Render for ChartFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let geometry = self.geometry.clone();
-        let x_labels = geometry.x_ticks.iter().map(|tick| {
-            div()
-                .absolute()
-                .left(px(tick.position as f32))
-                .top(px((geometry.plot.top + geometry.plot.height + 6.0) as f32))
-                .child(
-                    Label::new(tick.label.clone())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-        });
+        let plot = PlotArea::new((0.0, geometry.height), geometry.margins);
+        let vertical_bars = geometry.options.bar == Some(Orientation::Vertical);
+        let x_labels: Vec<AnyElement> = if vertical_bars {
+            let count = geometry.x_ticks.len();
+            geometry
+                .x_ticks
+                .iter()
+                .enumerate()
+                .map(|(index, tick)| {
+                    let (left, width) = category_slot(index, count);
+                    div()
+                        .id(ElementId::from(format!("a2ui-category/{index}")))
+                        .absolute()
+                        .left(relative(left))
+                        .w(relative(width))
+                        .top(px((plot.top + plot.height + 6.0) as f32))
+                        .overflow_hidden()
+                        .tooltip(Tooltip::text(tick.label.clone()))
+                        .child(
+                            Label::new(tick.label.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            geometry
+                .x_ticks
+                .iter()
+                .map(|tick| {
+                    div()
+                        .absolute()
+                        .left(relative(tick.position as f32))
+                        .top(px((plot.top + plot.height + 6.0) as f32))
+                        .child(
+                            Label::new(tick.label.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let x_band = div()
+            .absolute()
+            .top(px(0.))
+            .h_full()
+            .left(px(geometry.margins.left as f32))
+            .right(px(geometry.margins.right as f32))
+            .children(x_labels);
         let y_labels = geometry.y_ticks.iter().map(|tick| {
+            let y = plot.top + tick.position * plot.height;
             div()
                 .absolute()
                 .left(px(4.))
-                .top(px((tick.position - 8.0) as f32))
+                .top(px((y - 8.0) as f32))
                 .child(
                     Label::new(tick.label.clone())
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
         });
-        let mut chart = div()
+        let chart = div()
             .id("a2ui-chart-frame")
             .relative()
-            .w(px(geometry.size.0 as f32))
-            .h(px(geometry.size.1 as f32))
+            .h(px(geometry.height as f32))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 this.hover_at(event.position, cx);
             }))
@@ -539,8 +618,12 @@ impl Render for ChartFrame {
                 .absolute()
                 .size_full(),
             )
-            .children(x_labels)
+            .child(x_band)
             .children(y_labels);
+        let mut chart = match geometry.options.width {
+            Some(width) => chart.w(px(width as f32)),
+            None => chart.w_full(),
+        };
         if let Some(text) = self.hovered.and_then(|hit| self.tooltip_text(hit)) {
             chart = chart.tooltip(Tooltip::text(text));
         }
@@ -576,19 +659,13 @@ mod tests {
     }
 
     fn geometry(data: &[Value], options: FrameOptions) -> ChartGeometry {
-        ChartGeometry::new(data, (300.0, 200.0), Format::Number, options).expect("valid data")
+        ChartGeometry::new(data, 200.0, Format::Number, options).expect("valid data")
     }
 
     #[test]
     fn a_point_that_is_not_an_object_is_an_error() {
         assert!(
-            ChartFrame::new(
-                &[json!(5)],
-                (300.0, 200.0),
-                Format::Number,
-                FrameOptions::default()
-            )
-            .is_err()
+            ChartFrame::new(&[json!(5)], 200.0, Format::Number, FrameOptions::default()).is_err()
         );
     }
 
@@ -596,7 +673,7 @@ mod tests {
     fn set_data_rebuilds_the_geometry_and_keeps_the_size() {
         let mut frame = ChartFrame::new(
             &two_points(),
-            (300.0, 200.0),
+            200.0,
             Format::Number,
             FrameOptions::default(),
         )
@@ -605,22 +682,17 @@ mod tests {
         frame
             .set_data(
                 &[json!({"x": 1, "y": 1})],
-                (300.0, 200.0),
+                200.0,
                 Format::Compact,
                 FrameOptions::default(),
             )
             .expect("valid data");
         assert_eq!(frame.geometry.series.len(), 1);
-        assert_eq!(frame.geometry.size, (300.0, 200.0));
+        assert_eq!(frame.geometry.height, 200.0);
         assert_eq!(frame.hovered(), None);
         assert!(
             frame
-                .set_data(
-                    &[json!(5)],
-                    (300.0, 200.0),
-                    Format::Number,
-                    FrameOptions::default()
-                )
+                .set_data(&[json!(5)], 200.0, Format::Number, FrameOptions::default())
                 .is_err()
         );
     }
@@ -629,7 +701,7 @@ mod tests {
     fn set_data_with_the_same_inputs_keeps_the_hover() {
         let mut frame = ChartFrame::new(
             &two_points(),
-            (300.0, 200.0),
+            200.0,
             Format::Number,
             FrameOptions::default(),
         )
@@ -638,7 +710,7 @@ mod tests {
         frame
             .set_data(
                 &two_points(),
-                (300.0, 200.0),
+                200.0,
                 Format::Number,
                 FrameOptions::default(),
             )
@@ -649,10 +721,10 @@ mod tests {
     #[test]
     fn an_empty_frame_takes_its_first_data() {
         let options = FrameOptions::default();
-        let mut frame = ChartFrame::empty((300.0, 200.0), options.clone());
+        let mut frame = ChartFrame::empty(200.0, options.clone());
         assert!(!frame.shows_legend());
         frame
-            .set_data(&two_points(), (300.0, 200.0), Format::Number, options)
+            .set_data(&two_points(), 200.0, Format::Number, options)
             .expect("valid data");
         assert_eq!(frame.geometry.series.len(), 1);
     }
@@ -661,7 +733,7 @@ mod tests {
     fn tooltips_name_the_series_and_format_the_values() {
         let frame = ChartFrame::new(
             &two_points(),
-            (300.0, 200.0),
+            200.0,
             Format::Number,
             FrameOptions::default(),
         )
@@ -681,8 +753,8 @@ mod tests {
             unit: Some("min".to_string()),
             ..FrameOptions::default()
         };
-        let frame = ChartFrame::new(&two_points(), (300.0, 200.0), Format::Number, options)
-            .expect("valid data");
+        let frame =
+            ChartFrame::new(&two_points(), 200.0, Format::Number, options).expect("valid data");
         assert_eq!(
             frame.tooltip_text((0, 1)),
             Some("rise at 10: 10 min".to_string())
@@ -741,10 +813,9 @@ mod tests {
             ..FrameOptions::default()
         };
         let geometry = geometry(&data, area);
-        let middle = geometry.plot.top + geometry.plot.height / 2.0;
-        assert!((geometry.baseline - middle).abs() < 1e-9);
+        assert!((geometry.baseline - 0.5).abs() < 1e-9);
         let line = self::geometry(&data, FrameOptions::default());
-        assert_eq!(line.baseline, line.plot.top + line.plot.height);
+        assert_eq!(line.baseline, 1.0);
     }
 
     #[test]
@@ -756,8 +827,7 @@ mod tests {
         let geometry = geometry(&two_points(), options);
         assert!(geometry.x_ticks.is_empty());
         assert!(geometry.y_ticks.is_empty());
-        assert_eq!(geometry.plot.width, 300.0);
-        assert_eq!(geometry.plot.height, 200.0);
+        assert_eq!(geometry.margins, NO_MARGINS);
     }
 
     #[test]
@@ -784,8 +854,7 @@ mod tests {
             bar: Some(Orientation::Vertical),
             ..FrameOptions::default()
         };
-        let frame =
-            ChartFrame::new(&data, (300.0, 200.0), Format::Number, options).expect("valid data");
+        let frame = ChartFrame::new(&data, 200.0, Format::Number, options).expect("valid data");
         assert_eq!(
             frame.tooltip_text((0, 0)),
             Some("Value at tests: 4".to_string())
@@ -824,7 +893,7 @@ mod tests {
         let frame = cx.new(|_| {
             ChartFrame::new(
                 &two_points(),
-                (300.0, 200.0),
+                200.0,
                 Format::Number,
                 FrameOptions::default(),
             )
@@ -834,7 +903,12 @@ mod tests {
         window.draw(
             point(px(0.0), px(0.0)),
             size(px(300.0), px(200.0)),
-            |_window, _cx| frame.clone().into_any_element(),
+            |_window, _cx| {
+                gpui::div()
+                    .w(px(300.0))
+                    .child(frame.clone())
+                    .into_any_element()
+            },
         );
         let origin = frame.read_with(cx, |frame, _| {
             let marks = frame.geometry.marks.borrow();
@@ -857,7 +931,7 @@ mod tests {
     fn scenario_a_chart_with_no_data_still_draws_its_frame(cx: &mut TestAppContext) {
         init(cx);
         let frame = cx.new(|_| {
-            ChartFrame::new(&[], (300.0, 200.0), Format::Number, FrameOptions::default())
+            ChartFrame::new(&[], 200.0, Format::Number, FrameOptions::default())
                 .expect("no data is valid")
         });
         let window = cx.add_empty_window();
@@ -867,5 +941,39 @@ mod tests {
             |_window, _cx| frame.clone().into_any_element(),
         );
         assert_eq!(frame.read_with(cx, |frame, _| frame.hovered()), None);
+    }
+
+    fn bounds(width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn scenario_a_chart_reuses_its_marks_while_its_bounds_do_not_change() {
+        let geometry = geometry(&two_points(), FrameOptions::default());
+        let mut marks = None;
+        assert!(geometry.refresh_marks(&mut marks, bounds(480.0, 200.0)));
+        assert!(!geometry.refresh_marks(&mut marks, bounds(480.0, 200.0)));
+        assert!(geometry.refresh_marks(&mut marks, bounds(900.0, 200.0)));
+    }
+
+    #[test]
+    fn scenario_a_chart_fills_the_width_it_is_given() {
+        let geometry = geometry(&two_points(), FrameOptions::default());
+        let last_x = |width: f32| {
+            let mut marks = None;
+            geometry.refresh_marks(&mut marks, bounds(width, 200.0));
+            marks
+                .and_then(|cached| cached.points[0].last().copied())
+                .map(|(x, _)| x)
+        };
+        assert_eq!(last_x(480.0), Some(468.0));
+        assert_eq!(last_x(900.0), Some(888.0));
+    }
+
+    #[test]
+    fn scenario_a_bar_label_fits_its_category_band() {
+        assert_eq!(category_slot(0, 4), (0.0, 0.25));
+        assert_eq!(category_slot(3, 4), (0.75, 0.25));
+        assert_eq!(category_slot(0, 0), (0.0, 1.0));
     }
 }

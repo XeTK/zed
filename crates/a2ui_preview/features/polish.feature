@@ -24,3 +24,18 @@ Feature: Fallbacks and layout polish
     Given a Tabs and a Modal with children
     When the preview renders them
     Then the first tab and the modal content are shown
+
+  Scenario: A chart fills the width it is given
+    Given a LineChart with two points
+    When it is laid out in a window 480 pixels wide and in one 900 pixels wide
+    Then its last point moves right with the width
+
+  Scenario: A chart reuses its marks while its bounds do not change
+    Given a LineChart that has been painted
+    When it is painted again at the same bounds and then at new bounds
+    Then only the new bounds rebuild its marks
+
+  Scenario: A bar label fits its category band
+    Given a vertical BarChart with four categories
+    When each category label is placed
+    Then the labels take equal, non-overlapping slots

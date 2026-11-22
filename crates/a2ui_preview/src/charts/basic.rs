@@ -23,7 +23,6 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Sparkline", render_sparkline);
 }
 
-const CHART_WIDTH: f64 = 480.0;
 const SPARK_WIDTH: f64 = 96.0;
 const SPARK_HEIGHT: f64 = 28.0;
 const DEFAULT_HEIGHT: f64 = 240.0;
@@ -110,6 +109,7 @@ pub fn parse_chart_props(
             unit: context.string(spec, "unit"),
             annotated: true,
             bar,
+            width: None,
         },
     })
 }
@@ -176,14 +176,13 @@ fn render_chart(
             cx,
             &surface_id,
             &spec.id,
-            (CHART_WIDTH, props.height),
+            props.height,
             props.options.clone(),
         );
-        let size = (CHART_WIDTH, props.height);
         let update = frame.update(cx, |frame, _| {
             frame.set_data(
                 &props.data,
-                size,
+                props.height,
                 props.format.clone(),
                 props.options.clone(),
             )
@@ -221,13 +220,13 @@ fn chart_frame(
     cx: &mut App,
     surface_id: &str,
     component_id: &str,
-    size: (f64, f64),
+    height: f64,
     options: FrameOptions,
 ) -> Entity<ChartFrame> {
     window.use_keyed_state(
         ElementId::from(format!("a2ui/{surface_id}/{component_id}")),
         cx,
-        move |_, _| ChartFrame::empty(size, options),
+        move |_, _| ChartFrame::empty(height, options),
     )
 }
 
@@ -279,10 +278,11 @@ pub fn parse_sparkline_props(
     })
 }
 
-/// A sparkline has no axes, legend or tooltip, so its frame fills its whole size.
+/// A sparkline has no axes, legend or tooltip, and it keeps its compact width.
 fn sparkline_options() -> FrameOptions {
     FrameOptions {
         annotated: false,
+        width: Some(SPARK_WIDTH),
         ..FrameOptions::default()
     }
 }
@@ -313,12 +313,18 @@ pub fn render_sparkline(
         no_data_state()
     } else {
         let surface_id = context.surface().id.clone();
-        let size = (SPARK_WIDTH, SPARK_HEIGHT);
         let options = sparkline_options();
-        let frame = chart_frame(window, cx, &surface_id, &spec.id, size, options.clone());
+        let frame = chart_frame(
+            window,
+            cx,
+            &surface_id,
+            &spec.id,
+            SPARK_HEIGHT,
+            options.clone(),
+        );
         let points = sparkline_points(&props.values);
         let update = frame.update(cx, |frame, _| {
-            frame.set_data(&points, size, Format::Number, options)
+            frame.set_data(&points, SPARK_HEIGHT, Format::Number, options)
         });
         match update {
             Ok(()) => frame.into_any_element(),
@@ -383,7 +389,7 @@ mod tests {
         let points = data.as_array().cloned().unwrap_or_default();
         ChartFrame::new(
             &points,
-            (CHART_WIDTH, DEFAULT_HEIGHT),
+            DEFAULT_HEIGHT,
             Format::Number,
             FrameOptions::default(),
         )
@@ -524,7 +530,7 @@ mod tests {
         two_series.push(json!({"x": 0, "y": 5, "series": "other"}));
         let frame = ChartFrame::new(
             &two_series,
-            (SPARK_WIDTH, SPARK_HEIGHT),
+            SPARK_HEIGHT,
             Format::Number,
             sparkline_options(),
         )
