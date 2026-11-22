@@ -30,3 +30,18 @@ Feature: DataTable
     Given a table whose search matches no rows
     When the table is shown
     Then it has no rows and one page
+
+  Scenario: A table renders without errors
+    Given a data table with a title, columns of each format and three rows
+    When it is rendered
+    Then no error is reported
+
+  Scenario: Cells show their column format
+    Given a number, a currency, a percent, a compact number, a date and a badge
+    When each is shown in its column
+    Then each shows its format, and a date that is not ISO 8601 is reported
+
+  Scenario: The footer shows the row count and the page
+    Given a table with ten matching rows and three pages on its second page
+    When the footer is shown
+    Then it reads "10 rows · page 2 of 3"
