@@ -15,13 +15,21 @@ doctest = false
 [dependencies]
 chrono.workspace = true
 gpui.workspace = true
+language.workspace = true
 log.workspace = true
+multi_buffer.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 ui.workspace = true
+workspace.workspace = true
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
+editor.workspace = true
+fs.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 theme.workspace = true
 theme_settings.workspace = true
+util.workspace = true
+workspace = { workspace = true, features = ["test-support"] }
