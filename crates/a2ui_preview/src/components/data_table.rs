@@ -2,14 +2,29 @@
 //! plain data with no GPUI dependency, so the logic is tested without a window. Props are read
 //! through `RenderContext`, like every other component.
 
+use gpui::{AnyElement, App, Context, ElementId, Entity, FontWeight, Subscription, Window, div};
 use serde_json::{Map, Value};
+use ui::{Button, Label, Table, prelude::*};
+use ui_input::{ErasedEditorEvent, InputField};
 
 use super::layout::{choice, invalid};
+use super::report::Tone;
+use crate::catalog::Catalog;
+use crate::charts::format::{Format, format_value};
 use crate::error::ProtocolError;
+use crate::formatting::format_date;
 use crate::protocol::ComponentSpec;
 use crate::render_context::RenderContext;
 
 pub const DEFAULT_PAGE_SIZE: usize = 10;
+
+/// The props carry no currency code, so amounts show in US dollars.
+const CURRENCY: &str = "USD";
+const DATE_PATTERN: &str = "MMM d, yyyy";
+
+pub fn register(catalog: &mut Catalog) {
+    catalog.register("DataTable", render_data_table);
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ColumnFormat {
@@ -55,7 +70,7 @@ pub struct ColumnProps {
     pub align: Align,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DataTableProps {
     pub title: Option<String>,
     pub columns: Vec<ColumnProps>,
@@ -348,13 +363,399 @@ impl TableView {
     }
 }
 
+/// The text a cell shows. A value that is not a number shows as written, whatever the format.
+/// `Err` only for a value the format cannot read, such as a date that is not ISO 8601.
+pub fn display_text(format: ColumnFormat, value: &Value) -> Result<String, ProtocolError> {
+    if value.is_null() {
+        return Ok(String::new());
+    }
+    let number_format = match format {
+        ColumnFormat::Text | ColumnFormat::Badge => return Ok(cell_text(value)),
+        ColumnFormat::Date => return date_text(value),
+        ColumnFormat::Number => Format::Number,
+        ColumnFormat::Currency => Format::Currency(CURRENCY.to_string()),
+        ColumnFormat::Percent => Format::Percent,
+        ColumnFormat::Compact => Format::Compact,
+    };
+    match value.as_f64() {
+        Some(number) => format_value(number, &number_format),
+        None => Ok(cell_text(value)),
+    }
+}
+
+fn date_text(value: &Value) -> Result<String, ProtocolError> {
+    let mut args = Map::new();
+    args.insert("value".to_string(), Value::String(cell_text(value)));
+    args.insert("format".to_string(), Value::from(DATE_PATTERN));
+    let formatted = format_date(&args)?;
+    Ok(formatted
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| cell_text(value)))
+}
+
+/// The tone of a badge, read from its text. Words not listed here show the default tone.
+pub fn badge_tone(text: &str) -> Tone {
+    match text.trim().to_lowercase().as_str() {
+        "passed" | "pass" | "ok" | "success" | "done" => Tone::Positive,
+        "failed" | "fail" | "error" | "err" => Tone::Negative,
+        "flaky" | "warn" | "warning" | "pending" => Tone::Warning,
+        _ => Tone::Default,
+    }
+}
+
+/// `N rows · page X of Y`, with the page counted from 1.
+pub fn page_summary(row_count: usize, current_page: usize, page_count: usize) -> String {
+    format!(
+        "{row_count} rows · page {} of {page_count}",
+        current_page.saturating_add(1)
+    )
+}
+
+/// The search box, and the subscription that copies its text into the table view. The
+/// subscription only lives as long as this entity, so it is kept here.
+struct SearchBox {
+    field: Entity<InputField>,
+    _edits: Subscription,
+}
+
+impl SearchBox {
+    fn new(window: &mut Window, cx: &mut Context<Self>, view: Entity<TableView>) -> Self {
+        let field = cx.new(|cx| InputField::new(window, cx, "Search"));
+        let editor = field.read(cx).editor().clone();
+        let edited_editor = editor.clone();
+        let edits = editor.subscribe(
+            Box::new(
+                move |event: ErasedEditorEvent, _: &mut Window, cx: &mut App| {
+                    if !matches!(event, ErasedEditorEvent::BufferEdited) {
+                        return;
+                    }
+                    let query = edited_editor.text(cx);
+                    view.update(cx, |table, cx| {
+                        table.set_query(&query);
+                        cx.notify();
+                    });
+                },
+            ),
+            window,
+            cx,
+        );
+        Self {
+            field,
+            _edits: edits,
+        }
+    }
+}
+
+/// The view state is kept under the same ID as the other stateful components: `a2ui/<surface
+/// ID>/<component ID>`. A surface update keeps the search, sort and page for the same ID.
+fn table_state(
+    window: &mut Window,
+    cx: &mut App,
+    surface_id: &str,
+    component_id: &str,
+) -> gpui::Entity<TableView> {
+    window.use_keyed_state(
+        ElementId::from(format!("a2ui/{surface_id}/{component_id}")),
+        cx,
+        |_, _| TableView::default(),
+    )
+}
+
+/// <https://a2ui.open.bot/components/DataTable>
+pub fn render_data_table(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_data_table_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        DataTableProps {
+            page_size: DEFAULT_PAGE_SIZE,
+            ..DataTableProps::default()
+        }
+    });
+    let surface_id = context.surface().id.clone();
+    let state = table_state(window, cx, &surface_id, &spec.id);
+    let keys: Vec<String> = props
+        .columns
+        .iter()
+        .map(|column| column.key.clone())
+        .collect();
+    state.update(cx, |view, _| {
+        view.update_data(&keys, &props.rows, props.page_size)
+    });
+
+    let search_field = props.searchable.then(|| {
+        window
+            .use_keyed_state(
+                ElementId::from(format!("a2ui/{surface_id}/{}/search", spec.id)),
+                cx,
+                |window, cx| SearchBox::new(window, cx, state.clone()),
+            )
+            .read(cx)
+            .field
+            .clone()
+    });
+
+    let view = state.read(cx);
+    let sort = view.sort();
+    let page = view.current_page();
+    let page_count = view.page_count();
+    let row_count = view.row_count();
+    let visible: Vec<Vec<Value>> = view
+        .visible_rows()
+        .into_iter()
+        .map(<[Value]>::to_vec)
+        .collect();
+
+    let headers: Vec<AnyElement> = props
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let arrow = match sort {
+                Some(sort) if sort.column == index => Some(if sort.descending {
+                    IconName::ArrowDown
+                } else {
+                    IconName::ArrowUp
+                }),
+                _ => None,
+            };
+            let sort_state = state.clone();
+            div()
+                .id(ElementId::from(format!(
+                    "a2ui/{surface_id}/{}/sort/{index}",
+                    spec.id
+                )))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    sort_state.update(cx, |view, cx| {
+                        view.toggle_sort(index);
+                        cx.notify();
+                    });
+                })
+                .child(Label::new(column.label.clone()).weight(FontWeight::BOLD))
+                .when_some(arrow, |this, icon| {
+                    this.child(Icon::new(icon).size(IconSize::XSmall))
+                })
+                .into_any_element()
+        })
+        .collect();
+
+    let mut table = Table::new(props.columns.len())
+        .header(headers)
+        .empty_table_callback(|_, _| {
+            Label::new("No matching rows")
+                .color(Color::Muted)
+                .into_any_element()
+        });
+    for cells in visible {
+        let row: Vec<AnyElement> = props
+            .columns
+            .iter()
+            .zip(cells.iter())
+            .map(|(column, value)| cell_element(context, column, value))
+            .collect();
+        table = table.row(row);
+    }
+
+    let previous_state = state.clone();
+    let next_state = state.clone();
+    let footer = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            Label::new(page_summary(row_count, page, page_count))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    Button::new(
+                        ElementId::from(format!("a2ui/{surface_id}/{}/previous", spec.id)),
+                        "Previous",
+                    )
+                    .disabled(page == 0)
+                    .on_click(move |_, _, cx| {
+                        previous_state.update(cx, |view, cx| {
+                            view.previous_page();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .child(
+                    Button::new(
+                        ElementId::from(format!("a2ui/{surface_id}/{}/next", spec.id)),
+                        "Next",
+                    )
+                    .disabled(page.saturating_add(1) >= page_count)
+                    .on_click(move |_, _, cx| {
+                        next_state.update(cx, |view, cx| {
+                            view.next_page();
+                            cx.notify();
+                        });
+                    }),
+                ),
+        );
+
+    let mut element = div().flex().flex_col().gap_2();
+    if let Some(title) = props.title {
+        element = element.child(Label::new(title).weight(FontWeight::BOLD));
+    }
+    if let Some(field) = search_field {
+        element = element.child(field);
+    }
+    element
+        .child(table.into_any_element())
+        .child(footer)
+        .into_any_element()
+}
+
+fn cell_element(context: &mut RenderContext, column: &ColumnProps, value: &Value) -> AnyElement {
+    let text = match display_text(column.format, value) {
+        Ok(text) => text,
+        Err(error) => {
+            context.report(error);
+            cell_text(value)
+        }
+    };
+    let label = match column.format {
+        ColumnFormat::Badge => Label::new(text.clone()).color(badge_tone(&text).color()),
+        _ => Label::new(text),
+    };
+    let cell = div().w_full().flex();
+    let cell = match column.align {
+        Align::Left => cell,
+        Align::Center => cell.justify_center(),
+        Align::Right => cell.justify_end(),
+    };
+    cell.child(label).into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Catalog;
+    use crate::data_model::DataModel;
     use crate::error::ErrorCode;
-    use crate::surface::Surface;
+    use crate::render_context::test_view::render_in_view;
+    use crate::surface::{ROOT_COMPONENT_ID, Surface};
+    use gpui::TestAppContext;
     use serde_json::json;
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+    }
+
+    fn surface_with(component: Value, model: Value) -> Surface {
+        let mut surface = Surface::new("test");
+        surface.data_model = DataModel::new(model);
+        surface.upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        surface
+    }
+
+    #[test]
+    fn scenario_cells_show_their_column_format() {
+        let shown = |format, value: Value| display_text(format, &value).expect("a valid cell");
+        assert_eq!(shown(ColumnFormat::Number, json!(1234.5)), "1,234.5");
+        assert_eq!(shown(ColumnFormat::Currency, json!(1234.5)), "$1,234.50");
+        assert_eq!(shown(ColumnFormat::Percent, json!(0.25)), "25%");
+        assert_eq!(shown(ColumnFormat::Compact, json!(3_400_000)), "3.4M");
+        assert_eq!(
+            shown(ColumnFormat::Date, json!("2026-11-16T09:12:00")),
+            "Nov 16, 2026"
+        );
+        assert_eq!(shown(ColumnFormat::Badge, json!("passed")), "passed");
+        assert_eq!(shown(ColumnFormat::Number, json!("n/a")), "n/a");
+        assert_eq!(shown(ColumnFormat::Date, Value::Null), "");
+        assert!(display_text(ColumnFormat::Date, &json!("Mon 09:12")).is_err());
+    }
+
+    #[test]
+    fn scenario_the_footer_shows_the_row_count_and_the_page() {
+        assert_eq!(page_summary(10, 1, 3), "10 rows · page 2 of 3");
+        assert_eq!(page_summary(0, 0, 1), "0 rows · page 1 of 1");
+    }
+
+    #[test]
+    fn badge_tone_maps_known_words_and_defaults() {
+        assert_eq!(badge_tone("passed"), Tone::Positive);
+        assert_eq!(badge_tone(" FAILED "), Tone::Negative);
+        assert_eq!(badge_tone("flaky"), Tone::Warning);
+        assert_eq!(badge_tone("other"), Tone::Default);
+    }
+
+    #[gpui::test]
+    fn scenario_typing_in_the_search_box_filters_the_rows(cx: &mut TestAppContext) {
+        init(cx);
+        let window = cx.add_empty_window();
+        let (view, search) = window.update(|window, cx| {
+            let view = cx.new(|_| {
+                TableView::new(
+                    &keys(&["name"]),
+                    &[json!({"name": "Alpha"}), json!({"name": "beta"})],
+                    10,
+                )
+            });
+            let search = cx.new(|cx| SearchBox::new(window, cx, view.clone()));
+            (view, search)
+        });
+        let editor = window.update(|_, cx| search.read(cx).field.read(cx).editor().clone());
+        window.update(|window, cx| editor.set_text("ALP", window, cx));
+        window.run_until_parked();
+        let (query, row_count) = view.read_with(window, |table, _| {
+            (table.query().to_string(), table.row_count())
+        });
+        assert_eq!(query, "ALP");
+        assert_eq!(row_count, 1);
+    }
+
+    #[gpui::test]
+    fn scenario_a_table_renders_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let surface = surface_with(
+            json!({
+                "id": ROOT_COMPONENT_ID,
+                "component": "DataTable",
+                "title": "Runs",
+                "searchable": false,
+                "pageSize": 2,
+                "columns": [
+                    {"key": "run", "label": "Run"},
+                    {"key": "minutes", "format": "number", "align": "right"},
+                    {"key": "status", "format": "badge"},
+                    {"key": "started", "format": "date", "align": "center"}
+                ],
+                "rows": [
+                    {"run": "412", "minutes": 38.2, "status": "passed", "started": "2026-11-16T09:12:00"},
+                    {"run": "413", "minutes": 41, "status": "flaky"},
+                    {"run": "414"}
+                ]
+            }),
+            json!({}),
+        );
+        let errors = render_in_view(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 
     fn keys(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()

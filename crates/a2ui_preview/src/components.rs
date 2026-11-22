@@ -17,6 +17,7 @@ pub fn register_all(catalog: &mut Catalog) {
     media::register(catalog);
     icon::register(catalog);
     report::register(catalog);
+    data_table::register(catalog);
 }
 
 #[cfg(test)]
