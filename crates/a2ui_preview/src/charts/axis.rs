@@ -3,7 +3,7 @@
 //! without a window.
 
 use crate::charts::format::{Format, format_value};
-use crate::charts::scale::LinearScale;
+use crate::charts::scale::{BandScale, LinearScale};
 use crate::charts::{Point, Series};
 use crate::error::ProtocolError;
 
@@ -158,6 +158,147 @@ pub fn nearest_point(
     nearest.map(|(index, _)| index)
 }
 
+/// The number of ticks asked for on a value axis.
+pub const TICK_COUNT: usize = 5;
+const BAR_PADDING: f64 = 0.2;
+
+/// The axis the categories of a bar chart run along. The bars grow along the other one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Orientation {
+    Vertical,
+    Horizontal,
+}
+
+/// A bar in chart-local pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// What a bar chart draws. `positions` holds the end of each bar, for hit testing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarLayout {
+    pub bars: Vec<Vec<Bar>>,
+    pub positions: Vec<Vec<(f64, f64)>>,
+    pub category_ticks: Vec<Tick>,
+    pub value_ticks: Vec<Tick>,
+}
+
+/// Lays out bars for `series`, whose `x` values are indexes into `labels`. Series sit side by
+/// side in each category, or on each other when `stacked`. Every bar starts at zero, or at the
+/// total of the series below it when stacked.
+pub fn bar_layout(
+    series: &[Series],
+    labels: &[String],
+    plot: PlotArea,
+    orientation: Orientation,
+    stacked: bool,
+    format: &Format,
+) -> Result<BarLayout, ProtocolError> {
+    let (category_range, value_range) = match orientation {
+        Orientation::Vertical => (
+            (plot.left, plot.left + plot.width),
+            (plot.top + plot.height, plot.top),
+        ),
+        Orientation::Horizontal => (
+            (plot.top, plot.top + plot.height),
+            (plot.left, plot.left + plot.width),
+        ),
+    };
+    let band = BandScale {
+        count: labels.len(),
+        range: category_range,
+        padding: BAR_PADDING,
+    };
+    let value = value_scale(series, value_range);
+    let mut bars = Vec::with_capacity(series.len());
+    let mut positions = Vec::with_capacity(series.len());
+    for (series_index, found) in series.iter().enumerate() {
+        let mut series_bars = Vec::with_capacity(found.points.len());
+        let mut series_positions = Vec::with_capacity(found.points.len());
+        for point in &found.points {
+            let Some(band_start) = band.band_start(point.x as usize) else {
+                continue;
+            };
+            let (span_start, span_width) = if stacked {
+                (band_start, band.band_width())
+            } else {
+                let slot = band.band_width() / series.len() as f64;
+                (band_start + slot * series_index as f64, slot)
+            };
+            let base = if stacked {
+                stacked_base(series, series_index, point.x)
+            } else {
+                0.0
+            };
+            let from = value.map(base);
+            let to = value.map(point.y);
+            let bar = match orientation {
+                Orientation::Vertical => Bar {
+                    left: span_start,
+                    top: from.min(to),
+                    width: span_width,
+                    height: (to - from).abs(),
+                },
+                Orientation::Horizontal => Bar {
+                    left: from.min(to),
+                    top: span_start,
+                    width: (to - from).abs(),
+                    height: span_width,
+                },
+            };
+            let end = match orientation {
+                Orientation::Vertical => (bar.left + bar.width / 2.0, bar.top),
+                Orientation::Horizontal => (bar.left + bar.width, bar.top + bar.height / 2.0),
+            };
+            series_bars.push(bar);
+            series_positions.push(end);
+        }
+        bars.push(series_bars);
+        positions.push(series_positions);
+    }
+    let category_ticks = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, label)| {
+            band.band_start(index).map(|start| Tick {
+                position: start + band.band_width() / 2.0,
+                label: label.clone(),
+            })
+        })
+        .collect();
+    Ok(BarLayout {
+        bars,
+        positions,
+        category_ticks,
+        value_ticks: ticks(&value, TICK_COUNT, format)?,
+    })
+}
+
+/// The value axis of a bar chart: from zero to the largest value, mapped onto `range`.
+fn value_scale(series: &[Series], range: (f64, f64)) -> LinearScale {
+    let ((_, _), (low, high)) = extent(series);
+    LinearScale {
+        domain: (low.min(0.0), high.max(0.0)),
+        range,
+    }
+}
+
+/// The total of the series below `series_index` at `x`, where a stacked bar starts. Stacking
+/// makes each point the running total, so the last earlier series at `x` holds the total.
+fn stacked_base(series: &[Series], series_index: usize, x: f64) -> f64 {
+    series
+        .iter()
+        .take(series_index)
+        .filter_map(|found| found.points.iter().find(|point| point.x == x))
+        .map(|point| point.y)
+        .next_back()
+        .unwrap_or(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +366,129 @@ mod tests {
         assert_eq!(scales.y.domain, (0.0, 1.0));
         let (x, y) = scales.project(&Point { x: 0.5, y: 0.5 });
         assert!(x.is_finite() && y.is_finite());
+    }
+
+    fn bar_plot() -> PlotArea {
+        PlotArea {
+            left: 0.0,
+            top: 0.0,
+            width: 100.0,
+            height: 100.0,
+        }
+    }
+
+    fn assert_bar(actual: Bar, left: f64, top: f64, width: f64, height: f64) {
+        for (actual, expected) in [
+            (actual.left, left),
+            (actual.top, top),
+            (actual.width, width),
+            (actual.height, height),
+        ] {
+            assert_close(actual, expected);
+        }
+    }
+
+    #[test]
+    fn vertical_bars_sit_side_by_side_in_each_category() {
+        let data = [
+            series("a", &[(0.0, 10.0), (1.0, 5.0)]),
+            series("b", &[(0.0, 4.0)]),
+        ];
+        let labels = ["tests".to_string(), "docs".to_string()];
+        let layout = bar_layout(
+            &data,
+            &labels,
+            bar_plot(),
+            Orientation::Vertical,
+            false,
+            &Format::Number,
+        )
+        .expect("valid bars");
+        assert_bar(layout.bars[0][0], 5.0, 0.0, 20.0, 100.0);
+        assert_bar(layout.bars[1][0], 25.0, 60.0, 20.0, 40.0);
+        assert_eq!(layout.bars[0].len(), 2);
+        assert_eq!(layout.category_ticks.len(), 2);
+        assert_close(layout.category_ticks[0].position, 25.0);
+        assert_close(layout.category_ticks[1].position, 75.0);
+        assert_eq!(layout.category_ticks[1].label, "docs");
+    }
+
+    #[test]
+    fn stacked_bars_start_where_the_series_below_them_end() {
+        let data = [series("a", &[(0.0, 10.0)]), series("b", &[(0.0, 14.0)])];
+        let labels = ["tests".to_string()];
+        let layout = bar_layout(
+            &data,
+            &labels,
+            bar_plot(),
+            Orientation::Vertical,
+            true,
+            &Format::Number,
+        )
+        .expect("valid bars");
+        let tenth = 100.0 * 10.0 / 14.0;
+        assert_bar(layout.bars[0][0], 10.0, 100.0 - tenth, 80.0, tenth);
+        assert_bar(layout.bars[1][0], 10.0, 0.0, 80.0, 100.0 * 4.0 / 14.0);
+    }
+
+    #[test]
+    fn horizontal_bars_grow_from_the_left_and_stack_down_the_categories() {
+        let data = [series("a", &[(0.0, 10.0)])];
+        let labels = ["tests".to_string()];
+        let layout = bar_layout(
+            &data,
+            &labels,
+            bar_plot(),
+            Orientation::Horizontal,
+            false,
+            &Format::Number,
+        )
+        .expect("valid bars");
+        assert_bar(layout.bars[0][0], 0.0, 10.0, 100.0, 80.0);
+        assert_close(layout.category_ticks[0].position, 50.0);
+        assert_eq!(layout.value_ticks[0].label, "0");
+    }
+
+    #[test]
+    fn a_bar_end_is_the_hover_point() {
+        let data = [series("a", &[(0.0, 10.0)])];
+        let labels = ["tests".to_string()];
+        let vertical = bar_layout(
+            &data,
+            &labels,
+            bar_plot(),
+            Orientation::Vertical,
+            false,
+            &Format::Number,
+        )
+        .expect("valid bars");
+        assert_eq!(vertical.positions[0], vec![(50.0, 0.0)]);
+        let horizontal = bar_layout(
+            &data,
+            &labels,
+            bar_plot(),
+            Orientation::Horizontal,
+            false,
+            &Format::Number,
+        )
+        .expect("valid bars");
+        assert_eq!(horizontal.positions[0], vec![(100.0, 50.0)]);
+    }
+
+    #[test]
+    fn a_point_outside_the_labels_draws_no_bar() {
+        let data = [series("a", &[(3.0, 10.0)])];
+        let labels = ["tests".to_string()];
+        let layout = bar_layout(
+            &data,
+            &labels,
+            bar_plot(),
+            Orientation::Vertical,
+            false,
+            &Format::Number,
+        )
+        .expect("valid bars");
+        assert!(layout.bars[0].is_empty());
     }
 
     #[test]
