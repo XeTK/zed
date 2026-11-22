@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::binding::{Scope, expression_error, kind, text_of};
 use crate::error::ProtocolError;
+use crate::formatting;
 
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 /// Limits of the A2UI regex dialect, from the guide's `regex` section.
@@ -31,6 +32,9 @@ pub fn call_function(
         "and" => all_of(args),
         "or" => any_of(args),
         "not" => not(args),
+        "formatNumber" => formatting::format_number(args),
+        "formatCurrency" => formatting::format_currency(args),
+        "pluralize" => formatting::pluralize(args),
         "required" => required(args),
         "regex" => regex_matches(args),
         "length" => length_in_range(args),
