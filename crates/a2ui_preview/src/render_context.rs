@@ -3,6 +3,7 @@ use serde_json::Value;
 use ui::prelude::*;
 
 use crate::catalog::Catalog;
+use crate::data_model::DataModel;
 use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::ComponentSpec;
 use crate::surface::{ROOT_COMPONENT_ID, Surface};
@@ -131,6 +132,71 @@ impl<'a> RenderContext<'a> {
         }
     }
 
+    /// The resolved value of `prop`, or `None` if it is absent, unbound or invalid.
+    pub fn value(&mut self, spec: &ComponentSpec, prop: &str) -> Option<Value> {
+        let raw = spec.prop(prop)?;
+        match resolve_value(raw, &self.surface.data_model) {
+            Ok(value) => value,
+            Err(error) => {
+                self.report_prop(spec, prop, error.code, &error.message);
+                None
+            }
+        }
+    }
+
+    /// Numbers and booleans become text; `null` and missing values are `None`.
+    pub fn string(&mut self, spec: &ComponentSpec, prop: &str) -> Option<String> {
+        match self.value(spec, prop)? {
+            Value::Null => None,
+            Value::String(text) => Some(text),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Bool(flag) => Some(flag.to_string()),
+            Value::Array(_) | Value::Object(_) => {
+                self.report_prop(spec, prop, ErrorCode::ExpressionError, "must be text");
+                None
+            }
+        }
+    }
+
+    pub fn number(&mut self, spec: &ComponentSpec, prop: &str) -> Option<f64> {
+        match self.value(spec, prop)? {
+            Value::Null => None,
+            Value::Number(number) => number.as_f64(),
+            _ => {
+                self.report_prop(spec, prop, ErrorCode::ExpressionError, "must be a number");
+                None
+            }
+        }
+    }
+
+    pub fn bool(&mut self, spec: &ComponentSpec, prop: &str) -> Option<bool> {
+        match self.value(spec, prop)? {
+            Value::Null => None,
+            Value::Bool(flag) => Some(flag),
+            _ => {
+                self.report_prop(
+                    spec,
+                    prop,
+                    ErrorCode::ExpressionError,
+                    "must be true or false",
+                );
+                None
+            }
+        }
+    }
+
+    /// The resolved array in `prop`, for data-driven components such as charts and tables.
+    pub fn list(&mut self, spec: &ComponentSpec, prop: &str) -> Option<Vec<Value>> {
+        match self.value(spec, prop)? {
+            Value::Null => None,
+            Value::Array(items) => Some(items),
+            _ => {
+                self.report_prop(spec, prop, ErrorCode::ExpressionError, "must be a list");
+                None
+            }
+        }
+    }
+
     pub fn report(&mut self, error: ProtocolError) {
         self.errors.push(error.for_surface(self.surface.id.clone()));
     }
@@ -147,6 +213,36 @@ impl<'a> RenderContext<'a> {
             format!("{} {:?}, prop `{prop}`: {message}", spec.component, spec.id),
         ));
     }
+}
+
+/// Resolves a literal or an absolute `{"@path": "/..."}` binding against the data model.
+/// A path that is not in the model yet resolves to `None`.
+pub fn resolve_value(raw: &Value, model: &DataModel) -> Result<Option<Value>, ProtocolError> {
+    let Value::Object(object) = raw else {
+        return Ok(Some(raw.clone()));
+    };
+    if let Some(path) = object.get("@path") {
+        let Value::String(path) = path else {
+            return Err(ProtocolError::new(
+                ErrorCode::ExpressionError,
+                "`@path` must be a string",
+            ));
+        };
+        if !path.starts_with('/') {
+            return Err(ProtocolError::new(
+                ErrorCode::ExpressionError,
+                format!("relative path {path:?} is not supported yet"),
+            ));
+        }
+        return Ok(model.get(path).cloned());
+    }
+    if object.contains_key("@call") {
+        return Err(ProtocolError::new(
+            ErrorCode::ExpressionError,
+            "function calls are not supported yet",
+        ));
+    }
+    Ok(Some(raw.clone()))
 }
 
 /// The dashed box shown in place of a component that can't be rendered.
@@ -167,12 +263,15 @@ mod tests {
     use gpui::{TestAppContext, point, px, size};
     use serde_json::json;
 
+    use crate::protocol::{ServerMessage, parse_jsonl};
+
     fn spec(value: Value) -> ComponentSpec {
         ComponentSpec::from_value(value).expect("valid component")
     }
 
-    fn surface_with(components: Vec<Value>) -> Surface {
+    fn surface_with(components: Vec<Value>, model: Value) -> Surface {
         let mut surface = Surface::new("test");
+        surface.data_model = DataModel::new(model);
         for component in components {
             surface.upsert_component(spec(component));
         }
@@ -192,15 +291,11 @@ mod tests {
 
     fn render_text(
         spec: &ComponentSpec,
-        _: &mut RenderContext,
+        context: &mut RenderContext,
         _: &mut Window,
         _: &mut App,
     ) -> AnyElement {
-        let text = spec
-            .prop("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let text = context.string(spec, "text").unwrap_or_default();
         div().child(text).into_any_element()
     }
 
@@ -243,25 +338,62 @@ mod tests {
         errors.iter().map(|error| error.code).collect()
     }
 
+    #[test]
+    fn resolve_value_handles_literals_and_absolute_paths() {
+        let model = DataModel::new(json!({"title": "Hi", "n": 3}));
+        assert_eq!(resolve_value(&json!("x"), &model), Ok(Some(json!("x"))));
+        assert_eq!(
+            resolve_value(&json!({"a": 1}), &model),
+            Ok(Some(json!({"a": 1})))
+        );
+        assert_eq!(
+            resolve_value(&json!({"@path": "/title"}), &model),
+            Ok(Some(json!("Hi")))
+        );
+        assert_eq!(
+            resolve_value(&json!({"@path": "/missing"}), &model),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn resolve_value_rejects_unsupported_bindings() {
+        let model = DataModel::default();
+        for raw in [
+            json!({"@path": 1}),
+            json!({"@path": "relative"}),
+            json!({"@call": "formatNumber", "args": {}}),
+        ] {
+            let error = resolve_value(&raw, &model).expect_err("unsupported");
+            assert_eq!(error.code, ErrorCode::ExpressionError, "{raw}");
+        }
+    }
+
     #[gpui::test]
     fn scenario_a_known_component_tree_renders_without_errors(cx: &mut TestAppContext) {
         init(cx);
-        let surface = surface_with(vec![
-            json!({"id": "root", "component": "Column", "children": ["a", "b"], "child": "c"}),
-            json!({"id": "a", "component": "Text", "text": "one"}),
-            json!({"id": "b", "component": "Text", "text": "two"}),
-            json!({"id": "c", "component": "Text", "text": "three"}),
-        ]);
+        let surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["a", "b"], "child": "c"}),
+                json!({"id": "a", "component": "Text", "text": {"@path": "/title"}}),
+                json!({"id": "b", "component": "Text", "text": 4}),
+                json!({"id": "c", "component": "Text", "text": true}),
+            ],
+            json!({"title": "Hello"}),
+        );
         assert_eq!(render_errors(&surface, &test_catalog(), cx), Vec::new());
     }
 
     #[gpui::test]
     fn scenario_an_unknown_component_renders_a_placeholder(cx: &mut TestAppContext) {
         init(cx);
-        let surface = surface_with(vec![
-            json!({"id": "root", "component": "Column", "children": ["chart"]}),
-            json!({"id": "chart", "component": "LineChart"}),
-        ]);
+        let surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["chart"]}),
+                json!({"id": "chart", "component": "LineChart"}),
+            ],
+            json!({}),
+        );
         let errors = render_errors(&surface, &test_catalog(), cx);
         assert_eq!(codes(&errors), vec![ErrorCode::UnknownComponent]);
         assert_eq!(errors[0].surface_id.as_deref(), Some("test"));
@@ -270,9 +402,10 @@ mod tests {
     #[gpui::test]
     fn scenario_a_child_that_has_not_arrived_yet_is_not_an_error(cx: &mut TestAppContext) {
         init(cx);
-        let surface = surface_with(vec![
-            json!({"id": "root", "component": "Column", "children": ["later"]}),
-        ]);
+        let surface = surface_with(
+            vec![json!({"id": "root", "component": "Column", "children": ["later"]})],
+            json!({}),
+        );
         assert_eq!(render_errors(&surface, &test_catalog(), cx), Vec::new());
         assert_eq!(
             render_errors(&Surface::new("empty"), &test_catalog(), cx),
@@ -283,10 +416,13 @@ mod tests {
     #[gpui::test]
     fn scenario_a_component_that_contains_itself_is_reported(cx: &mut TestAppContext) {
         init(cx);
-        let surface = surface_with(vec![
-            json!({"id": "root", "component": "Column", "children": ["loop"]}),
-            json!({"id": "loop", "component": "Column", "child": "root"}),
-        ]);
+        let surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["loop"]}),
+                json!({"id": "loop", "component": "Column", "child": "root"}),
+            ],
+            json!({}),
+        );
         assert_eq!(
             codes(&render_errors(&surface, &test_catalog(), cx)),
             vec![ErrorCode::IntegrityError]
@@ -294,34 +430,105 @@ mod tests {
     }
 
     #[gpui::test]
-    fn invalid_child_props_are_reported(cx: &mut TestAppContext) {
+    fn invalid_props_are_reported(cx: &mut TestAppContext) {
         init(cx);
-        let surface = surface_with(vec![
-            json!({"id": "root", "component": "Column", "children": ["a", 5, "b"], "child": 1}),
-            json!({"id": "a", "component": "Column", "children": {"componentId": "x", "path": "/rows"}}),
-            json!({"id": "b", "component": "Column", "children": "nope"}),
-        ]);
+        let surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["a", 5, "b", "c", "d", "e"], "child": 1}),
+                json!({"id": "a", "component": "Column", "children": {"componentId": "x", "path": "/rows"}}),
+                json!({"id": "b", "component": "Column", "children": "nope"}),
+                json!({"id": "c", "component": "Text", "text": [1]}),
+                json!({"id": "d", "component": "Text", "text": {"@call": "f"}}),
+                json!({"id": "e", "component": "Text", "text": null}),
+            ],
+            json!({}),
+        );
         assert_eq!(
             codes(&render_errors(&surface, &test_catalog(), cx)),
             vec![
                 ErrorCode::ExpressionError,
                 ErrorCode::ParseError,
                 ErrorCode::ParseError,
+                ErrorCode::ExpressionError,
+                ErrorCode::ExpressionError,
                 ErrorCode::ParseError,
             ]
         );
     }
 
-    #[test]
-    fn context_exposes_its_surface() {
-        let surface = Surface::new("test");
+    #[gpui::test]
+    fn typed_value_helpers(cx: &mut TestAppContext) {
+        init(cx);
+        let surface = surface_with(Vec::new(), json!({"n": 2.5, "flag": true, "rows": [1, 2]}));
         let catalog = Catalog::new();
+        let component = spec(json!({
+            "id": "x", "component": "Stat",
+            "n": {"@path": "/n"}, "flag": {"@path": "/flag"}, "rows": {"@path": "/rows"},
+            "nothing": null, "text": "t", "missing_path": {"@path": "/nope"}
+        }));
         let mut context = RenderContext::new(&surface, &catalog);
         assert_eq!(context.surface().id, "test");
+        assert_eq!(context.number(&component, "n"), Some(2.5));
+        assert_eq!(context.bool(&component, "flag"), Some(true));
+        assert_eq!(
+            context.list(&component, "rows"),
+            Some(vec![json!(1), json!(2)])
+        );
+        assert_eq!(context.number(&component, "nothing"), None);
+        assert_eq!(context.bool(&component, "nothing"), None);
+        assert_eq!(context.list(&component, "nothing"), None);
+        assert_eq!(context.string(&component, "missing_path"), None);
+        assert_eq!(context.string(&component, "absent"), None);
         assert!(context.errors().is_empty());
-        context.report(ProtocolError::new(ErrorCode::ParseError, "x"));
-        assert_eq!(context.errors().len(), 1);
-        assert_eq!(context.take_errors().len(), 1);
+
+        assert_eq!(context.number(&component, "text"), None);
+        assert_eq!(context.bool(&component, "text"), None);
+        assert_eq!(context.list(&component, "text"), None);
+        assert_eq!(context.errors().len(), 3);
+        assert!(
+            context
+                .errors()
+                .iter()
+                .all(|error| error.code == ErrorCode::ExpressionError)
+        );
+        assert_eq!(context.take_errors().len(), 3);
         assert!(context.errors().is_empty());
+    }
+
+    #[gpui::test]
+    fn scenario_the_flake_report_fixture_renders(cx: &mut TestAppContext) {
+        init(cx);
+        let text = include_str!("../fixtures/flake-report.a2ui.jsonl");
+        let mut surface = Surface::new("ci-flake-report");
+        for (line, envelope) in parse_jsonl(text) {
+            let envelope = envelope.unwrap_or_else(|error| panic!("line {line}: {error}"));
+            match envelope.message {
+                ServerMessage::CreateSurface(create) => surface.catalog_id = create.catalog_id,
+                ServerMessage::UpdateDataModel(update) => {
+                    surface
+                        .data_model
+                        .set(
+                            update.path.as_deref().unwrap_or("/"),
+                            update.value.unwrap_or(Value::Null),
+                        )
+                        .expect("valid data model update");
+                }
+                ServerMessage::UpdateComponents(update) => {
+                    for component in update.components {
+                        surface.upsert_component(component);
+                    }
+                }
+                ServerMessage::DeleteSurface(_) => panic!("fixture has no deleteSurface"),
+            }
+        }
+        assert!(surface.has_root());
+        let errors = render_errors(&surface, &test_catalog(), cx);
+        assert!(!errors.is_empty());
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.code == ErrorCode::UnknownComponent),
+            "{errors:?}"
+        );
     }
 }

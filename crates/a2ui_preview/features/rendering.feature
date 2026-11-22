@@ -22,3 +22,9 @@ Feature: Rendering a surface
     Given a component that is its own descendant
     When the surface is rendered
     Then an "INTEGRITY_ERROR" is reported and rendering stops at the cycle
+
+  Scenario: The flake report fixture renders
+    Given the flake report fixture from the spike
+    When it is rendered with a catalog that only knows "Column" and "Text"
+    Then every other component shows as a placeholder
+    And the only errors are "UNKNOWN_COMPONENT"

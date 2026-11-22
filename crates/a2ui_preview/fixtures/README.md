@@ -4,6 +4,8 @@ Sample `.a2ui.jsonl` files used by the tests. JSONL has no comments, so they
 are described here.
 
 - `minimal.a2ui.jsonl`: one `createSurface` with a column, a title and a bound text.
+- `flake-report.a2ui.jsonl`: the report from the spike mockup on #72, exported
+  from its messages. Uses components from the CopilotKit catalog.
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`
