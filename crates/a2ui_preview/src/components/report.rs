@@ -6,10 +6,11 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{AnyElement, App, Div, Entity, FontWeight, Window, div};
+use gpui::{AnyElement, App, Div, ElementId, Entity, FontWeight, Window, div, px};
 use serde_json::{Map, Value};
-use ui::{Callout, CircularProgress, Disclosure, ProgressBar, prelude::*};
+use ui::{Callout, CircularProgress, Disclosure, ProgressBar, Tooltip, prelude::*};
 
+use super::data_table::badge_tone;
 use super::icon::icon_for_name;
 use super::layout::{choice, invalid};
 use crate::catalog::Catalog;
@@ -736,7 +737,19 @@ pub fn render_code_block(
         .into_any_element()
 }
 
-fn timeline_entry_element(entry: TimelineEntry) -> Div {
+/// The status is a dot in the tone that `badge_tone` gives its word. The word is the tooltip, so
+/// it is not lost, and a word that is not listed shows the default tone.
+fn timeline_entry_element(id: &str, index: usize, entry: TimelineEntry, cx: &App) -> Div {
+    let status_dot = entry.status.map(|status| {
+        let color = badge_tone(&status).color().color(cx);
+        div()
+            .id(ElementId::from(format!("{id}/{index}/status")))
+            .w(px(8.))
+            .h(px(8.))
+            .rounded_full()
+            .bg(color)
+            .tooltip(Tooltip::text(status))
+    });
     div()
         .flex()
         .flex_col()
@@ -749,6 +762,7 @@ fn timeline_entry_element(entry: TimelineEntry) -> Div {
                 .when_some(entry.icon, |row, icon| {
                     row.child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
                 })
+                .when_some(status_dot, |row, dot| row.child(dot))
                 .when_some(entry.time, |row, time| {
                     row.child(Label::new(time).size(LabelSize::XSmall).color(Color::Muted))
                 })
@@ -761,13 +775,6 @@ fn timeline_entry_element(entry: TimelineEntry) -> Div {
                     .color(Color::Muted),
             )
         })
-        .when_some(entry.status, |element, status| {
-            element.child(
-                Label::new(status)
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted),
-            )
-        })
 }
 
 /// <https://a2ui.open.bot/components/Timeline>
@@ -775,7 +782,7 @@ pub fn render_timeline(
     spec: &ComponentSpec,
     context: &mut RenderContext,
     _: &mut Window,
-    _: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
     let entries = parse_timeline_props(spec, context).unwrap_or_else(|error| {
         context.report(error);
@@ -785,7 +792,12 @@ pub fn render_timeline(
         .flex()
         .flex_col()
         .gap_2()
-        .children(entries.into_iter().map(timeline_entry_element))
+        .children(
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| timeline_entry_element(&spec.id, index, entry, cx)),
+        )
         .into_any_element()
 }
 
@@ -853,6 +865,10 @@ pub fn parse_radial_progress_props(
     })
 }
 
+/// A bar narrower than this stops being readable next to other content, so it does not shrink
+/// further. Wider containers still give it their full width.
+const PROGRESS_MIN_WIDTH: f32 = 160.;
+
 /// <https://a2ui.open.bot/components/Progress>
 pub fn render_progress(
     spec: &ComponentSpec,
@@ -870,6 +886,7 @@ pub fn render_progress(
         .flex_col()
         .gap_1()
         .w_full()
+        .min_w(px(PROGRESS_MIN_WIDTH))
         .when_some(props.label, |element, label| {
             element.child(Label::new(label).size(LabelSize::Small))
         })
@@ -1498,6 +1515,18 @@ mod tests {
             parse_code_block_props,
         );
         assert!(message_of(&result).contains("prop `code`: is required"));
+    }
+
+    #[test]
+    fn scenario_a_timeline_status_is_shown_as_a_dot() {
+        let (result, errors) = parse_with(
+            json!({"id": "t", "component": "Timeline", "items": [{"title": "Failed run", "status": "err"}]}),
+            parse_timeline_props,
+        );
+        assert!(errors.is_empty());
+        let entries = result.expect("a valid timeline");
+        let status = entries[0].status.as_deref().expect("a status");
+        assert_eq!(badge_tone(status), Tone::Negative);
     }
 
     #[test]
