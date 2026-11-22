@@ -136,7 +136,7 @@ fn text_argument<'a>(args: &'a Map<String, Value>, name: &str) -> Result<&'a str
     }
 }
 
-fn optional_text_argument<'a>(
+pub(crate) fn optional_text_argument<'a>(
     args: &'a Map<String, Value>,
     name: &str,
 ) -> Result<Option<&'a str>, ProtocolError> {
@@ -146,7 +146,7 @@ fn optional_text_argument<'a>(
     }
 }
 
-fn number_argument(args: &Map<String, Value>, name: &str) -> Result<f64, ProtocolError> {
+pub(crate) fn number_argument(args: &Map<String, Value>, name: &str) -> Result<f64, ProtocolError> {
     match argument(args, name)? {
         Value::Number(number) => number
             .as_f64()

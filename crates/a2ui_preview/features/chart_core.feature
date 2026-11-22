@@ -11,3 +11,18 @@ Feature: Chart core
     Given a single value of 7.5
     When the value is mapped onto a range of 0 to 100
     Then the position is the middle of the range
+
+  Scenario: Values are formatted as numbers, currency, percent or compact
+    Given the values 1234.5 and 3400000
+    When each is formatted as a number, as USD, as a percent or as compact text
+    Then the number is "1,234.5", the currency is "$1,234.50", the compact text is "3.4M"
+
+  Scenario: Series keep the order they first appear
+    Given points for series "b", then "a", then "b" again
+    When the points are grouped
+    Then the series are listed as "b" and "a", and "b" keeps its two points
+
+  Scenario: Series colours come from the theme and wrap around
+    Given the active theme's player colours
+    When a colour is chosen for each series index
+    Then the colours are the theme's player colours in order, and the list repeats
