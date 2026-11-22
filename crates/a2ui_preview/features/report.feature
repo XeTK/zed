@@ -81,3 +81,17 @@ Feature: Report components
     When they are rendered
     Then no error is reported
 
+  Scenario: A callout takes its severity from its tone
+    Given a callout with a warning tone and a callout with no tone
+    When they are parsed
+    Then the first has the warning severity and the second has info
+
+  Scenario: An alert needs a title and a known tone
+    Given an alert with no title and an alert with a tone outside the catalog
+    When they are parsed
+    Then each one reports its problem
+
+  Scenario: Callouts and alerts render without errors
+    Given a callout and an alert
+    When they are rendered
+    Then no error is reported

@@ -20,12 +20,12 @@ pub fn register_all(catalog: &mut Catalog) {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, point, px, size};
+    use gpui::TestAppContext;
 
     use crate::catalog::Catalog;
     use crate::error::ErrorCode;
-    use crate::render_context::RenderContext;
-    use crate::surface::SurfaceStore;
+    use crate::render_context::test_view::render_in_view;
+    use crate::surface::{ROOT_COMPONENT_ID, SurfaceStore};
 
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -48,21 +48,11 @@ mod tests {
         );
         let surface = store
             .surface("ci-flake-report")
-            .expect("the fixture creates its surface");
+            .expect("the fixture creates its surface")
+            .clone();
         let catalog = Catalog::with_all_components();
-        let window = cx.add_empty_window();
-        let mut errors = Vec::new();
-        window.draw(
-            point(px(0.), px(0.)),
-            size(px(800.), px(600.)),
-            |window, cx| {
-                let mut context = RenderContext::new(surface, &catalog);
-                let element = context.render_root(window, cx);
-                errors = context.take_errors();
-                element
-            },
-        );
         let ours = catalog.names();
+        let errors = render_in_view(cx, surface, catalog, &[ROOT_COMPONENT_ID]);
         let reported_for_ours: Vec<_> = errors
             .iter()
             .filter(|error| {

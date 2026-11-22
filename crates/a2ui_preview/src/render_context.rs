@@ -573,3 +573,58 @@ mod tests {
         );
     }
 }
+
+/// Test support. Components render inside a window view, as the preview pane renders them: a
+/// bare window draw has no view, and some elements (scroll containers, keyed state) need one.
+#[cfg(test)]
+pub(crate) mod test_view {
+    use gpui::{Context, Entity, IntoElement, ParentElement, Render, TestAppContext, Window, div};
+
+    use super::RenderContext;
+    use crate::catalog::Catalog;
+    use crate::error::ProtocolError;
+    use crate::surface::Surface;
+
+    pub struct TestView {
+        pub surface: Surface,
+        pub catalog: Catalog,
+        pub roots: Vec<String>,
+        pub errors: Vec<ProtocolError>,
+        pub rendered: bool,
+    }
+
+    impl Render for TestView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut context = RenderContext::new(&self.surface, &self.catalog);
+            let mut children = Vec::new();
+            for root in &self.roots {
+                children.push(context.render_component(root, window, cx));
+            }
+            self.errors = context.take_errors();
+            self.rendered = true;
+            div().children(children)
+        }
+    }
+
+    /// Renders each of `roots` in a window view and returns the errors the renderers reported.
+    pub fn render_in_view(
+        cx: &mut TestAppContext,
+        surface: Surface,
+        catalog: Catalog,
+        roots: &[&str],
+    ) -> Vec<ProtocolError> {
+        let roots = roots.iter().map(|root| root.to_string()).collect();
+        let (view, cx): (Entity<TestView>, _) = cx.add_window_view(|_, _| TestView {
+            surface,
+            catalog,
+            roots,
+            errors: Vec::new(),
+            rendered: false,
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(view.rendered, "the test view was not rendered");
+            std::mem::take(&mut view.errors)
+        })
+    }
+}

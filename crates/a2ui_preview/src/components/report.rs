@@ -1,12 +1,12 @@
-//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `EmptyState`, `Skeleton`, `CodeBlock`,
-//! `Timeline`, `Progress` and `RadialProgress`. Each `parse_*_props` reads props through
+//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `Callout`, `Alert`, `EmptyState`,
+//! `Skeleton`, `CodeBlock`, `Timeline`, `Progress` and `RadialProgress`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
 
 use gpui::{AnyElement, App, Div, FontWeight, Window, div};
 use serde_json::{Map, Value};
-use ui::{CircularProgress, ProgressBar, prelude::*};
+use ui::{Callout, CircularProgress, ProgressBar, prelude::*};
 
 use super::icon::icon_for_name;
 use super::layout::{choice, invalid};
@@ -25,6 +25,8 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Timeline", render_timeline);
     catalog.register("Progress", render_progress);
     catalog.register("RadialProgress", render_radial_progress);
+    catalog.register("Callout", render_callout);
+    catalog.register("Alert", render_alert);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -385,6 +387,49 @@ pub fn render_key_value_list(
         .into_any_element()
 }
 
+const SEVERITIES: &[(&str, Severity)] = &[
+    ("info", Severity::Info),
+    ("success", Severity::Success),
+    ("warning", Severity::Warning),
+    ("error", Severity::Error),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalloutProps {
+    pub title: Option<String>,
+    pub text: String,
+    pub icon: Option<IconName>,
+    pub severity: Severity,
+}
+
+impl Default for CalloutProps {
+    fn default() -> Self {
+        Self {
+            title: None,
+            text: String::new(),
+            icon: None,
+            severity: Severity::Info,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlertProps {
+    pub title: String,
+    pub message: Option<String>,
+    pub severity: Severity,
+}
+
+impl Default for AlertProps {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            message: None,
+            severity: Severity::Info,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EmptyStateProps {
     pub title: String,
@@ -410,6 +455,39 @@ const SKELETON_VARIANTS: &[(&str, SkeletonVariant)] = &[
 pub struct SkeletonProps {
     pub lines: u16,
     pub variant: SkeletonVariant,
+}
+
+/// <https://a2ui.open.bot/components/Callout>. The page lists no `tone`, so `tone` is read
+/// with the same values as `Alert`. `actionLabel` and `onAction` are not rendered yet.
+pub fn parse_callout_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<CalloutProps, ProtocolError> {
+    let title = context.string(spec, "title");
+    let text = required_text(spec, context, "text")?;
+    let icon = optional_icon(spec, context)?;
+    let tone = context.string(spec, "tone");
+    Ok(CalloutProps {
+        title,
+        text,
+        icon,
+        severity: choice(spec, "tone", tone, SEVERITIES, Severity::Info)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Alert>. The page gives no default `tone`, so it is `info`.
+pub fn parse_alert_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<AlertProps, ProtocolError> {
+    let title = required_text(spec, context, "title")?;
+    let message = context.string(spec, "message");
+    let tone = context.string(spec, "tone");
+    Ok(AlertProps {
+        title,
+        message,
+        severity: choice(spec, "tone", tone, SEVERITIES, Severity::Info)?,
+    })
 }
 
 /// <https://a2ui.open.bot/components/EmptyState>. `actionLabel` and `onAction` are not
@@ -443,6 +521,45 @@ pub fn parse_skeleton_props(
             SkeletonVariant::Text,
         )?,
     })
+}
+
+/// <https://a2ui.open.bot/components/Callout>
+pub fn render_callout(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_callout_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        CalloutProps::default()
+    });
+    Callout::new()
+        .severity(props.severity)
+        .description(props.text)
+        .when_some(props.title, |callout, title| callout.title(title))
+        .when_some(props.icon, |callout, icon| callout.icon(icon))
+        .into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Alert>
+pub fn render_alert(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_alert_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        AlertProps::default()
+    });
+    Callout::new()
+        .severity(props.severity)
+        .title(props.title)
+        .when_some(props.message, |callout, message| {
+            callout.description(message)
+        })
+        .into_any_element()
 }
 
 /// <https://a2ui.open.bot/components/EmptyState>
@@ -786,10 +903,11 @@ pub fn render_radial_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, point, px, size};
+    use gpui::TestAppContext;
     use serde_json::json;
 
     use crate::data_model::DataModel;
+    use crate::render_context::test_view::render_in_view;
     use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
     fn parse_with<T>(
@@ -1039,6 +1157,58 @@ mod tests {
     }
 
     #[test]
+    fn scenario_a_callout_takes_its_severity_from_its_tone() {
+        let (result, errors) = parse_with(
+            json!({"id": "c", "component": "Callout", "title": "Failures", "text": "Two runs failed", "tone": "warning", "icon": "info"}),
+            parse_callout_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(CalloutProps {
+                title: Some("Failures".to_string()),
+                text: "Two runs failed".to_string(),
+                icon: icon_for_name("info"),
+                severity: Severity::Warning,
+            })
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "Callout", "text": "Plain"}),
+            parse_callout_props,
+        );
+        assert_eq!(result.map(|props| props.severity), Ok(Severity::Info));
+    }
+
+    #[test]
+    fn scenario_an_alert_needs_a_title_and_a_known_tone() {
+        let (result, _) = parse_with(
+            json!({"id": "a", "component": "Alert", "message": "Body"}),
+            parse_alert_props,
+        );
+        assert!(message_of(&result).contains("prop `title`: is required"));
+
+        let (result, _) = parse_with(
+            json!({"id": "a", "component": "Alert", "title": "Stop", "tone": "bad"}),
+            parse_alert_props,
+        );
+        assert!(message_of(&result).contains("prop `tone`"));
+
+        let (result, _) = parse_with(
+            json!({"id": "a", "component": "Alert", "title": "Done", "tone": "success", "message": "All green"}),
+            parse_alert_props,
+        );
+        assert_eq!(
+            result,
+            Ok(AlertProps {
+                title: "Done".to_string(),
+                message: Some("All green".to_string()),
+                severity: Severity::Success,
+            })
+        );
+    }
+
+    #[test]
     fn scenario_an_empty_state_needs_a_title() {
         let (result, _) = parse_with(
             json!({"id": "e", "component": "EmptyState", "description": "Nothing yet"}),
@@ -1257,19 +1427,7 @@ mod tests {
             register(&mut catalog);
             catalog
         };
-        let window = cx.add_empty_window();
-        let mut errors = Vec::new();
-        window.draw(
-            point(px(0.), px(0.)),
-            size(px(800.), px(600.)),
-            |window, cx| {
-                let mut context = RenderContext::new(&surface, &catalog);
-                let element = context.render_root(window, cx);
-                let stat = context.render_component("stat", window, cx);
-                errors = context.take_errors();
-                div().children([element, stat]).into_any_element()
-            },
-        );
+        let errors = render_in_view(cx, surface, catalog, &[ROOT_COMPONENT_ID, "stat"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -1289,18 +1447,7 @@ mod tests {
             register(&mut catalog);
             catalog
         };
-        let window = cx.add_empty_window();
-        let mut errors = Vec::new();
-        window.draw(
-            point(px(0.), px(0.)),
-            size(px(800.), px(600.)),
-            |window, cx| {
-                let mut context = RenderContext::new(&surface, &catalog);
-                let element = context.render_root(window, cx);
-                errors = context.take_errors();
-                element
-            },
-        );
+        let errors = render_in_view(cx, surface, catalog, &[ROOT_COMPONENT_ID]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -1322,21 +1469,7 @@ mod tests {
             register(&mut catalog);
             catalog
         };
-        let window = cx.add_empty_window();
-        let mut errors = Vec::new();
-        window.draw(
-            point(px(0.), px(0.)),
-            size(px(800.), px(600.)),
-            |window, cx| {
-                let mut context = RenderContext::new(&surface, &catalog);
-                let mut children = Vec::new();
-                for id in ["empty", "skeleton", "card"] {
-                    children.push(context.render_component(id, window, cx));
-                }
-                errors = context.take_errors();
-                div().children(children).into_any_element()
-            },
-        );
+        let errors = render_in_view(cx, surface, catalog, &["empty", "skeleton", "card"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -1359,19 +1492,7 @@ mod tests {
             register(&mut catalog);
             catalog
         };
-        let window = cx.add_empty_window();
-        let mut errors = Vec::new();
-        window.draw(
-            point(px(0.), px(0.)),
-            size(px(800.), px(600.)),
-            |window, cx| {
-                let mut context = RenderContext::new(&surface, &catalog);
-                let code = context.render_component("code", window, cx);
-                let timeline = context.render_component("timeline", window, cx);
-                errors = context.take_errors();
-                div().children([code, timeline]).into_any_element()
-            },
-        );
+        let errors = render_in_view(cx, surface, catalog, &["code", "timeline"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -1392,19 +1513,28 @@ mod tests {
             register(&mut catalog);
             catalog
         };
-        let window = cx.add_empty_window();
-        let mut errors = Vec::new();
-        window.draw(
-            point(px(0.), px(0.)),
-            size(px(800.), px(600.)),
-            |window, cx| {
-                let mut context = RenderContext::new(&surface, &catalog);
-                let bar = context.render_component("bar", window, cx);
-                let radial = context.render_component("radial", window, cx);
-                errors = context.take_errors();
-                div().children([bar, radial]).into_any_element()
-            },
-        );
+        let errors = render_in_view(cx, surface, catalog, &["bar", "radial"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The renderers draw without reporting errors.
+    #[gpui::test]
+    fn scenario_callouts_and_alerts_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("report");
+        for component in [
+            json!({"id": "callout", "component": "Callout", "title": "Failures", "text": "Two runs failed", "tone": "warning", "icon": "info"}),
+            json!({"id": "alert", "component": "Alert", "title": "Stop", "message": "Body", "tone": "error"}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let catalog = {
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            catalog
+        };
+        let errors = render_in_view(cx, surface, catalog, &["callout", "alert"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 }
