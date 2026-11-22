@@ -26,3 +26,18 @@ Feature: Chart core
     Given the active theme's player colours
     When a colour is chosen for each series index
     Then the colours are the theme's player colours in order, and the list repeats
+
+  Scenario: A smooth line does not overshoot between its points
+    Given points that rise, peak and fall
+    When the points are joined with a monotone cubic
+    Then no control point lies outside the range of the two points it joins
+
+  Scenario: A series with fewer than two points draws no line
+    Given a series with one point
+    When its line and area are built
+    Then no path is built
+
+  Scenario: Chart marks paint into a canvas
+    Given a background, a line, a smooth line, an area and a ring
+    When the canvas is drawn in a test window
+    Then the drawing completes without an error
