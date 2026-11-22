@@ -13,3 +13,4 @@ path = "src/a2ui_preview.rs"
 doctest = false
 
 [dependencies]
+serde_json.workspace = true
