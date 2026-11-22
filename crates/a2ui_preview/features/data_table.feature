@@ -45,3 +45,8 @@ Feature: DataTable
     Given a table with ten matching rows and three pages on its second page
     When the footer is shown
     Then it reads "10 rows · page 2 of 3"
+
+  Scenario: Typing in the search box filters the rows
+    Given a table with a search box and the rows "Alpha" and "beta"
+    When "ALP" is typed into the search box
+    Then the table keeps only the row that matches

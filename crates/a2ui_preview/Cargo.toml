@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 chrono.workspace = true
 gpui.workspace = true
+ui_input.workspace = true
 language.workspace = true
 log.workspace = true
 multi_buffer.workspace = true

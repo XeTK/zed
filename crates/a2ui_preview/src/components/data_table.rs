@@ -2,9 +2,10 @@
 //! plain data with no GPUI dependency, so the logic is tested without a window. Props are read
 //! through `RenderContext`, like every other component.
 
-use gpui::{AnyElement, App, ElementId, FontWeight, Window, div};
+use gpui::{AnyElement, App, Context, ElementId, Entity, FontWeight, Subscription, Window, div};
 use serde_json::{Map, Value};
 use ui::{Button, Label, Table, prelude::*};
+use ui_input::{ErasedEditorEvent, InputField};
 
 use super::layout::{choice, invalid};
 use super::report::Tone;
@@ -411,6 +412,41 @@ pub fn page_summary(row_count: usize, current_page: usize, page_count: usize) ->
     )
 }
 
+/// The search box, and the subscription that copies its text into the table view. The
+/// subscription only lives as long as this entity, so it is kept here.
+struct SearchBox {
+    field: Entity<InputField>,
+    _edits: Subscription,
+}
+
+impl SearchBox {
+    fn new(window: &mut Window, cx: &mut Context<Self>, view: Entity<TableView>) -> Self {
+        let field = cx.new(|cx| InputField::new(window, cx, "Search"));
+        let editor = field.read(cx).editor().clone();
+        let edited_editor = editor.clone();
+        let edits = editor.subscribe(
+            Box::new(
+                move |event: ErasedEditorEvent, _: &mut Window, cx: &mut App| {
+                    if !matches!(event, ErasedEditorEvent::BufferEdited) {
+                        return;
+                    }
+                    let query = edited_editor.text(cx);
+                    view.update(cx, |table, cx| {
+                        table.set_query(&query);
+                        cx.notify();
+                    });
+                },
+            ),
+            window,
+            cx,
+        );
+        Self {
+            field,
+            _edits: edits,
+        }
+    }
+}
+
 /// The view state is kept under the same ID as the other stateful components: `a2ui/<surface
 /// ID>/<component ID>`. A surface update keeps the search, sort and page for the same ID.
 fn table_state(
@@ -449,6 +485,18 @@ pub fn render_data_table(
         .collect();
     state.update(cx, |view, _| {
         view.update_data(&keys, &props.rows, props.page_size)
+    });
+
+    let search_field = props.searchable.then(|| {
+        window
+            .use_keyed_state(
+                ElementId::from(format!("a2ui/{surface_id}/{}/search", spec.id)),
+                cx,
+                |window, cx| SearchBox::new(window, cx, state.clone()),
+            )
+            .read(cx)
+            .field
+            .clone()
     });
 
     let view = state.read(cx);
@@ -564,6 +612,9 @@ pub fn render_data_table(
     if let Some(title) = props.title {
         element = element.child(Label::new(title).weight(FontWeight::BOLD));
     }
+    if let Some(field) = search_field {
+        element = element.child(field);
+    }
     element
         .child(table.into_any_element())
         .child(footer)
@@ -606,6 +657,7 @@ mod tests {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
         });
     }
 
@@ -645,6 +697,31 @@ mod tests {
         assert_eq!(badge_tone(" FAILED "), Tone::Negative);
         assert_eq!(badge_tone("flaky"), Tone::Warning);
         assert_eq!(badge_tone("other"), Tone::Default);
+    }
+
+    #[gpui::test]
+    fn scenario_typing_in_the_search_box_filters_the_rows(cx: &mut TestAppContext) {
+        init(cx);
+        let window = cx.add_empty_window();
+        let (view, search) = window.update(|window, cx| {
+            let view = cx.new(|_| {
+                TableView::new(
+                    &keys(&["name"]),
+                    &[json!({"name": "Alpha"}), json!({"name": "beta"})],
+                    10,
+                )
+            });
+            let search = cx.new(|cx| SearchBox::new(window, cx, view.clone()));
+            (view, search)
+        });
+        let editor = window.update(|_, cx| search.read(cx).field.read(cx).editor().clone());
+        window.update(|window, cx| editor.set_text("ALP", window, cx));
+        window.run_until_parked();
+        let (query, row_count) = view.read_with(window, |table, _| {
+            (table.query().to_string(), table.row_count())
+        });
+        assert_eq!(query, "ALP");
+        assert_eq!(row_count, 1);
     }
 
     #[gpui::test]
