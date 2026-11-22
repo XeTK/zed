@@ -66,3 +66,18 @@ Feature: Report components
     When they are rendered
     Then no error is reported
 
+  Scenario: A progress bar takes a value from 0 to 100
+    Given a progress bar with a value of 98.6 and one with a value of 101
+    When they are parsed
+    Then the first keeps its value and the second is reported
+
+  Scenario: A radial progress takes a tone
+    Given a radial progress with a warning tone
+    When it is parsed
+    Then the tone is warning
+
+  Scenario: Progress bars render without errors
+    Given a progress bar and a radial progress
+    When they are rendered
+    Then no error is reported
+

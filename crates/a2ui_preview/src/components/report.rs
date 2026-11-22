@@ -1,12 +1,12 @@
-//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `EmptyState`, `Skeleton`, `CodeBlock`
-//! and `Timeline`. Each `parse_*_props` reads props through
+//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `EmptyState`, `Skeleton`, `CodeBlock`,
+//! `Timeline`, `Progress` and `RadialProgress`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
 
 use gpui::{AnyElement, App, Div, FontWeight, Window, div};
 use serde_json::{Map, Value};
-use ui::prelude::*;
+use ui::{CircularProgress, ProgressBar, prelude::*};
 
 use super::icon::icon_for_name;
 use super::layout::{choice, invalid};
@@ -23,6 +23,8 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Skeleton", render_skeleton);
     catalog.register("CodeBlock", render_code_block);
     catalog.register("Timeline", render_timeline);
+    catalog.register("Progress", render_progress);
+    catalog.register("RadialProgress", render_radial_progress);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -662,6 +664,125 @@ pub fn render_timeline(
         .into_any_element()
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProgressProps {
+    pub label: Option<String>,
+    pub value: f32,
+    pub caption: Option<String>,
+    pub tone: Tone,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RadialProgressProps {
+    pub label: Option<String>,
+    pub value: f32,
+    pub tone: Tone,
+}
+
+/// The catalog gives `value` on a scale from 0 to 100.
+fn percentage(spec: &ComponentSpec, context: &mut RenderContext) -> Result<f32, ProtocolError> {
+    let value = context
+        .number(spec, "value")
+        .ok_or_else(|| invalid(spec, "value", "is required".to_string()))?;
+    if (0.0..=100.0).contains(&value) {
+        Ok(value as f32)
+    } else {
+        Err(invalid(
+            spec,
+            "value",
+            format!("{value} must be between 0 and 100"),
+        ))
+    }
+}
+
+/// <https://a2ui.open.bot/components/Progress>
+pub fn parse_progress_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<ProgressProps, ProtocolError> {
+    let label = context.string(spec, "label");
+    let value = percentage(spec, context)?;
+    let caption = context.string(spec, "caption");
+    let tone = context.string(spec, "tone");
+    Ok(ProgressProps {
+        label,
+        value,
+        caption,
+        tone: choice(spec, "tone", tone, TONES, Tone::Default)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/RadialProgress>. The page gives `display` without a
+/// description, so it is not read.
+pub fn parse_radial_progress_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<RadialProgressProps, ProtocolError> {
+    let label = context.string(spec, "label");
+    let value = percentage(spec, context)?;
+    let tone = context.string(spec, "tone");
+    Ok(RadialProgressProps {
+        label,
+        value,
+        tone: choice(spec, "tone", tone, TONES, Tone::Default)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Progress>
+pub fn render_progress(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_progress_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        ProgressProps::default()
+    });
+    let color = props.tone.color().color(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .w_full()
+        .when_some(props.label, |element, label| {
+            element.child(Label::new(label).size(LabelSize::Small))
+        })
+        .child(ProgressBar::new(spec.id.clone(), props.value, 100., cx).fg_color(color))
+        .when_some(props.caption, |element, caption| {
+            element.child(
+                Label::new(caption)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
+        .into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/RadialProgress>
+pub fn render_radial_progress(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_radial_progress_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        RadialProgressProps::default()
+    });
+    let color = props.tone.color().color(cx);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .child(CircularProgress::new(props.value, 100., px(48.), cx).progress_color(color))
+        .when_some(props.label, |element, label| {
+            element.child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+        })
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,6 +1173,61 @@ mod tests {
         assert!(message_of(&result).contains("not a known icon name"));
     }
 
+    #[test]
+    fn scenario_a_progress_bar_takes_a_value_from_0_to_100() {
+        let (result, errors) = parse_with(
+            json!({"id": "p", "component": "Progress", "label": "Tests passing", "value": 98.6, "caption": "of 412", "tone": "positive"}),
+            parse_progress_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(ProgressProps {
+                label: Some("Tests passing".to_string()),
+                value: 98.6,
+                caption: Some("of 412".to_string()),
+                tone: Tone::Positive,
+            })
+        );
+
+        for value in [json!(101), json!(-1)] {
+            let (result, _) = parse_with(
+                json!({"id": "p", "component": "Progress", "value": value}),
+                parse_progress_props,
+            );
+            assert!(message_of(&result).contains("must be between 0 and 100"));
+        }
+
+        let (result, _) = parse_with(
+            json!({"id": "p", "component": "Progress"}),
+            parse_progress_props,
+        );
+        assert!(message_of(&result).contains("prop `value`: is required"));
+    }
+
+    #[test]
+    fn scenario_a_radial_progress_takes_a_tone() {
+        let (result, errors) = parse_with(
+            json!({"id": "r", "component": "RadialProgress", "label": "Disk", "value": 71, "display": "71%", "tone": "warning"}),
+            parse_radial_progress_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(RadialProgressProps {
+                label: Some("Disk".to_string()),
+                value: 71.0,
+                tone: Tone::Warning,
+            })
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "r", "component": "RadialProgress", "value": 35, "tone": "loud"}),
+            parse_radial_progress_props,
+        );
+        assert!(message_of(&result).contains("prop `tone`"));
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -1194,6 +1370,39 @@ mod tests {
                 let timeline = context.render_component("timeline", window, cx);
                 errors = context.take_errors();
                 div().children([code, timeline]).into_any_element()
+            },
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The renderers draw without reporting errors.
+    #[gpui::test]
+    fn scenario_progress_bars_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("report");
+        for component in [
+            json!({"id": "bar", "component": "Progress", "label": "Tests passing", "value": 98.6, "caption": "of 412"}),
+            json!({"id": "radial", "component": "RadialProgress", "label": "Disk", "value": 71, "tone": "warning"}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let catalog = {
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            catalog
+        };
+        let window = cx.add_empty_window();
+        let mut errors = Vec::new();
+        window.draw(
+            point(px(0.), px(0.)),
+            size(px(800.), px(600.)),
+            |window, cx| {
+                let mut context = RenderContext::new(&surface, &catalog);
+                let bar = context.render_component("bar", window, cx);
+                let radial = context.render_component("radial", window, cx);
+                errors = context.take_errors();
+                div().children([bar, radial]).into_any_element()
             },
         );
         assert!(errors.is_empty(), "{errors:?}");
