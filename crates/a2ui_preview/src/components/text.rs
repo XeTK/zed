@@ -5,7 +5,7 @@
 use gpui::{AnyElement, App, FontWeight, Window, div};
 use ui::prelude::*;
 
-use super::layout::choice;
+use super::layout::{choice, non_negative};
 use crate::catalog::Catalog;
 use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::ComponentSpec;
@@ -119,7 +119,8 @@ fn required_text(
 pub struct TextProps {
     pub text: String,
     pub variant: Variant,
-    pub weight: Weight,
+    /// The catalog's flex weight (`ComponentCommon.weight`), not a font weight.
+    pub weight: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -137,11 +138,10 @@ pub fn parse_text_props(
 ) -> Result<TextProps, ProtocolError> {
     let text = required_text(spec, context)?;
     let variant = context.string(spec, "variant");
-    let weight = context.string(spec, "weight");
     Ok(TextProps {
         text,
         variant: choice(spec, "variant", variant, VARIANT, Variant::Body)?,
-        weight: choice(spec, "weight", weight, WEIGHT, Weight::Normal)?,
+        weight: non_negative(spec, "weight", context.number(spec, "weight"))?,
     })
 }
 
@@ -170,12 +170,15 @@ pub fn render_text(
         context.report(error);
         TextProps::default()
     });
-    let label = Label::new(props.text).weight(props.weight.font_weight());
+    let label = Label::new(props.text);
     let label = match props.variant {
         Variant::Body => label,
         Variant::Caption => label.size(LabelSize::Small).color(Color::Muted),
     };
-    label.into_any_element()
+    match props.weight {
+        Some(weight) => div().flex_grow(weight).child(label).into_any_element(),
+        None => label.into_any_element(),
+    }
 }
 
 /// <https://a2ui.open.bot/components/Title>. `Title` is bold unless `strong` is false.
@@ -428,6 +431,10 @@ mod tests {
         (result, context.take_errors())
     }
 
+    fn codes(errors: &[ProtocolError]) -> Vec<ErrorCode> {
+        errors.iter().map(|error| error.code).collect()
+    }
+
     fn code_of<T>(result: Result<T, ProtocolError>) -> Option<ErrorCode> {
         result.err().map(|error| error.code)
     }
@@ -444,13 +451,13 @@ mod tests {
             Ok(TextProps {
                 text: "hi".to_string(),
                 variant: Variant::Body,
-                weight: Weight::Normal,
+                weight: None,
             })
         );
 
         let (result, errors) = parse_with(
-            json!({"id": "t", "component": "Text", "text": {"@path": "/name"}, "variant": "caption", "weight": "bold"}),
-            json!({"name": "Ada"}),
+            json!({"id": "t", "component": "Text", "text": {"@path": "/name"}, "variant": "caption", "weight": {"@path": "/w"}}),
+            json!({"name": "Ada", "w": 2}),
             parse_text_props,
         );
         assert_eq!(
@@ -458,7 +465,7 @@ mod tests {
             Ok(TextProps {
                 text: "Ada".to_string(),
                 variant: Variant::Caption,
-                weight: Weight::Bold,
+                weight: Some(2.0),
             })
         );
         assert!(errors.is_empty());
@@ -475,8 +482,15 @@ mod tests {
             parse_text_props,
         );
         assert_eq!(code_of(result), Some(ErrorCode::ParseError));
-        let (result, _) = parse_with(
+        let (result, errors) = parse_with(
             json!({"id": "t", "component": "Text", "text": "x", "weight": "heavy"}),
+            json!({}),
+            parse_text_props,
+        );
+        assert_eq!(result.map(|props| props.weight), Ok(None));
+        assert_eq!(codes(&errors), vec![ErrorCode::ExpressionError]);
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "Text", "text": "x", "weight": -1}),
             json!({}),
             parse_text_props,
         );

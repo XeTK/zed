@@ -27,6 +27,16 @@ Feature: Layout containers
     When its props are read
     Then its variant is caption
 
+  Scenario: An unknown icon name renders the circle icon
+    Given an icon whose name is not in the Lucide table
+    When its props are read
+    Then the icon is a circle
+
+  Scenario: The flake report renders its layout and text components
+    Given the flake report fixture
+    When it is rendered with every component registered
+    Then no error is reported for a layout, text or icon component
+
   Scenario: A title is bold unless strong is false
     Given a title without a strong prop
     When its props are read
