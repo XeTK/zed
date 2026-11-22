@@ -1,0 +1,23 @@
+Feature: Dynamic values and bindings
+  A property can be a literal, a data-model binding or a function call.
+  Bindings read the surface's data model; function calls take resolved arguments.
+
+  Scenario: A binding to an absolute path reads the model
+    Given a data model with a "title" of "Hi"
+    When a binding to "/title" is resolved as a string
+    Then the result is "Hi"
+
+  Scenario: A relative path in a list item reads that item
+    Given a list template rendering item 1 of "/guests"
+    When a binding to "name" is resolved
+    Then the result is the "name" of "/guests/1"
+
+  Scenario: A missing path is null, not an error
+    Given a data model without "/missing"
+    When a binding to "/missing" is resolved
+    Then the result is null and no error is reported
+
+  Scenario: Index gives the template position
+    Given a list template rendering item 1
+    When "@index" is resolved
+    Then the result is 1

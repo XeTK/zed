@@ -2,6 +2,7 @@
 //!
 //! Tracking issue: https://gitea.xetk.co.uk/xetk/zed/issues/72
 
+pub mod binding;
 pub mod catalog;
 pub mod components;
 pub mod data_model;
