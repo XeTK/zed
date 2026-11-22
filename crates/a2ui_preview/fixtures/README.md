@@ -12,6 +12,7 @@ are described here.
   not in those items, so they are dropped.
   `KeyValueList` items use `label` where the mockup used `key`.
   `Timeline` items use `title` and `status` where the mockup used `text` and `tone`.
+  `Progress` values are on the 0 to 100 scale, where the mockup used 0 to 1.
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`
