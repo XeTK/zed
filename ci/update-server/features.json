@@ -208,6 +208,20 @@
         "The app checks `zed.xetk.co.uk` for a new build and installs it only if the Ed25519 signature and the SHA-256 checksum match. It has its own name and bundle id, so it can sit next to an official Zed. Nightly builds follow every change to main; stable follows tagged releases."
       ],
       "pr": 31
+    },
+    {
+      "section": "agent",
+      "title": "Agent reports open by themselves",
+      "summary": "An agent writes a `*.a2ui.jsonl` report into the project and its preview opens beside your editor.",
+      "details": [
+        "The A2UI preview renders the report's text, tables and charts natively, and updates as the agent appends to the file. With `on_create` (the default), a new report opens its preview to the side without taking focus; `on_open` only does it when you open the file; `off` leaves it to the preview command.",
+        "Each report opens once, at most three at a time. Reports in a folder that git ignores are not noticed, so write them somewhere that is not ignored."
+      ],
+      "example": "{ \"a2ui_preview\": { \"auto_open\": \"on_create\" } }",
+      "settings": [
+        "a2ui_preview",
+        "auto_open"
+      ]
     }
   ]
 }

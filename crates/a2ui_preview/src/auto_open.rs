@@ -1,36 +1,56 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
+use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
 use language::Buffer;
+use multi_buffer::MultiBuffer;
 use project::{Event as ProjectEvent, Project, ProjectPath};
 use settings::Settings as _;
 use settings::settings_content::A2uiAutoOpen;
 use util::rel_path::RelPath;
 use workspace::Pane;
-use workspace::Workspace;
+use workspace::item::ItemHandle;
+use workspace::{Event as WorkspaceEvent, Workspace};
 use worktree::PathChange;
 
 use crate::a2ui_preview_settings::A2uiPreviewSettings;
-use crate::preview_view::{A2uiPreviewView, FILE_SUFFIX};
+use crate::preview_view::{A2uiPreviewView, FILE_SUFFIX, is_a2ui_file};
+
+const MAX_AUTO_OPENS_PER_UPDATE: usize = 3;
 
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project = workspace.project().clone();
     let workspace_handle = cx.entity();
     let session = cx.new(|_| AutoOpenSession::new(workspace_handle.downgrade()));
 
-    // The subscription belongs to the workspace, so it and the session are dropped with it.
-    cx.subscribe_in(&project, window, move |_, project, event, window, cx| {
-        session.update(cx, |session, cx| {
-            session.on_project_event(project, event, window, cx)
-        });
+    // Both subscriptions belong to the workspace, so they and the session they share are
+    // dropped with it.
+    cx.subscribe_in(&project, window, {
+        let session = session.clone();
+        move |_, project, event, window, cx| {
+            session.update(cx, |session, cx| {
+                session.on_project_event(project, event, window, cx)
+            });
+        }
     })
+    .detach();
+    cx.subscribe_in(
+        &workspace_handle,
+        window,
+        move |workspace, _, event: &WorkspaceEvent, window, cx| {
+            let WorkspaceEvent::ItemAdded { item } = event else {
+                return;
+            };
+            open_preview_of_opened_editor(workspace, &session, item.as_ref(), window, cx);
+        },
+    )
     .detach();
 }
 
 struct AutoOpenSession {
     workspace: WeakEntity<Workspace>,
-    /// A path is recorded when its preview auto-opens, so it opens once per session.
+    /// A path is recorded when its preview auto-opens, and forgotten when the file is
+    /// deleted, so the path opens again if the file is created again.
     opened_paths: HashSet<ProjectPath>,
 }
 
@@ -61,6 +81,22 @@ impl AutoOpenSession {
             worktree_id: *worktree_id,
             path: path.clone(),
         };
+        let removed: HashSet<ProjectPath> = changes
+            .iter()
+            .filter(|(_, _, change)| *change == PathChange::Removed)
+            .map(|(path, _, _)| project_path_of(path))
+            .collect();
+        let added: HashSet<ProjectPath> = changes
+            .iter()
+            .filter(|(_, _, change)| *change == PathChange::Added)
+            .map(|(path, _, _)| project_path_of(path))
+            .collect();
+        // A path removed and added in one update was replaced by a rewrite, not deleted,
+        // so a preview the user closed stays closed.
+        for deleted in removed.difference(&added) {
+            self.opened_paths.remove(deleted);
+        }
+
         if A2uiPreviewSettings::get_global(cx).auto_open != A2uiAutoOpen::OnCreate {
             return;
         }
@@ -79,10 +115,18 @@ impl AutoOpenSession {
                     .is_some_and(|entry| entry.is_file())
             })
             .map(|(path, _, _)| project_path_of(path))
+            .filter(|project_path| !removed.contains(project_path))
             .filter(|project_path| !self.opened_paths.contains(project_path))
             .collect();
 
-        for project_path in creations {
+        let (to_open, over_cap) = split_burst(creations, MAX_AUTO_OPENS_PER_UPDATE);
+        for project_path in over_cap {
+            log::info!(
+                "a2ui: not auto-opening {}: more than {MAX_AUTO_OPENS_PER_UPDATE} reports arrived in one update",
+                project_path.path.as_unix_str()
+            );
+        }
+        for project_path in to_open {
             log::info!(
                 "a2ui: auto-opening the preview of {}",
                 project_path.path.as_unix_str()
@@ -113,6 +157,43 @@ impl AutoOpenSession {
     }
 }
 
+fn open_preview_of_opened_editor(
+    workspace: &mut Workspace,
+    session: &Entity<AutoOpenSession>,
+    item: &dyn ItemHandle,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if workspace.is_restoring()
+        || A2uiPreviewSettings::get_global(cx).auto_open == A2uiAutoOpen::Off
+    {
+        return;
+    }
+    let Some(multi_buffer) = item.act_as::<MultiBuffer>(cx) else {
+        return;
+    };
+    let Some(buffer) = multi_buffer.read(cx).as_singleton() else {
+        return;
+    };
+    if !is_a2ui_file(&buffer, cx) {
+        return;
+    }
+    let Some(project_path) = buffer_project_path(&buffer, cx) else {
+        return;
+    };
+    if !session.update(cx, |session, _| session.mark_opened(project_path.clone())) {
+        return;
+    }
+    let Some(origin_pane) = workspace.pane_for_item_id(item.item_id()) else {
+        return;
+    };
+    log::info!(
+        "a2ui: auto-opening the preview of {}",
+        project_path.path.as_unix_str()
+    );
+    open_preview_keeping_focus(workspace, buffer, origin_pane, window, cx);
+}
+
 /// The preview itself is added without focus, but when there is no pane to the side,
 /// `Workspace::split_pane` focuses the pane it creates and has no option not to. Focus is
 /// put back in the same update, before the window draws, so no focus change is ever seen.
@@ -131,12 +212,31 @@ fn open_preview_keeping_focus(
     }
 }
 
+fn buffer_project_path(buffer: &Entity<Buffer>, cx: &App) -> Option<ProjectPath> {
+    let buffer = buffer.read(cx);
+    let file = buffer.file()?;
+    Some(ProjectPath {
+        worktree_id: file.worktree_id(cx),
+        path: file.path().clone(),
+    })
+}
+
+/// Splits the new reports of one update into those to open now and those over the cap.
+fn split_burst<T>(mut creations: Vec<T>, limit: usize) -> (Vec<T>, Vec<T>) {
+    let over_cap = if creations.len() > limit {
+        creations.split_off(limit)
+    } else {
+        Vec::new()
+    };
+    (creations, over_cap)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use fs::Fs;
+    use fs::{Fs, RemoveOptions};
     use gpui::{EntityId, TestAppContext, UpdateGlobal as _, WindowHandle};
     use serde_json::json;
     use settings::settings_content::A2uiAutoOpen;
@@ -280,6 +380,25 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn scenario_opening_a_report_opens_its_preview(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::OnOpen);
+        create_report(cx, &app_state, REPORT).await;
+        assert_eq!(preview_count(cx, window), 0, "on_open ignores creation");
+
+        let options = OpenOptions {
+            requesting_window: Some(window),
+            ..OpenOptions::default()
+        };
+        cx.update(|cx| open_paths(&[report_path(REPORT)], app_state.clone(), options, cx))
+            .await
+            .expect("the report opens");
+        settle(cx, &app_state);
+
+        assert_eq!(preview_count(cx, window), 1);
+    }
+
+    #[gpui::test]
     async fn scenario_a_second_change_does_not_open_a_second_tab(cx: &mut TestAppContext) {
         let (app_state, window) = open_project(cx).await;
         set_auto_open(cx, A2uiAutoOpen::OnCreate);
@@ -296,6 +415,25 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn scenario_a_burst_of_reports_opens_at_most_three_previews(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::OnCreate);
+        for index in 0..20 {
+            app_state
+                .fs
+                .as_fake()
+                .insert_file(
+                    report_path(&format!("burst-{index}.a2ui.jsonl")),
+                    MINIMAL.as_bytes().to_vec(),
+                )
+                .await;
+        }
+        settle(cx, &app_state);
+
+        assert_eq!(preview_count(cx, window), MAX_AUTO_OPENS_PER_UPDATE);
+    }
+
+    #[gpui::test]
     async fn scenario_auto_open_does_not_move_focus(cx: &mut TestAppContext) {
         let (app_state, window) = open_project(cx).await;
         set_auto_open(cx, A2uiAutoOpen::OnCreate);
@@ -305,6 +443,53 @@ mod tests {
 
         assert_eq!(preview_count(cx, window), 1);
         assert_eq!(active_ids(cx, window), before);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_closed_preview_stays_closed_until_the_file_is_created_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::OnCreate);
+        create_report(cx, &app_state, REPORT).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                workspace.update(cx, |workspace, cx| {
+                    for pane in workspace.panes().to_vec() {
+                        let previews: Vec<EntityId> = pane
+                            .read(cx)
+                            .items_of_type::<A2uiPreviewView>()
+                            .map(|view| view.entity_id())
+                            .collect();
+                        for item_id in previews {
+                            pane.update(cx, |pane, cx| {
+                                pane.remove_item(item_id, false, false, window, cx);
+                            });
+                        }
+                    }
+                });
+            })
+            .expect("the window is open");
+        assert_eq!(preview_count(cx, window), 0);
+
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(report_path(REPORT), MINIMAL.as_bytes().to_vec())
+            .await;
+        settle(cx, &app_state);
+        assert_eq!(preview_count(cx, window), 0, "a change is not a new file");
+
+        app_state
+            .fs
+            .remove_file(&report_path(REPORT), RemoveOptions::default())
+            .await
+            .expect("the report is deleted");
+        settle(cx, &app_state);
+        create_report(cx, &app_state, REPORT).await;
+
+        assert_eq!(preview_count(cx, window), 1);
     }
 
     #[gpui::test]
@@ -337,5 +522,32 @@ mod tests {
         create_report(cx, &app_state, "reports/report.a2ui.jsonl").await;
 
         assert_eq!(preview_count(cx, window), 0);
+    }
+
+    #[test]
+    fn split_burst_opens_every_report_under_the_cap() {
+        let (to_open, over_cap) = split_burst(vec!["a", "b"], 3);
+
+        assert_eq!(to_open, vec!["a", "b"]);
+        assert!(over_cap.is_empty());
+    }
+
+    #[test]
+    fn split_burst_keeps_the_first_reports_up_to_the_cap() {
+        let reports: Vec<usize> = (0..20).collect();
+
+        let (to_open, over_cap) = split_burst(reports, MAX_AUTO_OPENS_PER_UPDATE);
+
+        assert_eq!(to_open, vec![0, 1, 2]);
+        assert_eq!(over_cap.len(), 17);
+        assert_eq!(over_cap.first(), Some(&3));
+    }
+
+    #[test]
+    fn split_burst_at_exactly_the_cap_opens_all() {
+        let (to_open, over_cap) = split_burst(vec![1, 2, 3], 3);
+
+        assert_eq!(to_open.len(), 3);
+        assert!(over_cap.is_empty());
     }
 }
