@@ -63,3 +63,14 @@ Feature: Applying A2UI messages to surfaces
     Given a surface "s"
     When a "deleteSurface" for "s" with version "0.9" is applied
     Then an "UNSUPPORTED_VERSION" error is reported and surface "s" still exists
+
+  Scenario: Each line is applied and errors keep their line numbers
+    Given a file whose third line is not JSON and whose fourth line is a bad delete
+    When the file is applied
+    Then the errors are reported on lines 3 and 4
+    And the valid line after them is still applied
+
+  Scenario: The error fixture reports exactly its expected errors
+    Given the errors fixture
+    When the fixture is applied
+    Then the errors are reported on lines 2, 3, 4, 5, 7 and 8
