@@ -25,8 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # ci-kit PR #35 (max-commits) while it is open; back to main once merged.
-  CI_KIT_REF: feat/33-upstream-sync-steps
+  CI_KIT_REF: main
 
 jobs:
   sync:
