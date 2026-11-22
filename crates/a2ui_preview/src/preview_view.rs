@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -6,17 +7,18 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent};
 use multi_buffer::MultiBuffer;
-use ui::prelude::*;
+use ui::{Disclosure, prelude::*};
 use workspace::item::Item;
 use workspace::{Pane, Workspace};
 
-use crate::error::ProtocolError;
+use crate::error::{ErrorCode, ProtocolError};
 use crate::render_context::{RenderContext, placeholder};
 use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore};
 
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(100);
 const FILE_SUFFIX: &str = ".a2ui.jsonl";
 const WAITING_FOR_ROOT: &str = "Waiting for root component…";
+const MAX_LISTED_ERRORS: usize = 50;
 
 pub struct A2uiPreviewView {
     focus_handle: FocusHandle,
@@ -24,6 +26,8 @@ pub struct A2uiPreviewView {
     catalog: Catalog,
     store: SurfaceStore,
     errors: Vec<ProtocolError>,
+    errors_expanded: bool,
+    warned_codes: HashSet<ErrorCode>,
     _reparse: Task<()>,
     _buffer_subscription: Subscription,
 }
@@ -49,6 +53,8 @@ impl A2uiPreviewView {
                 catalog: Catalog::with_all_components(),
                 store: SurfaceStore::default(),
                 errors: Vec::new(),
+                errors_expanded: false,
+                warned_codes: HashSet::new(),
                 _reparse: Task::ready(()),
                 _buffer_subscription: buffer_subscription,
             };
@@ -82,6 +88,61 @@ impl A2uiPreviewView {
             self.errors.len()
         );
         cx.notify();
+    }
+
+    fn warn_about_new_error_codes(&mut self, errors: &[ProtocolError]) {
+        for error in errors {
+            if self.warned_codes.insert(error.code) {
+                log::warn!(
+                    "a2ui: {} first seen: {}",
+                    error.code.as_str(),
+                    error.message
+                );
+            }
+        }
+    }
+
+    fn render_error_strip(&self, errors: &[ProtocolError], cx: &mut Context<Self>) -> AnyElement {
+        let (lines, hidden_count) = error_lines(errors);
+        let count_label = if errors.len() == 1 {
+            "1 error".to_string()
+        } else {
+            format!("{} errors", errors.len())
+        };
+        let toggle = Disclosure::new("A2uiPreviewErrorsToggle", self.errors_expanded).on_click(
+            cx.listener(|this, _event, _window, cx| {
+                this.errors_expanded = !this.errors_expanded;
+                cx.notify();
+            }),
+        );
+
+        v_flex()
+            .p_2()
+            .gap_1()
+            .rounded_sm()
+            .bg(cx.theme().status().error_background)
+            .child(
+                h_flex().gap_2().child(toggle).child(
+                    Label::new(count_label)
+                        .size(LabelSize::Small)
+                        .color(Color::Error),
+                ),
+            )
+            .when(self.errors_expanded, |this| {
+                this.children(
+                    lines
+                        .into_iter()
+                        .map(|line| Label::new(line).size(LabelSize::Small)),
+                )
+                .when(hidden_count > 0, |this| {
+                    this.child(
+                        Label::new(format!("and {hidden_count} more"))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+            })
+            .into_any_element()
     }
 
     pub fn register(workspace: &mut Workspace, _window: &mut Window, _cx: &mut Context<Workspace>) {
@@ -161,22 +222,41 @@ pub fn is_a2ui_file(buffer: &Entity<Buffer>, cx: &App) -> bool {
         .is_some_and(|file| file.file_name(cx).ends_with(FILE_SUFFIX))
 }
 
+/// The first `MAX_LISTED_ERRORS` lines, and how many errors did not fit.
+fn error_lines(errors: &[ProtocolError]) -> (Vec<String>, usize) {
+    let lines = errors
+        .iter()
+        .take(MAX_LISTED_ERRORS)
+        .map(format_error)
+        .collect();
+    (lines, errors.len().saturating_sub(MAX_LISTED_ERRORS))
+}
+
+fn format_error(error: &ProtocolError) -> String {
+    match error.line {
+        Some(line) => format!("line {line}: {} {}", error.code.as_str(), error.message),
+        None => format!("{} {}", error.code.as_str(), error.message),
+    }
+}
+
 impl Render for A2uiPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut surfaces: Vec<AnyElement> = self
-            .store
-            .surfaces()
-            .map(|surface| {
-                if surface.has_root() {
-                    RenderContext::new(surface, &self.catalog).render_root(window, cx)
-                } else {
-                    placeholder(WAITING_FOR_ROOT, cx)
-                }
-            })
-            .collect();
+        let mut surfaces: Vec<AnyElement> = Vec::new();
+        let mut errors = self.errors.clone();
+        for surface in self.store.surfaces() {
+            if surface.has_root() {
+                let mut render_context = RenderContext::new(surface, &self.catalog);
+                surfaces.push(render_context.render_root(window, cx));
+                errors.extend(render_context.take_errors());
+            } else {
+                surfaces.push(placeholder(WAITING_FOR_ROOT, cx));
+            }
+        }
         if surfaces.is_empty() {
             surfaces.push(placeholder(WAITING_FOR_ROOT, cx));
         }
+        self.warn_about_new_error_codes(&errors);
+        let error_strip = (!errors.is_empty()).then(|| self.render_error_strip(&errors, cx));
 
         v_flex()
             .id("A2uiPreview")
@@ -184,6 +264,7 @@ impl Render for A2uiPreviewView {
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .bg(cx.theme().colors().editor_background)
+            .children(error_strip)
             .child(
                 v_flex()
                     .id("A2uiPreviewScroll")
@@ -384,5 +465,58 @@ mod tests {
             .expect("the window is open");
 
         assert_eq!(preview_views(cx, window).len(), 1);
+    }
+
+    #[test]
+    fn error_lines_lists_every_error_under_the_cap() {
+        let errors = vec![
+            ProtocolError::new(ErrorCode::ParseError, "bad json").at_line(2),
+            ProtocolError::new(ErrorCode::UnknownComponent, "Mystery"),
+        ];
+
+        let (lines, hidden_count) = error_lines(&errors);
+
+        assert_eq!(
+            lines,
+            vec!["line 2: PARSE_ERROR bad json", "UNKNOWN_COMPONENT Mystery"]
+        );
+        assert_eq!(hidden_count, 0);
+    }
+
+    #[test]
+    fn error_lines_caps_the_list_and_counts_the_rest() {
+        let errors: Vec<ProtocolError> = (0..MAX_LISTED_ERRORS + 10)
+            .map(|index| ProtocolError::new(ErrorCode::ExpressionError, format!("error {index}")))
+            .collect();
+
+        let (lines, hidden_count) = error_lines(&errors);
+
+        assert_eq!(lines.len(), MAX_LISTED_ERRORS);
+        assert_eq!(hidden_count, 10);
+    }
+
+    #[gpui::test]
+    async fn scenario_errors_are_listed_in_a_collapsible_strip(cx: &mut TestAppContext) {
+        init_test(cx);
+        let buffer = cx.new(|cx| Buffer::local(ERRORS, cx));
+        let preview = cx.update(|cx| A2uiPreviewView::new(buffer, cx));
+        let visual_cx = cx.add_empty_window();
+        visual_cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| {
+            preview.clone().into_any_element()
+        });
+
+        preview.read_with(cx, |preview, _| {
+            assert!(
+                preview
+                    .errors
+                    .iter()
+                    .any(|error| error.code == ErrorCode::ParseError && error.line == Some(2))
+            );
+            assert!(preview.errors.iter().any(|error| {
+                error.code == ErrorCode::UnsupportedVersion && error.line == Some(3)
+            }));
+            assert!(!preview.errors_expanded);
+            assert!(preview.warned_codes.contains(&ErrorCode::ParseError));
+        });
     }
 }
