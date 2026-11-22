@@ -1,5 +1,40 @@
 Feature: Basic charts
-  LineChart and AreaChart plot data as lines or filled areas.
+  LineChart, AreaChart and BarChart plot data as lines, filled areas or bars.
+
+  Scenario: A vertical bar chart places one bar per category
+    Given a bar chart with two categories and one series
+    When the bars are laid out
+    Then there is one bar per category, and each category has a label
+
+  Scenario: A horizontal bar chart puts categories on its vertical axis
+    Given a bar chart with "horizontal" set to true
+    When the chart is parsed
+    Then its bars are horizontal
+
+  Scenario: Grouped bars sit side by side and stacked bars sit on each other
+    Given a category with two series
+    When the bars are laid out grouped and then stacked
+    Then grouped bars share the category without overlapping, and stacked bars touch
+
+  Scenario: Bars start at zero
+    Given a bar chart with one positive value
+    When the bar is laid out
+    Then the bar ends at the zero line
+
+  Scenario: Bar categories can be text or numbers
+    Given points whose categories are the text "docs" and the number 2024
+    When the categories are grouped
+    Then the labels are "docs" and "2024"
+
+  Scenario: A bar chart with no data shows the empty state
+    Given a bar chart with an empty data list
+    When it is rendered
+    Then no error is reported and the empty state is shown
+
+  Scenario: Bar charts render without errors
+    Given a vertical bar chart and a stacked horizontal bar chart
+    When they are rendered
+    Then no error is reported
 
   Scenario: A line chart reads its title, data and curve
     Given a line chart with a title, one point and "curve" set to true
