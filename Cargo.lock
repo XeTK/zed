@@ -22960,6 +22960,7 @@ dependencies = [
 name = "zed"
 version = "1.22.0"
 dependencies = [
+ "a2ui_preview",
  "acp_thread",
  "acp_tools",
  "action_log",

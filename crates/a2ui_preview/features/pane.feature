@@ -21,3 +21,8 @@ Feature: Previewing an A2UI file
     Given each fixture in the fixtures directory
     When each fixture is rendered
     Then no panic occurs
+
+  Scenario: Errors are listed in a collapsible strip
+    Given the errors fixture is previewed
+    When the preview is rendered
+    Then the strip lists each error with its line number and starts collapsed
