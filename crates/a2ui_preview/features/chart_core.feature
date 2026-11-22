@@ -37,6 +37,16 @@ Feature: Chart core
     When its line and area are built
     Then no path is built
 
+  Scenario: The hovered point is the nearest one within reach
+    Given two points at the origin and at (100, 0)
+    When the cursor is 3 pixels from the second point
+    Then the second point is hovered, and a cursor 50 pixels away hovers nothing
+
+  Scenario: Axis labels are formatted round numbers
+    Given values from -3 to 7
+    When the axis labels are formatted as numbers
+    Then the labels are -2, 0, 2, 4 and 6
+
   Scenario: Chart marks paint into a canvas
     Given a background, a line, a smooth line, an area and a ring
     When the canvas is drawn in a test window
