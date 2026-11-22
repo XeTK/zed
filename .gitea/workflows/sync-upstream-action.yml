@@ -25,7 +25,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CI_KIT_REF: main
+  # ci-kit PR #35 (max-commits) while it is open; back to main once merged.
+  CI_KIT_REF: feat/33-upstream-sync-steps
 
 jobs:
   sync:
@@ -53,6 +54,7 @@ jobs:
           SYNC_REPO: ${{ github.repository }}
           SYNC_UPSTREAM_URL: https://github.com/zed-industries/zed.git
           SYNC_BRANCH: sync/upstream-main-action
+          SYNC_MAX_COMMITS: "150"
           SYNC_DENIED: .gitea/workflows/*
           SYNC_PR_FOOTER: |
             Release Notes:
