@@ -7977,7 +7977,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_replay_carries_the_saved_message_times(cx: &mut TestAppContext) {
-        let (thread, _event_stream) = setup_thread_for_test(cx).await;
+        let (thread, _event_stream, _fake) = setup_thread_for_test(cx).await;
         let saved_at = DateTime::<Utc>::from_timestamp(1_700_000_000, 0);
 
         let mut replay_events = cx.update(|cx| {
