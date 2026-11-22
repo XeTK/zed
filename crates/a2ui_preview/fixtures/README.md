@@ -16,6 +16,7 @@ are described here.
   `LineChart` data `x` values are numbers (run numbers), where the mockup had text, so the points can be plotted.
   The `Accordion` takes `items`; its one item starts closed, so the failure trace is hidden until opened (the page gives no default state).
   `Callout` keeps the mockup's `tone` (`warning`). The CopilotKit page lists no `tone` for Callout; the preview reads it anyway (#78 deviation).
+- `Gauge` takes `label` where the mockup used `unit`, and drops `thresholds`: the Gauge page lists neither a unit nor thresholds (#82).
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`

@@ -41,3 +41,23 @@ Feature: Heatmap and Gauge
     Given a heatmap with zero, negative and large values
     When it is rendered
     Then no error is reported
+
+  Scenario: A gauge reads its value, min, max, label and format
+    Given a gauge with a title, a value, a min, a max, a label and a "compact" format
+    When the gauge is parsed
+    Then the gauge keeps each of those fields
+
+  Scenario: A gauge needs a value and a max above its min
+    Given gauges with no value, no max, a zero or negative max, and a max equal to its min
+    When each is parsed
+    Then each one is a parse error
+
+  Scenario: A gauge fills to its value and is clamped to its range
+    Given gauges whose value is below, inside and above their range
+    When the fill is computed
+    Then the fill is 0 below the range, in proportion inside it, and 1 above it
+
+  Scenario: Gauges render without errors
+    Given gauges with a value above its max and a value below zero
+    When they are rendered
+    Then no error is reported
