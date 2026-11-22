@@ -1,0 +1,1 @@
+{"version":"1.0","createSurface":{"surfaceId":"minimal","catalogId":"copilotkit-genui-2","dataModel":{"greeting":"Hello from an agent"},"components":[{"id":"root","component":"Column","children":["title","body"]},{"id":"title","component":"Title","text":"Minimal surface"},{"id":"body","component":"Text","text":{"@path":"/greeting"}}]}}
