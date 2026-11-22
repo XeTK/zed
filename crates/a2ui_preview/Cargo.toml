@@ -21,6 +21,7 @@ log.workspace = true
 multi_buffer.workspace = true
 regex.workspace = true
 serde_json.workspace = true
+settings.workspace = true
 ui.workspace = true
 workspace.workspace = true
 

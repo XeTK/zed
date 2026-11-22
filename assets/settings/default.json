@@ -128,6 +128,16 @@
     // limit_content_width is enabled.
     "max_width": 800,
   },
+  "a2ui_preview": {
+    // When to show the preview of an `*.a2ui.jsonl` file without it being
+    // asked for. May be one of:
+    //  - "off": only the preview command opens a preview
+    //  - "on_open": also when a `*.a2ui.jsonl` file is opened in an editor
+    //  - "on_create": also when a `*.a2ui.jsonl` file is created in the project
+    //
+    // Default: on_create
+    "auto_open": "on_create",
+  },
   // Determines the modifier to be used to add multiple cursors with the mouse. The open hover link mouse gestures will adapt such that it do not conflict with the multicursor modifier.
   //
   // 1. Maps to `Alt` on Linux and Windows and to `Option` on MacOS:

@@ -2,6 +2,7 @@
 //!
 //! Tracking issue: https://gitea.xetk.co.uk/xetk/zed/issues/72
 
+pub mod a2ui_preview_settings;
 pub mod binding;
 pub mod catalog;
 pub mod charts;
@@ -18,6 +19,7 @@ pub mod surface;
 use gpui::{App, actions};
 use workspace::Workspace;
 
+pub use a2ui_preview_settings::A2uiPreviewSettings;
 pub use catalog::{Catalog, RenderFn};
 pub use data_model::DataModel;
 pub use error::{ErrorCode, ProtocolError};
