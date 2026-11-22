@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/a2ui_preview",
     "crates/acp_thread",
     "crates/acp_tools",
     "crates/action_log",
@@ -277,6 +278,7 @@ edition = "2024"
 # Workspace member crates
 #
 
+a2ui_preview = { path = "crates/a2ui_preview" }
 acp_thread = { path = "crates/acp_thread" }
 acp_tools = { path = "crates/acp_tools" }
 action_log = { path = "crates/action_log" }
