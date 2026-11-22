@@ -1,4 +1,4 @@
-//! Report components: `Stat` and `StatGroup`. Each `parse_*_props` reads props through
+//! Report components: `Stat`, `StatGroup` and `KeyValueList`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
@@ -17,6 +17,7 @@ use crate::render_context::RenderContext;
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Stat", render_stat);
     catalog.register("StatGroup", render_stat_group);
+    catalog.register("KeyValueList", render_key_value_list);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,6 +85,20 @@ pub struct StatProps {
     pub caption: Option<String>,
     pub tone: Tone,
     pub icon: Option<IconName>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyValue {
+    pub label: String,
+    pub value: String,
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyValueListProps {
+    pub title: Option<String>,
+    pub items: Vec<KeyValue>,
+    pub columns: u16,
 }
 
 fn required_text(
@@ -190,6 +205,46 @@ pub fn parse_stat_group_props(
         .collect()
 }
 
+/// <https://a2ui.open.bot/components/KeyValueList>. `columns` counts the key-value pairs per
+/// row, and each pair takes two grid cells.
+pub fn parse_key_value_list_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<KeyValueListProps, ProtocolError> {
+    let title = context.string(spec, "title");
+    let columns = match context.string(spec, "columns") {
+        None => 1,
+        Some(text) => match text.parse::<u16>() {
+            Ok(columns) if columns >= 1 => columns,
+            _ => {
+                return Err(invalid(
+                    spec,
+                    "columns",
+                    format!("{text:?} must be a whole number of at least 1"),
+                ));
+            }
+        },
+    };
+    let items = context
+        .list(spec, "items")
+        .ok_or_else(|| invalid(spec, "items", "is required".to_string()))?
+        .iter()
+        .map(|item| -> Result<KeyValue, ProtocolError> {
+            let object = item_object(spec, "items", item)?;
+            Ok(KeyValue {
+                label: item_required(spec, "items", object, "label")?,
+                value: item_required(spec, "items", object, "value")?,
+                hint: literal_text(object, "hint"),
+            })
+        })
+        .collect::<Result<Vec<_>, ProtocolError>>()?;
+    Ok(KeyValueListProps {
+        title,
+        items,
+        columns,
+    })
+}
+
 /// A grid of up to four columns, so a group of one stat is not stretched across the report.
 fn stat_columns(count: usize) -> u16 {
     u16::try_from(count.clamp(1, 4)).unwrap_or(1)
@@ -269,6 +324,49 @@ pub fn render_stat_group(
         .grid_cols(stat_columns(stats.len()))
         .gap_2()
         .children(stats.into_iter().map(stat_element))
+        .into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/KeyValueList>
+pub fn render_key_value_list(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_key_value_list_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        KeyValueListProps {
+            columns: 1,
+            ..KeyValueListProps::default()
+        }
+    });
+    let cells = div()
+        .grid()
+        .grid_cols(props.columns.saturating_mul(2))
+        .gap_x_4()
+        .gap_y_1()
+        .children(props.items.into_iter().flat_map(|item| {
+            let label = Label::new(item.label)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .into_any_element();
+            let value = div()
+                .flex()
+                .flex_col()
+                .child(Label::new(item.value))
+                .when_some(item.hint, |cell, hint| {
+                    cell.child(Label::new(hint).size(LabelSize::XSmall).color(Color::Muted))
+                })
+                .into_any_element();
+            [label, value]
+        }));
+    let element = div().flex().flex_col().gap_1();
+    element
+        .when_some(props.title, |element, title| {
+            element.child(Label::new(title).weight(FontWeight::BOLD))
+        })
+        .child(cells)
         .into_any_element()
 }
 
@@ -464,6 +562,69 @@ mod tests {
         assert_eq!(stat_columns(9), 4);
     }
 
+    #[test]
+    fn scenario_a_key_value_list_reads_its_column_count_and_hints() {
+        let (result, errors) = parse_with(
+            json!({"id": "k", "component": "KeyValueList", "title": "Environment", "columns": 2, "items": [
+                {"label": "Runner", "value": "mac-mini-01", "hint": "arm64"},
+                {"label": "Rust", "value": "1.91.0"}
+            ]}),
+            parse_key_value_list_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(KeyValueListProps {
+                title: Some("Environment".to_string()),
+                columns: 2,
+                items: vec![
+                    KeyValue {
+                        label: "Runner".to_string(),
+                        value: "mac-mini-01".to_string(),
+                        hint: Some("arm64".to_string()),
+                    },
+                    KeyValue {
+                        label: "Rust".to_string(),
+                        value: "1.91.0".to_string(),
+                        hint: None,
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn key_value_list_columns_default_to_one_and_must_be_whole() {
+        let (result, _) = parse_with(
+            json!({"id": "k", "component": "KeyValueList", "items": []}),
+            parse_key_value_list_props,
+        );
+        assert_eq!(result.map(|props| props.columns), Ok(1));
+
+        for columns in [json!(0), json!(1.5), json!("many")] {
+            let (result, _) = parse_with(
+                json!({"id": "k", "component": "KeyValueList", "items": [], "columns": columns}),
+                parse_key_value_list_props,
+            );
+            assert!(message_of(&result).contains("prop `columns`"));
+        }
+    }
+
+    #[test]
+    fn key_value_list_needs_items_with_a_label_and_value() {
+        let (result, _) = parse_with(
+            json!({"id": "k", "component": "KeyValueList"}),
+            parse_key_value_list_props,
+        );
+        assert!(message_of(&result).contains("prop `items`: is required"));
+
+        let (result, _) = parse_with(
+            json!({"id": "k", "component": "KeyValueList", "items": [{"label": "a"}]}),
+            parse_key_value_list_props,
+        );
+        assert!(message_of(&result).contains("items need `value`"));
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -504,6 +665,37 @@ mod tests {
                 let stat = context.render_component("stat", window, cx);
                 errors = context.take_errors();
                 div().children([element, stat]).into_any_element()
+            },
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The renderer draws without reporting errors.
+    #[gpui::test]
+    fn scenario_key_value_rows_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("report");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({"id": ROOT_COMPONENT_ID, "component": "KeyValueList", "title": "Environment", "columns": 2, "items": [
+                {"label": "Runner", "value": "mac-mini-01", "hint": "arm64"}
+            ]}))
+            .expect("valid component"),
+        );
+        let catalog = {
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            catalog
+        };
+        let window = cx.add_empty_window();
+        let mut errors = Vec::new();
+        window.draw(
+            point(px(0.), px(0.)),
+            size(px(800.), px(600.)),
+            |window, cx| {
+                let mut context = RenderContext::new(&surface, &catalog);
+                let element = context.render_root(window, cx);
+                errors = context.take_errors();
+                element
             },
         );
         assert!(errors.is_empty(), "{errors:?}");

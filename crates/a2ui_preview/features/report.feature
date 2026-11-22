@@ -25,3 +25,14 @@ Feature: Report components
     Given a stat group and a stat
     When they are rendered
     Then no error is reported
+
+  Scenario: A key value list reads its column count and hints
+    Given a key value list with two columns and an item with a hint
+    When the list is parsed
+    Then the list keeps the column count and the hint
+
+  Scenario: Key value rows render without errors
+    Given a key value list with a title and one item
+    When it is rendered
+    Then no error is reported
+

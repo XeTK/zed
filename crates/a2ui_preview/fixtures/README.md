@@ -10,6 +10,7 @@ are described here.
   fixture follows the pages (#78): `StatGroup` takes `items` with `label`,
   `value`, `delta` and `trend`. The mockup's per-stat tones and sparkline are
   not in those items, so they are dropped.
+  `KeyValueList` items use `label` where the mockup used `key`.
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`
