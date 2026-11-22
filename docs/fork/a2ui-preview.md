@@ -20,6 +20,30 @@ file on disk.
 - Opening the preview again for the same file switches to the existing tab.
 - Neither action has a default key binding.
 
+## Auto-open
+
+An agent can write a report and skip the command. The setting `a2ui_preview.auto_open`
+decides when the preview opens by itself:
+
+| Value | When the preview opens by itself |
+| --- | --- |
+| `off` | Never. Use the actions above. |
+| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens to the side and the editor keeps focus. |
+| `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens to the side. |
+
+```json
+{ "a2ui_preview": { "auto_open": "on_create" } }
+```
+
+- Each file auto-opens at most once per session. If you close its preview, it stays closed
+  until the file is deleted and created again.
+- A burst of new reports, such as twenty written at once, opens three previews. The rest are
+  logged at `info` and can be opened with the actions above.
+- Changing the setting applies at once, without a restart.
+- Zed listens for new files in the project and does not scan folders for them. A report inside
+  a folder that git ignores is not seen, because Zed does not read an ignored folder until you
+  expand it in the project panel. Write reports to a folder that git does not ignore.
+
 ## File format
 
 Each line is one JSON object. Blank lines are skipped. Line numbers in error messages

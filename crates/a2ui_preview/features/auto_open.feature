@@ -13,6 +13,11 @@ Feature: Opening the preview of an agent's report by itself
     When a "report.a2ui.jsonl" file is created in the project
     Then no preview tab is opened
 
+  Scenario: Opening a report opens its preview
+    Given a project open with auto_open set to "on_open"
+    When a "report.a2ui.jsonl" file is opened in an editor
+    Then its preview opens beside the editor
+
   Scenario: Reports in a gitignored folder are not opened
     Given a project open with auto_open set to "on_create" and a folder that git ignores
     When a report is created in that folder
