@@ -2,6 +2,16 @@ Feature: Heatmap and Gauge
   Heatmap shades each cell of a grid by its value, from the background towards the error colour.
   Gauge shows one value on a semicircle, between a minimum and a maximum.
 
+  Scenario: A heatmap reads its title, subtitle, format and unit
+    Given a heatmap with a title, a subtitle, a "percent" format, a unit, and a height
+    When the heatmap is parsed
+    Then the heatmap keeps each of those fields
+
+  Scenario: A heatmap needs a data list
+    Given a heatmap with no data, and one whose data is text
+    When each is parsed
+    Then each one is reported as a parse error
+
   Scenario: Cells take their columns and rows in order of first appearance
     Given cells whose x and y labels repeat, and one repeated cell
     When the cells are grouped
@@ -21,3 +31,13 @@ Feature: Heatmap and Gauge
     Given cells valued 1 and 4
     When the cells are shaded
     Then the cell valued 1 is a quarter shaded and the cell valued 4 is fully shaded
+
+  Scenario: A heatmap with no data shows the empty state
+    Given a heatmap with an empty data list
+    When it is rendered
+    Then no error is reported
+
+  Scenario: Heatmaps render without errors
+    Given a heatmap with zero, negative and large values
+    When it is rendered
+    Then no error is reported

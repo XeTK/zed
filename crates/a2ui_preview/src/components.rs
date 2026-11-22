@@ -19,6 +19,7 @@ pub fn register_all(catalog: &mut Catalog) {
     report::register(catalog);
     data_table::register(catalog);
     crate::charts::basic::register(catalog);
+    crate::charts::heat_gauge::register(catalog);
 }
 
 #[cfg(test)]

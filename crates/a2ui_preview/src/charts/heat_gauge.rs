@@ -1,12 +1,29 @@
-//! `Heatmap` cells, grouped into a grid of categories and shaded by value. The component's
-//! props and rendering follow in a later slice.
+//! `Heatmap` draws a grid of `{x, y, value}` cells. Each cell is shaded from the element
+//! background towards the theme's error colour, in proportion to its value.
 
+use gpui::{AnyElement, App, ElementId, FontWeight, Window, div};
 use serde_json::Value;
+use ui::Tooltip;
+use ui::prelude::*;
 
 use crate::binding::{expression_error, kind};
+use crate::catalog::Catalog;
+use crate::charts::basic::{FORMATS, FormatName, format_of};
 use crate::charts::category_label;
+use crate::charts::format::{Format, format_value};
+use crate::components::layout::{choice, invalid, non_negative};
+use crate::components::report::{EmptyStateProps, empty_state};
 use crate::error::ProtocolError;
 use crate::formatting::number_argument;
+use crate::protocol::ComponentSpec;
+use crate::render_context::RenderContext;
+
+pub fn register(catalog: &mut Catalog) {
+    catalog.register("Heatmap", render_heatmap);
+}
+
+const CELL_HEIGHT: f32 = 18.0;
+const ROW_LABEL_WIDTH: f32 = 40.0;
 
 /// The distinct `x` labels (columns) and `y` labels (rows), each in order of first appearance.
 /// `values[row][column]` is `None` where no point was given. A repeated `x` and `y` keeps the
@@ -82,15 +99,246 @@ pub fn heat_fraction(value: f64, largest: f64) -> f32 {
     (value / largest).min(1.0) as f32
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeatmapProps {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub height: Option<f32>,
+    pub format: Format,
+    pub unit: Option<String>,
+    pub grid: HeatGrid,
+}
+
+/// <https://a2ui.open.bot/components/Heatmap>. `data` is required; `format` takes the four
+/// values the page lists.
+pub fn parse_heatmap_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<HeatmapProps, ProtocolError> {
+    let data = context
+        .list(spec, "data")
+        .ok_or_else(|| invalid(spec, "data", "is required".to_string()))?;
+    let grid = group_heat_cells(&data)?;
+    let format_text = context.string(spec, "format");
+    let format_name = choice(spec, "format", format_text, FORMATS, FormatName::Number)?;
+    let height = non_negative(spec, "height", context.number(spec, "height"))?;
+    Ok(HeatmapProps {
+        title: context.string(spec, "title"),
+        subtitle: context.string(spec, "subtitle"),
+        height,
+        format: format_of(format_name),
+        unit: context.string(spec, "unit"),
+        grid,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Heatmap>
+pub fn render_heatmap(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = match parse_heatmap_props(spec, context) {
+        Ok(props) => props,
+        Err(error) => {
+            context.report(error);
+            return no_data_state();
+        }
+    };
+    let body = if props.grid.rows.is_empty() || props.grid.columns.is_empty() {
+        no_data_state()
+    } else {
+        heatmap_grid(spec, context, &props, cx)
+    };
+    v_flex()
+        .gap_1()
+        .when_some(props.title, |element, title| {
+            element.child(Label::new(title).weight(FontWeight::BOLD))
+        })
+        .when_some(props.subtitle, |element, subtitle| {
+            element.child(
+                Label::new(subtitle)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+        })
+        .child(body)
+        .into_any_element()
+}
+
+fn heatmap_grid(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    props: &HeatmapProps,
+    cx: &App,
+) -> AnyElement {
+    let largest = props.grid.largest();
+    let background = cx.theme().colors().element_background;
+    let error_color = Color::Error.color(cx);
+    let row_count = props.grid.rows.len().max(1) as f32;
+    let row_height = props
+        .height
+        .map_or(CELL_HEIGHT, |height| height / row_count);
+    let unit_suffix = props
+        .unit
+        .as_deref()
+        .map_or(String::new(), |unit| format!(" {unit}"));
+
+    let header = h_flex()
+        .gap_0p5()
+        .child(div().w(px(ROW_LABEL_WIDTH)))
+        .children(props.grid.columns.iter().map(|column| {
+            div().flex_1().text_center().child(
+                Label::new(column.clone())
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+        }));
+
+    let mut rows = Vec::with_capacity(props.grid.rows.len());
+    for (row_index, row_label) in props.grid.rows.iter().enumerate() {
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(props.grid.columns.len());
+        for (column_index, column_label) in props.grid.columns.iter().enumerate() {
+            let cell = match props.grid.value(row_index, column_index) {
+                Some(value) => {
+                    let text = match format_value(value, &props.format) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            context.report(error);
+                            String::new()
+                        }
+                    };
+                    let tooltip = format!("{row_label}, {column_label}: {text}{unit_suffix}");
+                    let color =
+                        background.blend(error_color.opacity(heat_fraction(value, largest)));
+                    div()
+                        .id(ElementId::from(format!(
+                            "{}/{row_index}/{column_index}",
+                            spec.id
+                        )))
+                        .flex_1()
+                        .h(px(row_height))
+                        .rounded_sm()
+                        .bg(color)
+                        .tooltip(Tooltip::text(tooltip))
+                        .into_any_element()
+                }
+                None => div()
+                    .flex_1()
+                    .h(px(row_height))
+                    .rounded_sm()
+                    .bg(background)
+                    .into_any_element(),
+            };
+            cells.push(cell);
+        }
+        rows.push(
+            h_flex()
+                .gap_0p5()
+                .items_center()
+                .child(
+                    div().w(px(ROW_LABEL_WIDTH)).child(
+                        Label::new(row_label.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+                )
+                .children(cells),
+        );
+    }
+
+    v_flex()
+        .gap_0p5()
+        .child(header)
+        .children(rows)
+        .into_any_element()
+}
+
+fn no_data_state() -> AnyElement {
+    empty_state(EmptyStateProps {
+        title: "No data".to_string(),
+        ..EmptyStateProps::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
     use serde_json::json;
 
     use super::*;
-    use crate::error::ErrorCode;
+    use crate::render_context::test_view::render_in_view;
+    use crate::surface::Surface;
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+    }
+
+    fn parse_with(component: Value) -> (Result<HeatmapProps, ProtocolError>, Vec<ProtocolError>) {
+        let surface = Surface::new("test");
+        let spec = ComponentSpec::from_value(component).expect("valid component");
+        let catalog = Catalog::new();
+        let mut context = RenderContext::new(&surface, &catalog);
+        let result = parse_heatmap_props(&spec, &mut context);
+        (result, context.take_errors())
+    }
 
     fn cell(x: &str, y: &str, value: Value) -> Value {
         json!({"x": x, "y": y, "value": value})
+    }
+
+    #[test]
+    fn scenario_a_heatmap_reads_its_title_subtitle_format_and_unit() {
+        let (result, errors) = parse_with(json!({
+            "id": "heat", "component": "Heatmap", "title": "When failures happen",
+            "subtitle": "By weekday", "format": "percent", "unit": "min", "height": 120,
+            "data": [cell("00", "Mon", json!(1))]
+        }));
+        let props = result.expect("valid heatmap");
+        assert!(errors.is_empty());
+        assert_eq!(props.title.as_deref(), Some("When failures happen"));
+        assert_eq!(props.subtitle.as_deref(), Some("By weekday"));
+        assert_eq!(props.format, Format::Percent);
+        assert_eq!(props.unit.as_deref(), Some("min"));
+        assert_eq!(props.height, Some(120.0));
+        assert_eq!(props.grid.rows, ["Mon"]);
+    }
+
+    #[test]
+    fn scenario_a_heatmap_needs_a_data_list() {
+        let (missing, _) = parse_with(json!({"id": "heat", "component": "Heatmap"}));
+        assert_eq!(
+            missing.expect_err("data is required").code,
+            crate::error::ErrorCode::ParseError
+        );
+        let (text, _) =
+            parse_with(json!({"id": "heat", "component": "Heatmap", "data": "not a list"}));
+        assert_eq!(
+            text.expect_err("data must be a list").code,
+            crate::error::ErrorCode::ParseError
+        );
+    }
+
+    #[test]
+    fn negative_heatmap_height_and_unknown_format_are_errors() {
+        let (negative, _) =
+            parse_with(json!({"id": "heat", "component": "Heatmap", "height": -4, "data": []}));
+        assert_eq!(
+            negative.expect_err("height is not negative").code,
+            crate::error::ErrorCode::ParseError
+        );
+        let (format, _) = parse_with(
+            json!({"id": "heat", "component": "Heatmap", "format": "bytes", "data": []}),
+        );
+        assert_eq!(
+            format.expect_err("format is a known choice").code,
+            crate::error::ErrorCode::ParseError
+        );
     }
 
     #[test]
@@ -129,7 +377,11 @@ mod tests {
         ];
         for case in cases {
             let error = group_heat_cells(std::slice::from_ref(&case)).expect_err("invalid cell");
-            assert_eq!(error.code, ErrorCode::ExpressionError, "{case}");
+            assert_eq!(
+                error.code,
+                crate::error::ErrorCode::ExpressionError,
+                "{case}"
+            );
         }
     }
 
@@ -141,7 +393,10 @@ mod tests {
         let grid = group_heat_cells(&[cell("00", "Mon", json!(-3)), cell("04", "Mon", json!(0))])
             .expect("valid cells");
         assert_eq!(grid.largest(), 0.0);
-        assert_eq!(heat_fraction(-3.0, grid.largest()), 0.0);
+        assert_eq!(
+            heat_fraction(grid.value(0, 0).unwrap_or(0.0), grid.largest()),
+            0.0
+        );
     }
 
     #[test]
@@ -164,5 +419,39 @@ mod tests {
         let grid = group_heat_cells(&[cell("00", "Mon", json!(1)), cell("04", "Mon", json!(4))])
             .expect("valid cells");
         assert_eq!(grid.largest(), 4.0);
+    }
+
+    #[gpui::test]
+    fn scenario_a_heatmap_with_no_data_shows_the_empty_state(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({"id": "heat", "component": "Heatmap", "data": []}))
+                .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["heat"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_heatmaps_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": "heat", "component": "Heatmap", "title": "When", "format": "compact",
+                "unit": "runs", "data": [
+                    cell("00", "Mon", json!(0)), cell("04", "Mon", json!(-2)),
+                    cell("08", "Tue", json!(3)), cell("12", "Tue", json!(1200))
+                ]
+            }))
+            .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["heat"]);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }

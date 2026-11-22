@@ -37,14 +37,14 @@ pub enum ChartKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum FormatName {
+pub(crate) enum FormatName {
     Number,
     Currency,
     Percent,
     Compact,
 }
 
-const FORMATS: &[(&str, FormatName)] = &[
+pub(crate) const FORMATS: &[(&str, FormatName)] = &[
     ("number", FormatName::Number),
     ("currency", FormatName::Currency),
     ("percent", FormatName::Percent),
@@ -114,7 +114,7 @@ pub fn parse_chart_props(
     })
 }
 
-fn format_of(name: FormatName) -> Format {
+pub(crate) fn format_of(name: FormatName) -> Format {
     match name {
         FormatName::Number => Format::Number,
         FormatName::Currency => Format::Currency(CURRENCY.to_string()),
