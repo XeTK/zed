@@ -16,7 +16,7 @@ use crate::render_context::{RenderContext, placeholder};
 use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore};
 
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(100);
-const FILE_SUFFIX: &str = ".a2ui.jsonl";
+pub(crate) const FILE_SUFFIX: &str = ".a2ui.jsonl";
 const WAITING_FOR_ROOT: &str = "Waiting for root component…";
 const MAX_LISTED_ERRORS: usize = 50;
 

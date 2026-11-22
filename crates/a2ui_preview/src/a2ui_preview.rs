@@ -3,6 +3,7 @@
 //! Tracking issue: https://gitea.xetk.co.uk/xetk/zed/issues/72
 
 pub mod a2ui_preview_settings;
+mod auto_open;
 pub mod binding;
 pub mod catalog;
 pub mod charts;
@@ -43,6 +44,7 @@ pub fn init(cx: &mut App) {
             return;
         };
         preview_view::A2uiPreviewView::register(workspace, window, cx);
+        auto_open::register(workspace, window, cx);
     })
     .detach();
 }

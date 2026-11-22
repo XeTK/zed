@@ -14,6 +14,7 @@ dependencies = [
  "language",
  "log",
  "multi_buffer",
+ "project",
  "regex",
  "serde_json",
  "settings",
@@ -23,6 +24,7 @@ dependencies = [
  "ui_input",
  "util",
  "workspace",
+ "worktree",
 ]
 
 [[package]]
