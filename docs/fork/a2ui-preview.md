@@ -169,6 +169,9 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Sparkline` | `values`* (list of numbers), `label`, `value`, `delta`, `tone` [default] (default, positive, negative) | https://a2ui.open.bot/components/Sparkline |
 | `Heatmap` | `data`* (list of `x`, `y`, `value`), `title`, `subtitle`, `height`, `format` [number], `unit` | https://a2ui.open.bot/components/Heatmap |
 | `Gauge` | `value`*, `max`* (must be greater than `min`), `min` [0], `title`, `label`, `format` [number] | https://a2ui.open.bot/components/Gauge |
+| `Video` | `url`* (http or https link only), `title`, `posterUrl`. Fallback card with an "Open in browser" link; the video is not played. | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
+| `HtmlView` | `html`*, `title`, `url` (fallback only; the page does not list it). With a `url` it shows a link card, otherwise the HTML as code, cut to 40 lines. `height` and `width` are ignored. | https://a2ui.open.bot/components/HtmlView |
+| `Map` | `center` (`lat`, `lng`), `markers` (list of `label`, `lat`, `lng`), `selected`. Fallback card with an OpenStreetMap link; no map is drawn. Top-level `lat` and `lng` are not read. | https://a2ui.open.bot/components/Map |
 
 That is 42 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
 registered component is missing from this table.
@@ -196,6 +199,7 @@ Write your report as an A2UI v1.0 surface in a file named <name>.a2ui.jsonl.
 - **No Gauge thresholds.** Warning and error colours are not drawn: [#153](https://gitea.xetk.co.uk/xetk/zed/issues/153).
 - **No function calls inside `formatString`.** Only `${/path}` works: [#96](https://gitea.xetk.co.uk/xetk/zed/issues/96).
 - **No local image paths.** `Image` takes http, https or data URLs. Relative and local paths are refused: [#118](https://gitea.xetk.co.uk/xetk/zed/issues/118).
-- **Not registered.** `Video`, `AudioPlayer` and any component not in the table above. They show "not supported yet" and an `UNKNOWN_COMPONENT` error.
+- **Not registered.** `AudioPlayer` and any component not in the table above. They show "not supported yet" and an `UNKNOWN_COMPONENT` error.
+- **Fallbacks, not behaviour.** `Video`, `HtmlView` and `Map` show a card with a link out, not the media or map itself.
 - **Props documented but not rendered.** Text markdown, Box `background`, `border`, `radius` and sizing, Badge `variant`, `pill`, `fontWeight`, `maxWidth` and `padding`, Heading `eyebrow` and `level`, Image `description`, and the `actionLabel` and `onAction` props of Callout and EmptyState.
 - **Bindings cannot open links.** `openUrl` always fails.

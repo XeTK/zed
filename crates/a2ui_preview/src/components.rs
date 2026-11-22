@@ -1,6 +1,7 @@
 //! Component registrations. Each component module adds its `register` call here.
 
 pub mod data_table;
+pub mod fallback;
 pub mod icon;
 pub mod inline;
 pub mod layout;
@@ -18,6 +19,7 @@ pub fn register_all(catalog: &mut Catalog) {
     icon::register(catalog);
     report::register(catalog);
     data_table::register(catalog);
+    fallback::register(catalog);
     crate::charts::basic::register(catalog);
     crate::charts::heat_gauge::register(catalog);
 }

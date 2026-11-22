@@ -128,7 +128,8 @@ pub fn parse_link_props(
     Ok(LinkProps { text, href })
 }
 
-fn is_allowed_href(href: &str) -> bool {
+/// The URL check `Link` uses, shared with the fallback cards that link out.
+pub(crate) fn is_allowed_href(href: &str) -> bool {
     let lower = href.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }
