@@ -1,7 +1,140 @@
-//! The filtering, sorting and paging state behind `DataTable`. It is plain data with no GPUI
-//! dependency, so the logic is tested without a window.
+//! `DataTable` props and the filtering, sorting and paging state behind the table. The state is
+//! plain data with no GPUI dependency, so the logic is tested without a window. Props are read
+//! through `RenderContext`, like every other component.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use super::layout::{choice, invalid};
+use crate::error::ProtocolError;
+use crate::protocol::ComponentSpec;
+use crate::render_context::RenderContext;
+
+pub const DEFAULT_PAGE_SIZE: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ColumnFormat {
+    #[default]
+    Text,
+    Number,
+    Currency,
+    Percent,
+    Compact,
+    Badge,
+    Date,
+}
+
+const FORMATS: &[(&str, ColumnFormat)] = &[
+    ("text", ColumnFormat::Text),
+    ("number", ColumnFormat::Number),
+    ("currency", ColumnFormat::Currency),
+    ("percent", ColumnFormat::Percent),
+    ("compact", ColumnFormat::Compact),
+    ("badge", ColumnFormat::Badge),
+    ("date", ColumnFormat::Date),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+const ALIGNS: &[(&str, Align)] = &[
+    ("left", Align::Left),
+    ("center", Align::Center),
+    ("right", Align::Right),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnProps {
+    pub key: String,
+    pub label: String,
+    pub format: ColumnFormat,
+    pub align: Align,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataTableProps {
+    pub title: Option<String>,
+    pub columns: Vec<ColumnProps>,
+    pub rows: Vec<Value>,
+    pub searchable: bool,
+    pub page_size: usize,
+}
+
+/// <https://a2ui.open.bot/components/DataTable>. A column without a `label` shows its `key`.
+/// A `pageSize` below 1 is an error, and the table falls back to `DEFAULT_PAGE_SIZE`.
+pub fn parse_data_table_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<DataTableProps, ProtocolError> {
+    let title = context.string(spec, "title");
+    let Some(column_values) = context.list(spec, "columns") else {
+        return Err(invalid(spec, "columns", "is required".into()));
+    };
+    let columns = column_values
+        .iter()
+        .map(|value| parse_column(spec, value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(rows) = context.list(spec, "rows") else {
+        return Err(invalid(spec, "rows", "is required".into()));
+    };
+    let searchable = context.bool(spec, "searchable").unwrap_or(false);
+    let page_size = match context.number(spec, "pageSize") {
+        None => DEFAULT_PAGE_SIZE,
+        Some(size) if size.is_finite() && size >= 1.0 => size as usize,
+        Some(size) => {
+            return Err(invalid(spec, "pageSize", format!("{size} is less than 1")));
+        }
+    };
+    Ok(DataTableProps {
+        title,
+        columns,
+        rows,
+        searchable,
+        page_size,
+    })
+}
+
+fn parse_column(spec: &ComponentSpec, value: &Value) -> Result<ColumnProps, ProtocolError> {
+    let Some(object) = value.as_object() else {
+        return Err(invalid(
+            spec,
+            "columns",
+            "each column must be an object".into(),
+        ));
+    };
+    let Some(key) = text_field(object, "key") else {
+        return Err(invalid(spec, "columns", "each column needs a `key`".into()));
+    };
+    let label = text_field(object, "label").unwrap_or_else(|| key.clone());
+    let format = choice(
+        spec,
+        "format",
+        text_field(object, "format"),
+        FORMATS,
+        ColumnFormat::Text,
+    )?;
+    let align = choice(
+        spec,
+        "align",
+        text_field(object, "align"),
+        ALIGNS,
+        Align::Left,
+    )?;
+    Ok(ColumnProps {
+        key,
+        label,
+        format,
+        align,
+    })
+}
+
+fn text_field(object: &Map<String, Value>, name: &str) -> Option<String> {
+    object.get(name).and_then(Value::as_str).map(str::to_owned)
+}
 
 /// The text a cell shows and searches on. A missing cell is empty.
 pub fn cell_text(value: &Value) -> String {
@@ -218,10 +351,25 @@ impl TableView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Catalog;
+    use crate::error::ErrorCode;
+    use crate::surface::Surface;
     use serde_json::json;
 
     fn keys(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn parse_with<T>(
+        component: Value,
+        parse: impl FnOnce(&ComponentSpec, &mut RenderContext) -> Result<T, ProtocolError>,
+    ) -> (Result<T, ProtocolError>, Vec<ProtocolError>) {
+        let surface = Surface::new("test");
+        let spec = ComponentSpec::from_value(component).expect("valid component");
+        let catalog = Catalog::new();
+        let mut context = RenderContext::new(&surface, &catalog);
+        let result = parse(&spec, &mut context);
+        (result, context.take_errors())
     }
 
     fn column_cells(view: &TableView, column: usize) -> Vec<String> {
@@ -441,5 +589,89 @@ mod tests {
         );
         view.update_data(&keys(&["name"]), &[json!({"name": "a"})], 1);
         assert_eq!(view.sort(), None);
+    }
+
+    #[test]
+    fn parse_reads_columns_rows_and_defaults() {
+        let (result, errors) = parse_with(
+            json!({"id": "t", "component": "DataTable", "title": "Runs", "searchable": true,
+                "pageSize": 7,
+                "columns": [{"key": "run", "label": "Run"}, {"key": "minutes", "format": "number", "align": "right"}, {"key": "status", "format": "badge"}],
+                "rows": [{"run": "1", "minutes": 4.5, "status": "ok"}]}),
+            parse_data_table_props,
+        );
+        assert!(errors.is_empty());
+        let props = result.expect("valid props");
+        assert_eq!(props.title.as_deref(), Some("Runs"));
+        assert!(props.searchable);
+        assert_eq!(props.page_size, 7);
+        assert_eq!(props.rows.len(), 1);
+        assert_eq!(props.columns[0].label, "Run");
+        assert_eq!(props.columns[1].label, "minutes");
+        assert_eq!(props.columns[1].format, ColumnFormat::Number);
+        assert_eq!(props.columns[1].align, Align::Right);
+        assert_eq!(props.columns[2].format, ColumnFormat::Badge);
+        assert_eq!(props.columns[2].align, Align::Left);
+    }
+
+    #[test]
+    fn parse_uses_defaults_for_optional_props() {
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "DataTable", "columns": [{"key": "a"}], "rows": []}),
+            parse_data_table_props,
+        );
+        let props = result.expect("valid props");
+        assert_eq!(props.title, None);
+        assert!(!props.searchable);
+        assert_eq!(props.page_size, DEFAULT_PAGE_SIZE);
+    }
+
+    #[test]
+    fn parse_reports_missing_columns_and_rows() {
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "DataTable", "rows": []}),
+            parse_data_table_props,
+        );
+        assert_eq!(
+            result.expect_err("columns are required").code,
+            ErrorCode::ParseError
+        );
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "DataTable", "columns": [{"key": "a"}]}),
+            parse_data_table_props,
+        );
+        assert_eq!(
+            result.expect_err("rows are required").code,
+            ErrorCode::ParseError
+        );
+    }
+
+    #[test]
+    fn parse_rejects_bad_columns_and_page_sizes() {
+        for columns in [
+            json!(["not an object"]),
+            json!([{"label": "no key"}]),
+            json!([{"key": "a", "format": "sparkline"}]),
+            json!([{"key": "a", "align": "justify"}]),
+        ] {
+            let (result, _) = parse_with(
+                json!({"id": "t", "component": "DataTable", "columns": columns, "rows": []}),
+                parse_data_table_props,
+            );
+            assert_eq!(
+                result.expect_err("invalid column").code,
+                ErrorCode::ParseError
+            );
+        }
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "DataTable", "columns": [], "rows": [], "pageSize": 0}),
+            parse_data_table_props,
+        );
+        assert!(
+            result
+                .expect_err("pageSize must be at least 1")
+                .message
+                .contains("pageSize")
+        );
     }
 }
