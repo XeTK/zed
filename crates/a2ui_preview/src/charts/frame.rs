@@ -1,24 +1,27 @@
-//! The chart view. It draws the grid, axes, tick labels and series lines, a legend, and a
-//! tooltip for the point under the cursor. Geometry is built when the data changes, and the
-//! line paths are built when the chart's bounds change, not on every frame.
+//! The chart view. It draws the grid, axes, tick labels, series lines or areas, a legend when
+//! there is more than one series, and a tooltip for the point under the cursor. Geometry is built
+//! when the data changes, and the paths are built when the chart's bounds change, not on every
+//! frame.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, MouseMoveEvent, Path, Pixels, Point, Render, Window, canvas, point, px,
-    size,
+    App, Bounds, Context, Div, MouseMoveEvent, Path, Pixels, Point, Render, Window, canvas, point,
+    px, size,
 };
 use serde_json::Value;
 use ui::Tooltip;
 use ui::prelude::*;
 
 use crate::charts::Series;
-use crate::charts::axis::{ChartScales, Margins, PlotArea, Tick, nearest_point, positions, ticks};
+use crate::charts::axis::{
+    ChartScales, Margins, PlotArea, TICK_COUNT, Tick, nearest_point, positions, ticks,
+};
 use crate::charts::format::{Format, format_value};
-use crate::charts::group_series;
-use crate::charts::paint::{paint_rect, polyline_path};
+use crate::charts::paint::{area_path, paint_rect, polyline_path, smooth_line_path};
 use crate::charts::palette::series_palette;
+use crate::charts::{group_series, stack_series};
 use crate::error::ProtocolError;
 
 const MARGINS: Margins = Margins {
@@ -27,34 +30,93 @@ const MARGINS: Margins = Margins {
     top: 12.0,
     bottom: 28.0,
 };
-const TICK_COUNT: usize = 5;
 const HOVER_RADIUS: f64 = 12.0;
 const LINE_WIDTH: f32 = 2.0;
 const RULE_WIDTH: f32 = 1.0;
+const AREA_OPACITY: f32 = 0.25;
+
+/// How consecutive points of a series are joined.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Curve {
+    #[default]
+    Linear,
+    /// A monotone cubic, so the line never overshoots between two points.
+    Smooth,
+}
+
+/// What the chart draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameOptions {
+    pub curve: Curve,
+    /// Fills the area between each series and the zero line under it.
+    pub area: bool,
+    /// Adds each series to the total of the series before it.
+    pub stacked: bool,
+    /// Appended to tooltip values, for example "min".
+    pub unit: Option<String>,
+}
+
+impl Default for FrameOptions {
+    fn default() -> Self {
+        Self {
+            curve: Curve::Linear,
+            area: false,
+            stacked: false,
+            unit: None,
+        }
+    }
+}
 
 /// Everything derived from the data and the chart size. Built once for each set of data.
 struct ChartGeometry {
     series: Vec<Series>,
     size: (f64, f64),
     format: Format,
+    options: FrameOptions,
     plot: PlotArea,
+    /// Where area fills end, in chart-local pixels: the zero line, or the bottom of the plot.
+    baseline: f64,
     positions: Vec<Vec<(f64, f64)>>,
     x_ticks: Vec<Tick>,
     y_ticks: Vec<Tick>,
-    lines: RefCell<Option<CachedLines>>,
+    marks: RefCell<Option<CachedMarks>>,
 }
 
-/// The series lines as paths in window coordinates, built for the bounds they were painted into.
-struct CachedLines {
+/// The fills and lines as paths in window coordinates, built for the bounds they were painted
+/// into.
+struct CachedMarks {
     bounds: Bounds<Pixels>,
-    paths: Vec<(usize, Path<Pixels>)>,
+    fills: Vec<(usize, Path<Pixels>)>,
+    lines: Vec<(usize, Path<Pixels>)>,
 }
 
 impl ChartGeometry {
-    fn new(data: &[Value], size: (f64, f64), format: Format) -> Result<Self, ProtocolError> {
-        let series = group_series(data)?;
+    fn new(
+        data: &[Value],
+        size: (f64, f64),
+        format: Format,
+        options: FrameOptions,
+    ) -> Result<Self, ProtocolError> {
+        let mut series = group_series(data)?;
+        for found in &mut series {
+            found
+                .points
+                .sort_by(|first, second| first.x.total_cmp(&second.x));
+        }
+        if options.stacked {
+            stack_series(&mut series);
+        }
         let plot = PlotArea::new(size, MARGINS);
-        let scales = ChartScales::fit(&series, plot);
+        let scales = if options.area {
+            ChartScales::fit_from_zero(&series, plot)
+        } else {
+            ChartScales::fit(&series, plot)
+        };
+        let baseline = if options.area {
+            scales.y.map(0.0)
+        } else {
+            plot.top + plot.height
+        };
         let positions = positions(&series, &scales);
         let x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
         let y_ticks = ticks(&scales.y, TICK_COUNT, &format)?;
@@ -62,48 +124,67 @@ impl ChartGeometry {
             series,
             size,
             format,
+            options,
             plot,
+            baseline,
             positions,
             x_ticks,
             y_ticks,
-            lines: RefCell::new(None),
+            marks: RefCell::new(None),
         })
+    }
+
+    /// A legend only helps when several series need telling apart.
+    fn shows_legend(&self) -> bool {
+        self.series.len() > 1
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         self.paint_grid(bounds, window, cx);
-        let mut lines = self.lines.borrow_mut();
-        let stale = lines.as_ref().is_none_or(|cached| cached.bounds != bounds);
+        let mut marks = self.marks.borrow_mut();
+        let stale = marks.as_ref().is_none_or(|cached| cached.bounds != bounds);
         if stale {
-            *lines = Some(CachedLines {
-                bounds,
-                paths: self.build_lines(bounds),
-            });
+            *marks = Some(self.build_marks(bounds));
         }
-        if let Some(cached) = lines.as_ref() {
-            for (series_index, path) in &cached.paths {
+        if let Some(cached) = marks.as_ref() {
+            for (series_index, path) in &cached.fills {
+                let fill = series_palette(cx, *series_index).opacity(AREA_OPACITY);
+                window.paint_path(path.clone(), fill);
+            }
+            for (series_index, path) in &cached.lines {
                 window.paint_path(path.clone(), series_palette(cx, *series_index));
             }
         }
     }
 
-    fn build_lines(&self, bounds: Bounds<Pixels>) -> Vec<(usize, Path<Pixels>)> {
-        self.positions
-            .iter()
-            .enumerate()
-            .filter_map(|(series_index, series_positions)| {
-                let points: Vec<Point<Pixels>> = series_positions
-                    .iter()
-                    .map(|(x, y)| {
-                        point(
-                            bounds.origin.x + px(*x as f32),
-                            bounds.origin.y + px(*y as f32),
-                        )
-                    })
-                    .collect();
-                polyline_path(&points, px(LINE_WIDTH)).map(|path| (series_index, path))
-            })
-            .collect()
+    fn build_marks(&self, bounds: Bounds<Pixels>) -> CachedMarks {
+        let baseline = bounds.origin.y + px(self.baseline as f32);
+        let mut fills = Vec::new();
+        let mut lines = Vec::new();
+        for (series_index, series_positions) in self.positions.iter().enumerate() {
+            let points: Vec<Point<Pixels>> = series_positions
+                .iter()
+                .map(|(x, y)| {
+                    point(
+                        bounds.origin.x + px(*x as f32),
+                        bounds.origin.y + px(*y as f32),
+                    )
+                })
+                .collect();
+            if self.options.area {
+                if let Some(path) = area_path(&points, baseline) {
+                    fills.push((series_index, path));
+                }
+            }
+            if let Some(path) = line_path(&points, self.options.curve) {
+                lines.push((series_index, path));
+            }
+        }
+        CachedMarks {
+            bounds,
+            fills,
+            lines,
+        }
     }
 
     fn paint_grid(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
@@ -160,23 +241,59 @@ impl ChartGeometry {
     }
 }
 
+fn line_path(points: &[Point<Pixels>], curve: Curve) -> Option<Path<Pixels>> {
+    match curve {
+        Curve::Linear => polyline_path(points, px(LINE_WIDTH)),
+        Curve::Smooth => smooth_line_path(points, px(LINE_WIDTH)),
+    }
+}
+
+fn legend(geometry: &ChartGeometry, cx: &App) -> Div {
+    h_flex()
+        .gap_2()
+        .children(geometry.series.iter().enumerate().map(|(index, series)| {
+            let name = if series.name.is_empty() {
+                "Value".to_string()
+            } else {
+                series.name.clone()
+            };
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .w(px(8.))
+                        .h(px(8.))
+                        .rounded_sm()
+                        .bg(series_palette(cx, index)),
+                )
+                .child(Label::new(name).size(LabelSize::Small).color(Color::Muted))
+        }))
+}
+
 pub struct ChartFrame {
     geometry: Rc<ChartGeometry>,
     hovered: Option<(usize, usize)>,
 }
 
 impl ChartFrame {
-    pub fn new(data: &[Value], size: (f64, f64), format: Format) -> Result<Self, ProtocolError> {
+    pub fn new(
+        data: &[Value],
+        size: (f64, f64),
+        format: Format,
+        options: FrameOptions,
+    ) -> Result<Self, ProtocolError> {
         Ok(Self {
-            geometry: Rc::new(ChartGeometry::new(data, size, format)?),
+            geometry: Rc::new(ChartGeometry::new(data, size, format, options)?),
             hovered: None,
         })
     }
 
-    /// Replaces the data and rebuilds the geometry. The chart keeps its size.
+    /// Replaces the data and format, and rebuilds the geometry. The chart keeps its size and
+    /// options.
     pub fn set_data(&mut self, data: &[Value], format: Format) -> Result<(), ProtocolError> {
         let size = self.geometry.size;
-        self.geometry = Rc::new(ChartGeometry::new(data, size, format)?);
+        let options = self.geometry.options.clone();
+        self.geometry = Rc::new(ChartGeometry::new(data, size, format, options)?);
         self.hovered = None;
         Ok(())
     }
@@ -186,10 +303,14 @@ impl ChartFrame {
         self.hovered
     }
 
+    pub fn shows_legend(&self) -> bool {
+        self.geometry.shows_legend()
+    }
+
     fn hover_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(origin) = self
             .geometry
-            .lines
+            .marks
             .borrow()
             .as_ref()
             .map(|cached| cached.bounds.origin)
@@ -214,37 +335,22 @@ impl ChartFrame {
         let x =
             format_value(chart_point.x, &Format::Number).unwrap_or_else(|error| error.to_string());
         let y = format_value(chart_point.y, format).unwrap_or_else(|error| error.to_string());
+        let value = match &self.geometry.options.unit {
+            Some(unit) => format!("{y} {unit}"),
+            None => y,
+        };
         let name = if series.name.is_empty() {
             "Value"
         } else {
             series.name.as_str()
         };
-        Some(format!("{name} at {x}: {y}"))
+        Some(format!("{name} at {x}: {value}"))
     }
 }
 
 impl Render for ChartFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let geometry = self.geometry.clone();
-        let legend = h_flex()
-            .gap_2()
-            .children(geometry.series.iter().enumerate().map(|(index, series)| {
-                let name = if series.name.is_empty() {
-                    "Value".to_string()
-                } else {
-                    series.name.clone()
-                };
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(8.))
-                            .h(px(8.))
-                            .rounded_sm()
-                            .bg(series_palette(cx, index)),
-                    )
-                    .child(Label::new(name).size(LabelSize::Small).color(Color::Muted))
-            }));
         let x_labels = geometry.x_ticks.iter().map(|tick| {
             div()
                 .absolute()
@@ -288,7 +394,12 @@ impl Render for ChartFrame {
         if let Some(text) = self.hovered.and_then(|hit| self.tooltip_text(hit)) {
             chart = chart.tooltip(Tooltip::text(text));
         }
-        v_flex().gap_2().child(legend).child(chart)
+        v_flex()
+            .gap_2()
+            .when(geometry.shows_legend(), |column| {
+                column.child(legend(&geometry, cx))
+            })
+            .child(chart)
     }
 }
 
@@ -314,15 +425,32 @@ mod tests {
         ]
     }
 
+    fn geometry(data: &[Value], options: FrameOptions) -> ChartGeometry {
+        ChartGeometry::new(data, (300.0, 200.0), Format::Number, options).expect("valid data")
+    }
+
     #[test]
     fn a_point_that_is_not_an_object_is_an_error() {
-        assert!(ChartFrame::new(&[json!(5)], (300.0, 200.0), Format::Number).is_err());
+        assert!(
+            ChartFrame::new(
+                &[json!(5)],
+                (300.0, 200.0),
+                Format::Number,
+                FrameOptions::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn set_data_rebuilds_the_geometry_and_keeps_the_size() {
-        let mut frame =
-            ChartFrame::new(&two_points(), (300.0, 200.0), Format::Number).expect("valid data");
+        let mut frame = ChartFrame::new(
+            &two_points(),
+            (300.0, 200.0),
+            Format::Number,
+            FrameOptions::default(),
+        )
+        .expect("valid data");
         frame.hovered = Some((0, 1));
         frame
             .set_data(&[json!({"x": 1, "y": 1})], Format::Compact)
@@ -335,8 +463,13 @@ mod tests {
 
     #[test]
     fn tooltips_name_the_series_and_format_the_values() {
-        let frame =
-            ChartFrame::new(&two_points(), (300.0, 200.0), Format::Number).expect("valid data");
+        let frame = ChartFrame::new(
+            &two_points(),
+            (300.0, 200.0),
+            Format::Number,
+            FrameOptions::default(),
+        )
+        .expect("valid data");
         assert_eq!(
             frame.tooltip_text((0, 1)),
             Some("rise at 10: 10".to_string())
@@ -347,13 +480,90 @@ mod tests {
     }
 
     #[test]
+    fn tooltips_append_the_unit() {
+        let options = FrameOptions {
+            unit: Some("min".to_string()),
+            ..FrameOptions::default()
+        };
+        let frame = ChartFrame::new(&two_points(), (300.0, 200.0), Format::Number, options)
+            .expect("valid data");
+        assert_eq!(
+            frame.tooltip_text((0, 1)),
+            Some("rise at 10: 10 min".to_string())
+        );
+    }
+
+    #[test]
+    fn the_legend_is_shown_only_for_more_than_one_series() {
+        let one = [json!({"x": 1, "y": 1, "series": "a"})];
+        let two = [
+            json!({"x": 1, "y": 1, "series": "a"}),
+            json!({"x": 1, "y": 2, "series": "b"}),
+        ];
+        assert!(!geometry(&one, FrameOptions::default()).shows_legend());
+        assert!(!geometry(&[], FrameOptions::default()).shows_legend());
+        assert!(geometry(&two, FrameOptions::default()).shows_legend());
+    }
+
+    #[test]
+    fn points_are_joined_in_x_order() {
+        let data = [
+            json!({"x": 3, "y": 3}),
+            json!({"x": 1, "y": 1}),
+            json!({"x": 2, "y": 2}),
+        ];
+        let geometry = geometry(&data, FrameOptions::default());
+        let xs: Vec<f64> = geometry.series[0].points.iter().map(|p| p.x).collect();
+        assert_eq!(xs, vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn stacked_series_are_drawn_on_top_of_the_series_before_them() {
+        let data = [
+            json!({"x": 1, "y": 2, "series": "a"}),
+            json!({"x": 1, "y": 3, "series": "b"}),
+        ];
+        let options = FrameOptions {
+            stacked: true,
+            ..FrameOptions::default()
+        };
+        let geometry = geometry(&data, options);
+        assert_eq!(geometry.series[0].points[0].y, 2.0);
+        assert_eq!(geometry.series[1].points[0].y, 5.0);
+    }
+
+    #[test]
+    fn areas_fill_to_the_zero_line() {
+        let data = [json!({"x": 0, "y": -10}), json!({"x": 1, "y": 10})];
+        let area = FrameOptions {
+            area: true,
+            ..FrameOptions::default()
+        };
+        let geometry = geometry(&data, area);
+        let middle = geometry.plot.top + geometry.plot.height / 2.0;
+        assert!((geometry.baseline - middle).abs() < 1e-9);
+        let line = self::geometry(&data, FrameOptions::default());
+        assert_eq!(line.baseline, line.plot.top + line.plot.height);
+    }
+
+    #[test]
+    fn a_line_path_needs_two_points_for_either_curve() {
+        let one = [point(px(0.0), px(0.0))];
+        let two = [point(px(0.0), px(0.0)), point(px(10.0), px(5.0))];
+        assert!(line_path(&one, Curve::Linear).is_none());
+        assert!(line_path(&one, Curve::Smooth).is_none());
+        assert!(line_path(&two, Curve::Linear).is_some());
+        assert!(line_path(&two, Curve::Smooth).is_some());
+    }
+
+    #[test]
     fn scenario_the_legend_lists_series_in_first_appearance_order() {
         let data = [
             json!({"x": 1, "y": 1, "series": "b"}),
             json!({"x": 2, "y": 2, "series": "a"}),
             json!({"x": 3, "y": 3, "series": "b"}),
         ];
-        let geometry = ChartGeometry::new(&data, (300.0, 200.0), Format::Number).expect("valid");
+        let geometry = geometry(&data, FrameOptions::default());
         let names: Vec<&str> = geometry
             .series
             .iter()
@@ -366,7 +576,13 @@ mod tests {
     fn scenario_hovering_a_point_selects_it_for_the_tooltip(cx: &mut TestAppContext) {
         init(cx);
         let frame = cx.new(|_| {
-            ChartFrame::new(&two_points(), (300.0, 200.0), Format::Number).expect("valid data")
+            ChartFrame::new(
+                &two_points(),
+                (300.0, 200.0),
+                Format::Number,
+                FrameOptions::default(),
+            )
+            .expect("valid data")
         });
         let window = cx.add_empty_window();
         window.draw(
@@ -375,8 +591,8 @@ mod tests {
             |_window, _cx| frame.clone().into_any_element(),
         );
         let origin = frame.read_with(cx, |frame, _| {
-            let lines = frame.geometry.lines.borrow();
-            let origin = lines.as_ref().map(|cached| cached.bounds.origin);
+            let marks = frame.geometry.marks.borrow();
+            let origin = marks.as_ref().map(|cached| cached.bounds.origin);
             origin
         });
         let origin = origin.expect("the chart was painted");
@@ -395,7 +611,8 @@ mod tests {
     fn scenario_a_chart_with_no_data_still_draws_its_frame(cx: &mut TestAppContext) {
         init(cx);
         let frame = cx.new(|_| {
-            ChartFrame::new(&[], (300.0, 200.0), Format::Number).expect("no data is valid")
+            ChartFrame::new(&[], (300.0, 200.0), Format::Number, FrameOptions::default())
+                .expect("no data is valid")
         });
         let window = cx.add_empty_window();
         window.draw(
