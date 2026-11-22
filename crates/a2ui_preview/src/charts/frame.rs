@@ -16,12 +16,13 @@ use ui::prelude::*;
 
 use crate::charts::Series;
 use crate::charts::axis::{
-    ChartScales, Margins, PlotArea, TICK_COUNT, Tick, nearest_point, positions, ticks,
+    Bar, ChartScales, Margins, Orientation, PlotArea, TICK_COUNT, Tick, bar_layout, nearest_point,
+    positions, ticks,
 };
 use crate::charts::format::{Format, format_value};
 use crate::charts::paint::{area_path, paint_rect, polyline_path, smooth_line_path};
 use crate::charts::palette::series_palette;
-use crate::charts::{group_series, stack_series};
+use crate::charts::{group_categories, group_series, stack_series};
 use crate::error::ProtocolError;
 
 const MARGINS: Margins = Margins {
@@ -36,6 +37,8 @@ const NO_MARGINS: Margins = Margins {
     top: 0.0,
     bottom: 0.0,
 };
+const LABEL_CHARACTER_WIDTH: f64 = 6.5;
+const MAX_CATEGORY_MARGIN: f64 = 200.0;
 const HOVER_RADIUS: f64 = 12.0;
 const LINE_WIDTH: f32 = 2.0;
 const RULE_WIDTH: f32 = 1.0;
@@ -62,6 +65,8 @@ pub struct FrameOptions {
     /// Appended to tooltip values, for example "min".
     pub unit: Option<String>,
     pub annotated: bool,
+    /// Draws bars instead of lines. The `x` of each point names its category.
+    pub bar: Option<Orientation>,
 }
 
 impl Default for FrameOptions {
@@ -72,14 +77,34 @@ impl Default for FrameOptions {
             stacked: false,
             unit: None,
             annotated: true,
+            bar: None,
         }
     }
+}
+
+/// Space for the category names of a horizontal bar chart, which run down the left side.
+fn margins_for(options: &FrameOptions, labels: &[String]) -> Margins {
+    if !options.annotated {
+        return NO_MARGINS;
+    }
+    if options.bar == Some(Orientation::Horizontal) {
+        let longest = labels
+            .iter()
+            .map(|label| label.chars().count())
+            .max()
+            .unwrap_or(0);
+        let left = (longest as f64 * LABEL_CHARACTER_WIDTH + MARGINS.left / 4.0)
+            .clamp(MARGINS.left, MAX_CATEGORY_MARGIN);
+        return Margins { left, ..MARGINS };
+    }
+    MARGINS
 }
 
 /// Everything derived from the data and the chart size. Built once for each set of data.
 struct ChartGeometry {
     source: Vec<Value>,
     series: Vec<Series>,
+    labels: Vec<String>,
     size: (f64, f64),
     format: Format,
     options: FrameOptions,
@@ -87,6 +112,7 @@ struct ChartGeometry {
     /// Where area fills end, in chart-local pixels: the zero line, or the bottom of the plot.
     baseline: f64,
     positions: Vec<Vec<(f64, f64)>>,
+    bars: Vec<Vec<Bar>>,
     x_ticks: Vec<Tick>,
     y_ticks: Vec<Tick>,
     marks: RefCell<Option<CachedMarks>>,
@@ -107,7 +133,13 @@ impl ChartGeometry {
         format: Format,
         options: FrameOptions,
     ) -> Result<Self, ProtocolError> {
-        let mut series = group_series(data)?;
+        let (mut series, labels) = match options.bar {
+            Some(_) => {
+                let categories = group_categories(data)?;
+                (categories.series, categories.labels)
+            }
+            None => (group_series(data)?, Vec::new()),
+        };
         for found in &mut series {
             found
                 .points
@@ -116,25 +148,47 @@ impl ChartGeometry {
         if options.stacked {
             stack_series(&mut series);
         }
-        let margins = if options.annotated {
-            MARGINS
-        } else {
-            NO_MARGINS
+        let plot = PlotArea::new(size, margins_for(&options, &labels));
+        let mut baseline = plot.top + plot.height;
+        let (mut x_ticks, mut y_ticks, positions, bars) = match options.bar {
+            Some(orientation) => {
+                let layout = bar_layout(
+                    &series,
+                    &labels,
+                    plot,
+                    orientation,
+                    options.stacked,
+                    &format,
+                )?;
+                match orientation {
+                    Orientation::Vertical => (
+                        layout.category_ticks,
+                        layout.value_ticks,
+                        layout.positions,
+                        layout.bars,
+                    ),
+                    Orientation::Horizontal => (
+                        layout.value_ticks,
+                        layout.category_ticks,
+                        layout.positions,
+                        layout.bars,
+                    ),
+                }
+            }
+            None => {
+                let scales = if options.area {
+                    let scales = ChartScales::fit_from_zero(&series, plot);
+                    baseline = scales.y.map(0.0);
+                    scales
+                } else {
+                    ChartScales::fit(&series, plot)
+                };
+                let positions = positions(&series, &scales);
+                let x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
+                let y_ticks = ticks(&scales.y, TICK_COUNT, &format)?;
+                (x_ticks, y_ticks, positions, Vec::new())
+            }
         };
-        let plot = PlotArea::new(size, margins);
-        let scales = if options.area {
-            ChartScales::fit_from_zero(&series, plot)
-        } else {
-            ChartScales::fit(&series, plot)
-        };
-        let baseline = if options.area {
-            scales.y.map(0.0)
-        } else {
-            plot.top + plot.height
-        };
-        let positions = positions(&series, &scales);
-        let mut x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
-        let mut y_ticks = ticks(&scales.y, TICK_COUNT, &format)?;
         if !options.annotated {
             x_ticks.clear();
             y_ticks.clear();
@@ -142,12 +196,14 @@ impl ChartGeometry {
         Ok(Self {
             source: data.to_vec(),
             series,
+            labels,
             size,
             format,
             options,
             plot,
             baseline,
             positions,
+            bars,
             x_ticks,
             y_ticks,
             marks: RefCell::new(None),
@@ -165,12 +221,14 @@ impl ChartGeometry {
         Self {
             source: Vec::new(),
             series: Vec::new(),
+            labels: Vec::new(),
             size,
             format: Format::Number,
             options,
             plot,
             baseline: plot.top + plot.height,
             positions: Vec::new(),
+            bars: Vec::new(),
             x_ticks: Vec::new(),
             y_ticks: Vec::new(),
             marks: RefCell::new(None),
@@ -200,9 +258,30 @@ impl ChartGeometry {
                 window.paint_path(path.clone(), series_palette(cx, *series_index));
             }
         }
+        for (series_index, series_bars) in self.bars.iter().enumerate() {
+            let color = series_palette(cx, series_index);
+            for bar in series_bars {
+                let origin = point(
+                    bounds.origin.x + px(bar.left as f32),
+                    bounds.origin.y + px(bar.top as f32),
+                );
+                paint_rect(
+                    window,
+                    Bounds::new(origin, size(px(bar.width as f32), px(bar.height as f32))),
+                    color,
+                );
+            }
+        }
     }
 
     fn build_marks(&self, bounds: Bounds<Pixels>) -> CachedMarks {
+        if self.options.bar.is_some() {
+            return CachedMarks {
+                bounds,
+                fills: Vec::new(),
+                lines: Vec::new(),
+            };
+        }
         let baseline = bounds.origin.y + px(self.baseline as f32);
         let mut fills = Vec::new();
         let mut lines = Vec::new();
@@ -400,8 +479,11 @@ impl ChartFrame {
         let series = self.geometry.series.get(series_index)?;
         let chart_point = series.points.get(point_index)?;
         let format = &self.geometry.format;
-        let x =
-            format_value(chart_point.x, &Format::Number).unwrap_or_else(|error| error.to_string());
+        let x = match self.geometry.labels.get(chart_point.x as usize) {
+            Some(label) => label.clone(),
+            None => format_value(chart_point.x, &Format::Number)
+                .unwrap_or_else(|error| error.to_string()),
+        };
         let y = format_value(chart_point.y, format).unwrap_or_else(|error| error.to_string());
         let value = match &self.geometry.options.unit {
             Some(unit) => format!("{y} {unit}"),
@@ -676,6 +758,38 @@ mod tests {
         assert!(geometry.y_ticks.is_empty());
         assert_eq!(geometry.plot.width, 300.0);
         assert_eq!(geometry.plot.height, 200.0);
+    }
+
+    #[test]
+    fn a_horizontal_bar_chart_leaves_room_for_its_category_names() {
+        let horizontal = FrameOptions {
+            bar: Some(Orientation::Horizontal),
+            ..FrameOptions::default()
+        };
+        let short = vec!["a".to_string()];
+        let long = vec!["x".repeat(60)];
+        assert_eq!(margins_for(&horizontal, &short).left, MARGINS.left);
+        assert_eq!(margins_for(&horizontal, &long).left, MAX_CATEGORY_MARGIN);
+        let vertical = FrameOptions {
+            bar: Some(Orientation::Vertical),
+            ..FrameOptions::default()
+        };
+        assert_eq!(margins_for(&vertical, &long), MARGINS);
+    }
+
+    #[test]
+    fn a_bar_tooltip_names_the_category_instead_of_its_index() {
+        let data = [json!({"x": "tests", "y": 4})];
+        let options = FrameOptions {
+            bar: Some(Orientation::Vertical),
+            ..FrameOptions::default()
+        };
+        let frame =
+            ChartFrame::new(&data, (300.0, 200.0), Format::Number, options).expect("valid data");
+        assert_eq!(
+            frame.tooltip_text((0, 0)),
+            Some("Value at tests: 4".to_string())
+        );
     }
 
     #[test]
