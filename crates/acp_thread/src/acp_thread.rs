@@ -4263,6 +4263,7 @@ impl AcpThread {
                         content: MessageContent::default(),
                         checkpoint: None,
                         indented: false,
+                        created_at: self.live_message_created_at(),
                     }));
                 Ok(MessageLocation::User { entry_index })
             }
@@ -4291,11 +4292,16 @@ impl AcpThread {
                         chunk_index,
                     })
                 } else {
+                    let created_at = self
+                        .pending_assistant_created_at
+                        .take()
+                        .unwrap_or_else(|| self.live_message_created_at());
                     self.entries
                         .push(AgentThreadEntry::AssistantMessage(AssistantMessage {
                             chunks: vec![chunk],
                             indented: false,
                             is_subagent_output: false,
+                            created_at,
                         }));
                     Ok(MessageLocation::Assistant {
                         entry_index,
