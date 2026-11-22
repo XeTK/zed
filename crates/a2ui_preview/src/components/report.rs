@@ -1,7 +1,10 @@
-//! Report components: `Stat`. `parse_stat_props` reads props through `RenderContext` and has no
-//! GPUI dependency; `render_stat` only builds `ui` elements from the parsed props.
+//! Report components: `Stat` and `StatGroup`. Each `parse_*_props` reads props through
+//! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
+//! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
+//! `RenderContext::list` resolves the whole array.
 
 use gpui::{AnyElement, App, Div, FontWeight, Window, div};
+use serde_json::{Map, Value};
 use ui::prelude::*;
 
 use super::icon::icon_for_name;
@@ -13,6 +16,7 @@ use crate::render_context::RenderContext;
 
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Stat", render_stat);
+    catalog.register("StatGroup", render_stat_group);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -133,6 +137,64 @@ pub fn parse_stat_props(
     })
 }
 
+/// Reads a text field of a list item. Numbers and booleans become text.
+fn literal_text(object: &Map<String, Value>, key: &str) -> Option<String> {
+    match object.get(key)? {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+fn item_object<'a>(
+    spec: &ComponentSpec,
+    prop: &str,
+    item: &'a Value,
+) -> Result<&'a Map<String, Value>, ProtocolError> {
+    item.as_object()
+        .ok_or_else(|| invalid(spec, prop, "every item must be an object".to_string()))
+}
+
+fn item_required(
+    spec: &ComponentSpec,
+    prop: &str,
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<String, ProtocolError> {
+    literal_text(object, key).ok_or_else(|| invalid(spec, prop, format!("items need `{key}`")))
+}
+
+/// <https://a2ui.open.bot/components/StatGroup>. Each item takes `label`, `value`, `delta`
+/// and `trend`, as the catalog lists them.
+pub fn parse_stat_group_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<Vec<StatProps>, ProtocolError> {
+    let items = context
+        .list(spec, "items")
+        .ok_or_else(|| invalid(spec, "items", "is required".to_string()))?;
+    items
+        .iter()
+        .map(|item| -> Result<StatProps, ProtocolError> {
+            let object = item_object(spec, "items", item)?;
+            let trend = literal_text(object, "trend");
+            Ok(StatProps {
+                label: item_required(spec, "items", object, "label")?,
+                value: item_required(spec, "items", object, "value")?,
+                delta: literal_text(object, "delta"),
+                trend: optional_trend(spec, trend)?,
+                ..StatProps::default()
+            })
+        })
+        .collect()
+}
+
+/// A grid of up to four columns, so a group of one stat is not stretched across the report.
+fn stat_columns(count: usize) -> u16 {
+    u16::try_from(count.clamp(1, 4)).unwrap_or(1)
+}
+
 fn stat_element(props: StatProps) -> Div {
     let tone = props.tone.color();
     let label = Label::new(props.label)
@@ -191,12 +253,32 @@ pub fn render_stat(
     stat_element(props).into_any_element()
 }
 
+/// <https://a2ui.open.bot/components/StatGroup>
+pub fn render_stat_group(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let stats = parse_stat_group_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        Vec::new()
+    });
+    div()
+        .grid()
+        .grid_cols(stat_columns(stats.len()))
+        .gap_2()
+        .children(stats.into_iter().map(stat_element))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{TestAppContext, point, px, size};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
+    use crate::data_model::DataModel;
     use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
     fn parse_with<T>(
@@ -299,6 +381,89 @@ mod tests {
         assert_eq!(Tone::Accent.color(), Color::Accent);
     }
 
+    #[test]
+    fn scenario_a_stat_group_has_one_entry_per_item() {
+        let (result, errors) = parse_with(
+            json!({"id": "g", "component": "StatGroup", "items": [
+                {"label": "Runs", "value": 14, "delta": "+3", "trend": "down"},
+                {"label": "Rate", "value": "43%"}
+            ]}),
+            parse_stat_group_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(vec![
+                StatProps {
+                    label: "Runs".to_string(),
+                    value: "14".to_string(),
+                    delta: Some("+3".to_string()),
+                    trend: Some(Trend::Down),
+                    ..StatProps::default()
+                },
+                StatProps {
+                    label: "Rate".to_string(),
+                    value: "43%".to_string(),
+                    ..StatProps::default()
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn scenario_a_stat_group_item_reads_its_value_from_the_data_model() {
+        let mut surface = Surface::new("test");
+        surface.data_model = DataModel::new(json!({"runs": 14}));
+        let spec =
+            ComponentSpec::from_value(json!({"id": "g", "component": "StatGroup", "items": [
+                {"label": "Runs", "value": {"@path": "/runs"}}
+            ]}))
+            .expect("valid component");
+        let catalog = Catalog::new();
+        let mut context = RenderContext::new(&surface, &catalog);
+        let result = parse_stat_group_props(&spec, &mut context);
+        assert!(context.errors().is_empty());
+        assert_eq!(
+            result.map(|stats| stats.into_iter().map(|stat| stat.value).collect::<Vec<_>>()),
+            Ok(vec!["14".to_string()])
+        );
+    }
+
+    #[test]
+    fn stat_group_needs_a_list_of_objects_with_label_and_value() {
+        let (result, _) = parse_with(
+            json!({"id": "g", "component": "StatGroup"}),
+            parse_stat_group_props,
+        );
+        assert!(message_of(&result).contains("prop `items`: is required"));
+
+        let (result, _) = parse_with(
+            json!({"id": "g", "component": "StatGroup", "items": ["x"]}),
+            parse_stat_group_props,
+        );
+        assert!(message_of(&result).contains("every item must be an object"));
+
+        let (result, _) = parse_with(
+            json!({"id": "g", "component": "StatGroup", "items": [{"value": 1}]}),
+            parse_stat_group_props,
+        );
+        assert!(message_of(&result).contains("items need `label`"));
+
+        let (result, _) = parse_with(
+            json!({"id": "g", "component": "StatGroup", "items": [{"label": "a"}]}),
+            parse_stat_group_props,
+        );
+        assert!(message_of(&result).contains("items need `value`"));
+    }
+
+    #[test]
+    fn stat_group_columns_are_between_one_and_four() {
+        assert_eq!(stat_columns(0), 1);
+        assert_eq!(stat_columns(2), 2);
+        assert_eq!(stat_columns(4), 4);
+        assert_eq!(stat_columns(9), 4);
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -307,13 +472,17 @@ mod tests {
         });
     }
 
-    /// The renderer draws without reporting errors.
+    /// The renderers draw without reporting errors. The stat is rendered at its own ID, so a
+    /// failure in either renderer shows up in the errors.
     #[gpui::test]
     fn scenario_stats_render_without_errors(cx: &mut TestAppContext) {
         init(cx);
         let mut surface = Surface::new("report");
         for component in [
-            json!({"id": ROOT_COMPONENT_ID, "component": "Stat", "label": "Runs", "value": 14, "delta": "+3", "trend": "up"}),
+            json!({"id": ROOT_COMPONENT_ID, "component": "StatGroup", "items": [
+                {"label": "Runs", "value": 14, "delta": "+3", "trend": "up"},
+                {"label": "Flake rate", "value": "43%", "trend": "flat"}
+            ]}),
             json!({"id": "stat", "component": "Stat", "label": "Failures", "value": "7", "tone": "negative", "icon": "info", "caption": "this week"}),
         ] {
             surface
