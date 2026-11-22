@@ -4,6 +4,7 @@ pub mod icon;
 pub mod inline;
 pub mod layout;
 pub mod media;
+pub mod report;
 pub mod text;
 
 use crate::catalog::Catalog;
@@ -14,6 +15,7 @@ pub fn register_all(catalog: &mut Catalog) {
     inline::register(catalog);
     media::register(catalog);
     icon::register(catalog);
+    report::register(catalog);
 }
 
 #[cfg(test)]
