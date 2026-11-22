@@ -163,9 +163,9 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Accordion` | `items`* (list of objects with `title`*, `text`, `child`), `multiple` [false]. Items start closed. | https://a2ui.open.bot/components/Accordion |
 | `Section` | `title`*, `eyebrow`, `description`, `children`. Starts open. | https://a2ui.open.bot/components/Section |
 | `DataTable` | `title`, `columns`* (list of objects with `key`*, `label` [the key], `format` [text] (text, number, currency, percent, compact, badge, date), `align` [left] (left, center, right)), `rows`* (list of objects), `searchable` [false], `pageSize` [10] | https://a2ui.open.bot/components/DataTable |
-| `LineChart` | `data`* (list of `x`, `y`, optional `series`), `title`, `subtitle`, `height` [240], `format` [number] (number, currency, percent, compact), `unit`, `curve` [false] (smooth line when true) | https://a2ui.open.bot/components/LineChart |
+| `LineChart` | `data`* (list of `x`, `y`, optional `series`), `title`, `subtitle`, `height` [240] (the width fills the space the chart is given), `format` [number] (number, currency, percent, compact), `unit`, `curve` [false] (smooth line when true) | https://a2ui.open.bot/components/LineChart |
 | `AreaChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `stacked` [false]. Areas are straight. | https://a2ui.open.bot/components/AreaChart |
-| `BarChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `horizontal` [false], `stacked` [false] | https://a2ui.open.bot/components/BarChart |
+| `BarChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `horizontal` [false], `stacked` [false]. Vertical category names are cut to their share of the width with an ellipsis, and the full name is in the tooltip. They never overlap. | https://a2ui.open.bot/components/BarChart |
 | `Sparkline` | `values`* (list of numbers), `label`, `value`, `delta`, `tone` [default] (default, positive, negative) | https://a2ui.open.bot/components/Sparkline |
 | `Heatmap` | `data`* (list of `x`, `y`, `value`), `title`, `subtitle`, `height`, `format` [number], `unit` | https://a2ui.open.bot/components/Heatmap |
 | `Gauge` | `value`*, `max`* (must be greater than `min`), `min` [0], `title`, `label`, `format` [number] | https://a2ui.open.bot/components/Gauge |
@@ -205,7 +205,6 @@ Write your report as an A2UI v1.0 surface in a file named <name>.a2ui.jsonl.
 ## Known limits
 
 - **View only.** The preview cannot send anything back to the agent.
-- **Charts fill a fixed width.** Charts do not stretch to the pane yet: [#141](https://gitea.xetk.co.uk/xetk/zed/issues/141).
 - **No Gauge thresholds.** Warning and error colours are not drawn: [#153](https://gitea.xetk.co.uk/xetk/zed/issues/153).
 - **No function calls inside `formatString`.** Only `${/path}` works: [#96](https://gitea.xetk.co.uk/xetk/zed/issues/96).
 - **No local image paths.** `Image` takes http, https or data URLs. Relative and local paths are refused: [#118](https://gitea.xetk.co.uk/xetk/zed/issues/118).
