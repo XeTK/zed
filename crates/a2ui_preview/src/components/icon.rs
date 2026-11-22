@@ -1,6 +1,6 @@
-//! `Icon`. The name is looked up in a table of Lucide names. A name that is not in the
-//! table shows a circle, so an agent that uses an icon this preview does not know still
-//! gets something visible.
+//! `Icon`. The name is looked up first in the catalog's camelCase names, then in a table
+//! of Lucide names. A name in neither shows a circle, so an agent that uses an icon this
+//! preview does not know still gets something visible.
 
 use gpui::{AnyElement, App, IntoElement, Window};
 use ui::{Icon, IconName};
@@ -15,7 +15,57 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Icon", render_icon);
 }
 
-/// The 40 most common Lucide names, sorted by name so that `lucide_icon` can binary search.
+/// The catalog's `Icon.name` enum (`/tmp/claude/a2spec/catalog.json`, `components.Icon`)
+/// mapped to `IconName`, sorted by name for binary search. Catalog names with no close
+/// `IconName` (`call`, `home`, `shoppingCart`, ...) are left out and fall back to the
+/// Lucide table, then to a circle.
+const CATALOG_ICONS: &[(&str, IconName)] = &[
+    ("accountCircle", IconName::Person),
+    ("add", IconName::Plus),
+    ("arrowBack", IconName::ArrowLeft),
+    ("arrowForward", IconName::ArrowRight),
+    ("attachFile", IconName::Paperclip),
+    ("check", IconName::Check),
+    ("close", IconName::Close),
+    ("delete", IconName::Trash),
+    ("download", IconName::Download),
+    ("edit", IconName::Pencil),
+    ("error", IconName::XCircle),
+    ("fastForward", IconName::FastForward),
+    ("favorite", IconName::StarFilled),
+    ("favoriteOff", IconName::Star),
+    ("folder", IconName::Folder),
+    ("help", IconName::CircleHelp),
+    ("info", IconName::Info),
+    ("lock", IconName::Lock),
+    ("lockOpen", IconName::LockOff),
+    ("mail", IconName::Envelope),
+    ("menu", IconName::Menu),
+    ("moreHoriz", IconName::Ellipsis),
+    ("moreVert", IconName::Ellipsis),
+    ("notifications", IconName::Bell),
+    ("notificationsOff", IconName::BellOff),
+    ("person", IconName::Person),
+    ("photo", IconName::Image),
+    ("play", IconName::PlayOutlined),
+    ("refresh", IconName::RotateCw),
+    ("search", IconName::MagnifyingGlass),
+    ("send", IconName::Send),
+    ("settings", IconName::Settings),
+    ("share", IconName::Share),
+    ("star", IconName::Star),
+    ("stop", IconName::Stop),
+    ("visibility", IconName::Eye),
+    ("visibilityOff", IconName::EyeOff),
+    ("volumeDown", IconName::AudioOn),
+    ("volumeMute", IconName::AudioOff),
+    ("volumeOff", IconName::AudioOff),
+    ("volumeUp", IconName::AudioOn),
+    ("warning", IconName::Warning),
+];
+
+/// The 40 most common Lucide names, sorted by name for binary search. Used when a name is
+/// not in `CATALOG_ICONS`.
 const LUCIDE_ICONS: &[(&str, IconName)] = &[
     ("alert-triangle", IconName::Warning),
     ("archive", IconName::Archive),
@@ -59,12 +109,17 @@ const LUCIDE_ICONS: &[(&str, IconName)] = &[
     ("search", IconName::MagnifyingGlass),
 ];
 
-pub fn lucide_icon(name: &str) -> Option<IconName> {
-    LUCIDE_ICONS
+fn lookup(table: &[(&str, IconName)], name: &str) -> Option<IconName> {
+    table
         .binary_search_by_key(&name, |(entry, _)| *entry)
         .ok()
-        .and_then(|index| LUCIDE_ICONS.get(index))
+        .and_then(|index| table.get(index))
         .map(|(_, icon)| *icon)
+}
+
+/// The catalog name first, then the Lucide name, so a name in both maps the same way.
+pub fn icon_for_name(name: &str) -> Option<IconName> {
+    lookup(CATALOG_ICONS, name).or_else(|| lookup(LUCIDE_ICONS, name))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,7 +145,7 @@ pub fn parse_icon_props(
     let name = context
         .string(spec, "name")
         .ok_or_else(|| invalid(spec, "name", "is required".to_string()))?;
-    let icon = lucide_icon(&name).unwrap_or_else(|| {
+    let icon = icon_for_name(&name).unwrap_or_else(|| {
         log::debug!("a2ui: no icon for {name:?}, showing a circle");
         IconName::Circle
     });
@@ -131,27 +186,39 @@ mod tests {
     }
 
     #[test]
-    fn lucide_table_is_sorted_unique_and_has_forty_names() {
+    fn tables_are_sorted_unique_and_the_lucide_table_has_forty_names() {
+        for table in [CATALOG_ICONS, LUCIDE_ICONS] {
+            assert!(
+                table
+                    .windows(2)
+                    .all(|pair| matches!(pair, [first, second] if first.0 < second.0)),
+                "icon tables must be sorted by name with no duplicates"
+            );
+        }
         assert_eq!(LUCIDE_ICONS.len(), 40);
-        assert!(
-            LUCIDE_ICONS
-                .windows(2)
-                .all(|pair| matches!(pair, [first, second] if first.0 < second.0)),
-            "LUCIDE_ICONS must be sorted by name with no duplicates"
-        );
     }
 
     #[test]
     fn every_table_name_maps_to_its_icon() {
-        for (name, icon) in LUCIDE_ICONS {
-            assert_eq!(lucide_icon(name), Some(*icon), "{name}");
+        for table in [CATALOG_ICONS, LUCIDE_ICONS] {
+            for (name, icon) in table {
+                assert_eq!(lookup(table, name), Some(*icon), "{name}");
+            }
         }
-        assert_eq!(lucide_icon("not-an-icon"), None);
-        assert_eq!(lucide_icon("accountCircle"), None);
+        assert_eq!(icon_for_name("not-an-icon"), None);
+        assert_eq!(icon_for_name("unicorn"), None);
     }
 
     #[test]
-    fn icon_props_read_a_lucide_name_or_fall_back_to_a_circle() {
+    fn catalog_names_win_and_lucide_names_are_the_fallback() {
+        assert_eq!(icon_for_name("accountCircle"), Some(IconName::Person));
+        assert_eq!(icon_for_name("volumeUp"), Some(IconName::AudioOn));
+        assert_eq!(icon_for_name("arrow-left"), Some(IconName::ArrowLeft));
+        assert_eq!(icon_for_name("call"), None);
+    }
+
+    #[test]
+    fn icon_props_read_a_catalog_or_lucide_name_or_fall_back_to_a_circle() {
         let (result, errors) = parse_with(
             json!({"id": "i", "component": "Icon", "name": "search"}),
             json!({}),
@@ -170,6 +237,11 @@ mod tests {
 
         let (result, _) = parse_with(
             json!({"id": "i", "component": "Icon", "name": "accountCircle"}),
+            json!({}),
+        );
+        assert_eq!(result.map(|props| props.icon), Ok(IconName::Person));
+        let (result, _) = parse_with(
+            json!({"id": "i", "component": "Icon", "name": "call"}),
             json!({}),
         );
         assert_eq!(result.map(|props| props.icon), Ok(IconName::Circle));

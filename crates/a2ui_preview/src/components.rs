@@ -75,5 +75,16 @@ mod tests {
                 .all(|error| error.code == ErrorCode::UnknownComponent),
             "{errors:?}"
         );
+        // The card holds one child, a Column. Its children reach the errors only if the
+        // card rendered its child and the Column rendered its children, so these three
+        // names prove the card's content rendered.
+        for name in ["ButtonGroup", "TextField", "CheckBox"] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.message.starts_with(&format!("{name} "))),
+                "the card's content should reach {name}"
+            );
+        }
     }
 }
