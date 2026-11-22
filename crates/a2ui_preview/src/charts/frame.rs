@@ -30,6 +30,12 @@ const MARGINS: Margins = Margins {
     top: 12.0,
     bottom: 28.0,
 };
+const NO_MARGINS: Margins = Margins {
+    left: 0.0,
+    right: 0.0,
+    top: 0.0,
+    bottom: 0.0,
+};
 const HOVER_RADIUS: f64 = 12.0;
 const LINE_WIDTH: f32 = 2.0;
 const RULE_WIDTH: f32 = 1.0;
@@ -44,7 +50,8 @@ pub enum Curve {
     Smooth,
 }
 
-/// What the chart draws.
+/// What the chart draws. `annotated` adds the axes, tick labels, legend and tooltip. A sparkline
+/// turns it off, so the series fills the whole frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameOptions {
     pub curve: Curve,
@@ -54,6 +61,7 @@ pub struct FrameOptions {
     pub stacked: bool,
     /// Appended to tooltip values, for example "min".
     pub unit: Option<String>,
+    pub annotated: bool,
 }
 
 impl Default for FrameOptions {
@@ -63,12 +71,14 @@ impl Default for FrameOptions {
             area: false,
             stacked: false,
             unit: None,
+            annotated: true,
         }
     }
 }
 
 /// Everything derived from the data and the chart size. Built once for each set of data.
 struct ChartGeometry {
+    source: Vec<Value>,
     series: Vec<Series>,
     size: (f64, f64),
     format: Format,
@@ -106,7 +116,12 @@ impl ChartGeometry {
         if options.stacked {
             stack_series(&mut series);
         }
-        let plot = PlotArea::new(size, MARGINS);
+        let margins = if options.annotated {
+            MARGINS
+        } else {
+            NO_MARGINS
+        };
+        let plot = PlotArea::new(size, margins);
         let scales = if options.area {
             ChartScales::fit_from_zero(&series, plot)
         } else {
@@ -118,9 +133,14 @@ impl ChartGeometry {
             plot.top + plot.height
         };
         let positions = positions(&series, &scales);
-        let x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
-        let y_ticks = ticks(&scales.y, TICK_COUNT, &format)?;
+        let mut x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
+        let mut y_ticks = ticks(&scales.y, TICK_COUNT, &format)?;
+        if !options.annotated {
+            x_ticks.clear();
+            y_ticks.clear();
+        }
         Ok(Self {
+            source: data.to_vec(),
             series,
             size,
             format,
@@ -134,13 +154,38 @@ impl ChartGeometry {
         })
     }
 
+    /// A chart with no points. It draws its frame and nothing else.
+    fn blank(size: (f64, f64), options: FrameOptions) -> Self {
+        let margins = if options.annotated {
+            MARGINS
+        } else {
+            NO_MARGINS
+        };
+        let plot = PlotArea::new(size, margins);
+        Self {
+            source: Vec::new(),
+            series: Vec::new(),
+            size,
+            format: Format::Number,
+            options,
+            plot,
+            baseline: plot.top + plot.height,
+            positions: Vec::new(),
+            x_ticks: Vec::new(),
+            y_ticks: Vec::new(),
+            marks: RefCell::new(None),
+        }
+    }
+
     /// A legend only helps when several series need telling apart.
     fn shows_legend(&self) -> bool {
-        self.series.len() > 1
+        self.options.annotated && self.series.len() > 1
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        self.paint_grid(bounds, window, cx);
+        if self.options.annotated {
+            self.paint_grid(bounds, window, cx);
+        }
         let mut marks = self.marks.borrow_mut();
         let stale = marks.as_ref().is_none_or(|cached| cached.bounds != bounds);
         if stale {
@@ -288,11 +333,31 @@ impl ChartFrame {
         })
     }
 
-    /// Replaces the data and format, and rebuilds the geometry. The chart keeps its size and
-    /// options.
-    pub fn set_data(&mut self, data: &[Value], format: Format) -> Result<(), ProtocolError> {
-        let size = self.geometry.size;
-        let options = self.geometry.options.clone();
+    /// A frame with no data yet. Its geometry is rebuilt by the first `set_data` call.
+    pub fn empty(size: (f64, f64), options: FrameOptions) -> Self {
+        Self {
+            geometry: Rc::new(ChartGeometry::blank(size, options)),
+            hovered: None,
+        }
+    }
+
+    /// Replaces the data, size, format and options, and rebuilds the geometry only when one of
+    /// them changed. Hover survives a re-render with the same data, because the component
+    /// calls this on every render.
+    pub fn set_data(
+        &mut self,
+        data: &[Value],
+        size: (f64, f64),
+        format: Format,
+        options: FrameOptions,
+    ) -> Result<(), ProtocolError> {
+        let unchanged = self.geometry.source == data
+            && self.geometry.size == size
+            && self.geometry.format == format
+            && self.geometry.options == options;
+        if unchanged {
+            return Ok(());
+        }
         self.geometry = Rc::new(ChartGeometry::new(data, size, format, options)?);
         self.hovered = None;
         Ok(())
@@ -308,6 +373,9 @@ impl ChartFrame {
     }
 
     fn hover_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.geometry.options.annotated {
+            return;
+        }
         let Some(origin) = self
             .geometry
             .marks
@@ -453,12 +521,58 @@ mod tests {
         .expect("valid data");
         frame.hovered = Some((0, 1));
         frame
-            .set_data(&[json!({"x": 1, "y": 1})], Format::Compact)
+            .set_data(
+                &[json!({"x": 1, "y": 1})],
+                (300.0, 200.0),
+                Format::Compact,
+                FrameOptions::default(),
+            )
             .expect("valid data");
         assert_eq!(frame.geometry.series.len(), 1);
         assert_eq!(frame.geometry.size, (300.0, 200.0));
         assert_eq!(frame.hovered(), None);
-        assert!(frame.set_data(&[json!(5)], Format::Number).is_err());
+        assert!(
+            frame
+                .set_data(
+                    &[json!(5)],
+                    (300.0, 200.0),
+                    Format::Number,
+                    FrameOptions::default()
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_data_with_the_same_inputs_keeps_the_hover() {
+        let mut frame = ChartFrame::new(
+            &two_points(),
+            (300.0, 200.0),
+            Format::Number,
+            FrameOptions::default(),
+        )
+        .expect("valid data");
+        frame.hovered = Some((0, 1));
+        frame
+            .set_data(
+                &two_points(),
+                (300.0, 200.0),
+                Format::Number,
+                FrameOptions::default(),
+            )
+            .expect("valid data");
+        assert_eq!(frame.hovered(), Some((0, 1)));
+    }
+
+    #[test]
+    fn an_empty_frame_takes_its_first_data() {
+        let options = FrameOptions::default();
+        let mut frame = ChartFrame::empty((300.0, 200.0), options.clone());
+        assert!(!frame.shows_legend());
+        frame
+            .set_data(&two_points(), (300.0, 200.0), Format::Number, options)
+            .expect("valid data");
+        assert_eq!(frame.geometry.series.len(), 1);
     }
 
     #[test]
@@ -503,6 +617,11 @@ mod tests {
         assert!(!geometry(&one, FrameOptions::default()).shows_legend());
         assert!(!geometry(&[], FrameOptions::default()).shows_legend());
         assert!(geometry(&two, FrameOptions::default()).shows_legend());
+        let unannotated = FrameOptions {
+            annotated: false,
+            ..FrameOptions::default()
+        };
+        assert!(!geometry(&two, unannotated).shows_legend());
     }
 
     #[test]
@@ -544,6 +663,19 @@ mod tests {
         assert!((geometry.baseline - middle).abs() < 1e-9);
         let line = self::geometry(&data, FrameOptions::default());
         assert_eq!(line.baseline, line.plot.top + line.plot.height);
+    }
+
+    #[test]
+    fn an_unannotated_chart_has_no_ticks_and_no_margins() {
+        let options = FrameOptions {
+            annotated: false,
+            ..FrameOptions::default()
+        };
+        let geometry = geometry(&two_points(), options);
+        assert!(geometry.x_ticks.is_empty());
+        assert!(geometry.y_ticks.is_empty());
+        assert_eq!(geometry.plot.width, 300.0);
+        assert_eq!(geometry.plot.height, 200.0);
     }
 
     #[test]
