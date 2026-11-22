@@ -1,6 +1,7 @@
 //! Shared chart core: scales, number formats, series palettes and drawing helpers.
 
 pub mod axis;
+pub mod basic;
 pub mod format;
 pub mod frame;
 pub mod paint;

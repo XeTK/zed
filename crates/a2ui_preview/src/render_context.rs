@@ -405,7 +405,7 @@ mod tests {
         let surface = surface_with(
             vec![
                 json!({"id": "root", "component": "Column", "children": ["chart"]}),
-                json!({"id": "chart", "component": "LineChart"}),
+                json!({"id": "chart", "component": "Mystery"}),
             ],
             json!({}),
         );
