@@ -6,7 +6,7 @@ use crate::data_model::DataModel;
 use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::{
     ComponentSpec, CreateSurface, DeleteSurface, Envelope, PROTOCOL_VERSION, ServerMessage,
-    UpdateComponents, UpdateDataModel,
+    UpdateComponents, UpdateDataModel, parse_jsonl,
 };
 
 pub const ROOT_COMPONENT_ID: &str = "root";
@@ -67,6 +67,19 @@ impl SurfaceStore {
             ServerMessage::DeleteSurface(delete) => self.delete_surface(delete),
         };
         result.map_err(|error| error.for_surface(surface_id))
+    }
+
+    /// Keeps going after a failed line, so one bad line does not hide the rest of the file.
+    pub fn apply_jsonl(&mut self, text: &str) -> Vec<ProtocolError> {
+        parse_jsonl(text)
+            .into_iter()
+            .filter_map(|(line_number, parsed)| {
+                parsed
+                    .and_then(|envelope| self.apply(envelope))
+                    .err()
+                    .map(|error| error.at_line(line_number))
+            })
+            .collect()
     }
 
     pub fn surfaces(&self) -> impl Iterator<Item = &Surface> {
@@ -264,6 +277,44 @@ mod tests {
         )
         .expect("create");
         assert!(!store.has_root("s"));
+    }
+
+    #[test]
+    fn scenario_each_line_is_applied_and_errors_keep_their_line_numbers() {
+        let text = concat!(
+            "{\"version\": \"1.0\", \"createSurface\": {\"surfaceId\": \"s\"}}\n",
+            "\n",
+            "not json\n",
+            "{\"version\": \"1.0\", \"deleteSurface\": {\"surfaceId\": \"gone\"}}\n",
+            "{\"version\": \"1.0\", \"updateComponents\": {\"surfaceId\": \"s\", \"components\": [{\"id\": \"root\", \"component\": \"Text\"}]}}\n",
+        );
+        let mut store = SurfaceStore::default();
+        let errors = store.apply_jsonl(text);
+        let lines: Vec<Option<usize>> = errors.iter().map(|error| error.line).collect();
+        assert_eq!(lines, [Some(3), Some(4)]);
+        assert!(store.has_root("s"));
+    }
+
+    #[test]
+    fn scenario_the_error_fixture_reports_exactly_its_expected_errors() {
+        let mut store = SurfaceStore::default();
+        let errors = store.apply_jsonl(include_str!("../fixtures/errors.a2ui.jsonl"));
+        let reported: Vec<(Option<usize>, ErrorCode)> = errors
+            .iter()
+            .map(|error| (error.line, error.code))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                (Some(2), ErrorCode::ParseError),
+                (Some(3), ErrorCode::UnsupportedVersion),
+                (Some(4), ErrorCode::IntegrityError),
+                (Some(5), ErrorCode::IntegrityError),
+                (Some(7), ErrorCode::UnsupportedMessage),
+                (Some(8), ErrorCode::IntegrityError),
+            ]
+        );
+        assert!(store.surface("broken").is_some());
     }
 
     #[test]
