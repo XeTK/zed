@@ -1,5 +1,5 @@
 Feature: Layout containers
-  Column, Row, Card, Spacer and Divider arrange the components they contain.
+  Column, Row, Box, Card, Spacer, Divider and Grid arrange the components they contain.
 
   Scenario: A column renders its children in order
     Given a column with three text children
@@ -16,3 +16,8 @@ Feature: Layout containers
     Given a divider whose axis is "vertical"
     When the divider's props are read
     Then its axis is vertical
+
+  Scenario: A grid has two columns unless it says otherwise
+    Given a grid without a columns prop
+    When the grid's props are read
+    Then it has two columns
