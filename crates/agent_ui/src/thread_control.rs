@@ -732,7 +732,7 @@ fn entry_json(index: usize, entry: &acp_thread::AgentThreadEntry, cx: &App) -> V
             value["sent_at"] = json!(message.created_at);
         }
         AgentThreadEntry::ToolCall(call) => {
-            value["status"] = json!(call.status.to_string());
+            value["status"] = json!(call.status().to_string());
         }
         _ => {}
     }
