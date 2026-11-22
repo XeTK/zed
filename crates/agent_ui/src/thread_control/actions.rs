@@ -501,7 +501,10 @@ pub async fn release_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
                             } else {
                                 format!("{}\n\n{text}", existing.trim_end())
                             };
-                            editor.set_text(&combined, window, cx);
+                            // `MessageEditor::set_text` only exists with `test-support`.
+                            editor.editor().update(cx, |editor, cx| {
+                                editor.set_text(combined, window, cx);
+                            });
                         });
                     });
                 })
