@@ -1,0 +1,386 @@
+//! `LineChart` and `AreaChart`. Each `parse_*_props` reads props through
+//! `RenderContext`, and each render keeps its `ChartFrame` under the component's ID, so the hover
+//! survives a re-render.
+
+use gpui::{AnyElement, App, ElementId, Entity, FontWeight, Window, div};
+use serde_json::Value;
+use ui::prelude::*;
+
+use crate::catalog::Catalog;
+use crate::charts::format::Format;
+use crate::charts::frame::{ChartFrame, Curve, FrameOptions};
+use crate::components::layout::{choice, invalid, non_negative};
+use crate::components::report::{EmptyStateProps, empty_state};
+use crate::error::ProtocolError;
+use crate::protocol::ComponentSpec;
+use crate::render_context::RenderContext;
+
+pub fn register(catalog: &mut Catalog) {
+    catalog.register("LineChart", render_line_chart);
+    catalog.register("AreaChart", render_area_chart);
+}
+
+const CHART_WIDTH: f64 = 480.0;
+const DEFAULT_HEIGHT: f64 = 240.0;
+const CURRENCY: &str = "USD";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChartKind {
+    Line,
+    Area,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FormatName {
+    Number,
+    Currency,
+    Percent,
+    Compact,
+}
+
+const FORMATS: &[(&str, FormatName)] = &[
+    ("number", FormatName::Number),
+    ("currency", FormatName::Currency),
+    ("percent", FormatName::Percent),
+    ("compact", FormatName::Compact),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartProps {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub height: f64,
+    pub format: Format,
+    pub data: Vec<Value>,
+    pub options: FrameOptions,
+}
+
+/// <https://a2ui.open.bot/components/LineChart> and <https://a2ui.open.bot/components/AreaChart>.
+/// `curve` only applies to lines: the AreaChart page lists no `curve`, so areas are straight.
+/// `stacked` only applies to areas. `highlight` is not rendered yet.
+pub fn parse_chart_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    kind: ChartKind,
+) -> Result<ChartProps, ProtocolError> {
+    let format_text = context.string(spec, "format");
+    let format_name = choice(spec, "format", format_text, FORMATS, FormatName::Number)?;
+    let height = non_negative(spec, "height", context.number(spec, "height"))?
+        .map_or(DEFAULT_HEIGHT, f64::from);
+    let data = context
+        .list(spec, "data")
+        .ok_or_else(|| invalid(spec, "data", "is required".to_string()))?;
+    let (curve, area, stacked, bar) = match kind {
+        ChartKind::Line => {
+            let smooth = context.bool(spec, "curve").unwrap_or(false);
+            let curve = if smooth { Curve::Smooth } else { Curve::Linear };
+            (curve, false, false, None)
+        }
+        ChartKind::Area => {
+            let stacked = context.bool(spec, "stacked").unwrap_or(false);
+            (Curve::Linear, true, stacked, None)
+        }
+    };
+    Ok(ChartProps {
+        title: context.string(spec, "title"),
+        subtitle: context.string(spec, "subtitle"),
+        height,
+        format: format_of(format_name),
+        data,
+        options: FrameOptions {
+            curve,
+            area,
+            stacked,
+            unit: context.string(spec, "unit"),
+            annotated: true,
+            bar,
+        },
+    })
+}
+
+fn format_of(name: FormatName) -> Format {
+    match name {
+        FormatName::Number => Format::Number,
+        FormatName::Currency => Format::Currency(CURRENCY.to_string()),
+        FormatName::Percent => Format::Percent,
+        FormatName::Compact => Format::Compact,
+    }
+}
+
+/// <https://a2ui.open.bot/components/LineChart>
+pub fn render_line_chart(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    render_chart(spec, context, window, cx, ChartKind::Line)
+}
+
+/// <https://a2ui.open.bot/components/AreaChart>
+pub fn render_area_chart(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    render_chart(spec, context, window, cx, ChartKind::Area)
+}
+
+fn render_chart(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+    kind: ChartKind,
+) -> AnyElement {
+    let props = match parse_chart_props(spec, context, kind) {
+        Ok(props) => props,
+        Err(error) => {
+            context.report(error);
+            return no_data_state();
+        }
+    };
+    let body = if props.data.is_empty() {
+        no_data_state()
+    } else {
+        let surface_id = context.surface().id.clone();
+        let frame = chart_frame(
+            window,
+            cx,
+            &surface_id,
+            &spec.id,
+            (CHART_WIDTH, props.height),
+            props.options.clone(),
+        );
+        let size = (CHART_WIDTH, props.height);
+        let update = frame.update(cx, |frame, _| {
+            frame.set_data(
+                &props.data,
+                size,
+                props.format.clone(),
+                props.options.clone(),
+            )
+        });
+        match update {
+            Ok(()) => frame.into_any_element(),
+            Err(error) => {
+                context.report(error);
+                no_data_state()
+            }
+        }
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .when_some(props.title.clone(), |element, title| {
+            element.child(Label::new(title).weight(FontWeight::BOLD))
+        })
+        .when_some(props.subtitle.clone(), |element, subtitle| {
+            element.child(
+                Label::new(subtitle)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+        })
+        .child(body)
+        .into_any_element()
+}
+
+/// The frame state is keyed like the other stateful components: `a2ui/<surface ID>/<component
+/// ID>`. Its size and options come from the first render; later renders pass them again.
+fn chart_frame(
+    window: &mut Window,
+    cx: &mut App,
+    surface_id: &str,
+    component_id: &str,
+    size: (f64, f64),
+    options: FrameOptions,
+) -> Entity<ChartFrame> {
+    window.use_keyed_state(
+        ElementId::from(format!("a2ui/{surface_id}/{component_id}")),
+        cx,
+        move |_, _| ChartFrame::empty(size, options),
+    )
+}
+
+fn no_data_state() -> AnyElement {
+    empty_state(EmptyStateProps {
+        title: "No data".to_string(),
+        ..EmptyStateProps::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    use super::*;
+    use crate::error::ErrorCode;
+    use crate::render_context::test_view::render_in_view;
+    use crate::surface::Surface;
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+    }
+
+    fn parse_with(
+        component: Value,
+        kind: ChartKind,
+    ) -> (Result<ChartProps, ProtocolError>, Vec<ProtocolError>) {
+        let surface = Surface::new("test");
+        let spec = ComponentSpec::from_value(component).expect("valid component");
+        let catalog = Catalog::new();
+        let mut context = RenderContext::new(&surface, &catalog);
+        let result = parse_chart_props(&spec, &mut context, kind);
+        (result, context.take_errors())
+    }
+
+    fn frame_for(data: &Value) -> ChartFrame {
+        let points = data.as_array().cloned().unwrap_or_default();
+        ChartFrame::new(
+            &points,
+            (CHART_WIDTH, DEFAULT_HEIGHT),
+            Format::Number,
+            FrameOptions::default(),
+        )
+        .expect("valid points")
+    }
+
+    #[test]
+    fn scenario_a_line_chart_reads_its_title_data_and_curve() {
+        let (result, errors) = parse_with(
+            json!({"id": "c", "component": "LineChart", "title": "Run duration", "curve": true,
+                   "data": [{"x": 1, "y": 2}]}),
+            ChartKind::Line,
+        );
+        let props = result.expect("valid chart");
+        assert!(errors.is_empty());
+        assert_eq!(props.title.as_deref(), Some("Run duration"));
+        assert_eq!(props.data.len(), 1);
+        assert_eq!(props.options.curve, Curve::Smooth);
+        assert!(!props.options.area);
+    }
+
+    #[test]
+    fn scenario_a_line_chart_is_straight_unless_it_asks_for_a_curve() {
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "LineChart", "data": []}),
+            ChartKind::Line,
+        );
+        assert_eq!(result.expect("valid chart").options.curve, Curve::Linear);
+    }
+
+    #[test]
+    fn scenario_a_chart_whose_data_is_not_a_list_is_reported() {
+        let (result, errors) = parse_with(
+            json!({"id": "c", "component": "LineChart", "data": "not a list"}),
+            ChartKind::Line,
+        );
+        assert_eq!(
+            result.expect_err("data must be a list").code,
+            ErrorCode::ParseError
+        );
+        assert!(!errors.is_empty());
+    }
+
+    #[test]
+    fn a_negative_height_is_an_error() {
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "LineChart", "height": -4, "data": []}),
+            ChartKind::Line,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn scenario_a_line_chart_with_one_series_shows_no_legend() {
+        let props = parse_with(
+            json!({"id": "c", "component": "LineChart",
+                   "data": [{"x": 1, "y": 2, "series": "Total"}]}),
+            ChartKind::Line,
+        )
+        .0
+        .expect("valid chart");
+        assert!(!frame_for(&Value::Array(props.data)).shows_legend());
+    }
+
+    #[test]
+    fn scenario_a_line_chart_with_several_series_shows_a_legend() {
+        let props = parse_with(
+            json!({"id": "c", "component": "LineChart",
+                   "data": [{"x": 1, "y": 2, "series": "Total"},
+                            {"x": 1, "y": 1, "series": "Tests only"}]}),
+            ChartKind::Line,
+        )
+        .0
+        .expect("valid chart");
+        assert!(frame_for(&Value::Array(props.data)).shows_legend());
+    }
+
+    #[test]
+    fn scenario_an_area_chart_reads_whether_it_is_stacked() {
+        let (result, _) = parse_with(
+            json!({"id": "a", "component": "AreaChart", "stacked": true, "data": []}),
+            ChartKind::Area,
+        );
+        let props = result.expect("valid chart");
+        assert!(props.options.area);
+        assert!(props.options.stacked);
+        assert_eq!(props.options.curve, Curve::Linear);
+    }
+
+    #[test]
+    fn the_format_prop_must_be_known() {
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "LineChart", "format": "roman", "data": []}),
+            ChartKind::Line,
+        );
+        assert!(result.is_err());
+    }
+
+    #[gpui::test]
+    fn scenario_a_chart_with_no_data_shows_the_empty_state(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({"id": "line", "component": "LineChart", "data": []}))
+                .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["line"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_line_and_area_charts_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": "line", "component": "LineChart", "title": "Runs", "curve": true,
+                "data": [{"x": 1, "y": 3, "series": "a"}, {"x": 2, "y": 5, "series": "a"},
+                         {"x": 2, "y": 1, "series": "b"}]
+            }))
+            .expect("valid component"),
+        );
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": "area", "component": "AreaChart", "stacked": true,
+                "data": [{"x": 1, "y": 3, "series": "a"}, {"x": 1, "y": 2, "series": "b"}]
+            }))
+            .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["line", "area"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}

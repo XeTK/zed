@@ -577,6 +577,11 @@ pub fn render_empty_state(
         context.report(error);
         EmptyStateProps::default()
     });
+    empty_state(props)
+}
+
+/// The empty state shown where a component has nothing to show. Charts use it too.
+pub fn empty_state(props: EmptyStateProps) -> AnyElement {
     div()
         .flex()
         .flex_col()
