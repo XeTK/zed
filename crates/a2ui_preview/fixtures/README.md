@@ -17,6 +17,14 @@ are described here.
   The `Accordion` takes `items`; its one item starts closed, so the failure trace is hidden until opened (the page gives no default state).
   `Callout` keeps the mockup's `tone` (`warning`). The CopilotKit page lists no `tone` for Callout; the preview reads it anyway (#78 deviation).
 - `Gauge` takes `label` where the mockup used `unit`, and drops `thresholds`: the Gauge page lists neither a unit nor thresholds (#82).
+- `flake-report.a2ui.jsonl` holds only components that render, so it shows no errors. The
+  interactive components and the fallback cards (`ButtonGroup`, `TextField`, `CheckBox`,
+  both `Button`s, `FollowUp`, `HtmlView`, `Video` and `Map`) and the card that held them
+  moved to `gaps.a2ui.jsonl`.
+- `gaps.a2ui.jsonl`: one surface, `gaps`, with the components the flake report lost, with
+  the same props they had in the report. It also has a `Tabs` (two text tabs) and a `Modal`
+  (content `Text`), so their children are checked too. It renders with no
+  `UNKNOWN_COMPONENT`.
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`
