@@ -36,3 +36,8 @@ Feature: Dynamic values and bindings
     Given the values true and false
     When "and", "or" and "not" are called on them
     Then the results are false, true and true
+
+  Scenario: Validation functions return a validation result
+    Given a required value, an email, a number, a pattern and a length limit
+    When each validation function is called
+    Then each returns a validation result with "valid" set to true or false
