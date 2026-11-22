@@ -106,6 +106,11 @@ Feature: Report components
     When items are opened and closed
     Then only one item is open unless the accordion allows several
 
+  Scenario: A section needs a title
+    Given a section with a description and no title
+    When it is parsed
+    Then a "PARSE_ERROR" is reported for the title
+
   Scenario: Accordion state survives a re-parse with the same ID
     Given an open item in an accordion
     When the surface is parsed again with the same accordion ID
@@ -116,7 +121,7 @@ Feature: Report components
     When the accordion has a new ID
     Then no item is open
 
-  Scenario: Accordions render without errors
-    Given an accordion with a child
+  Scenario: Accordions and sections render without errors
+    Given an accordion and a section with a child
     When they are rendered
     Then no error is reported
