@@ -41,3 +41,28 @@ Feature: Dynamic values and bindings
     Given a required value, an email, a number, a pattern and a length limit
     When each validation function is called
     Then each returns a validation result with "valid" set to true or false
+
+  Scenario: Format string expands paths
+    Given a data model with "name" set to "Ada" and "n" set to 3
+    When "formatString" is called with "Hi ${/name}, you have ${/n} items."
+    Then the result is "Hi Ada, you have 3 items."
+
+  Scenario: Numbers and currency format deterministically
+    Given the number 1234.5
+    When it is formatted with grouping, and as USD currency
+    Then the results are "1,234.5" and "$1,234.50"
+
+  Scenario: Dates format from ISO 8601
+    Given the ISO 8601 date "2026-11-22T09:30:00+01:00"
+    When it is formatted with "E MMM d, yyyy h:mm a"
+    Then the result is "Sun Nov 22, 2026 9:30 AM"
+
+  Scenario: Pluralize picks a form
+    Given a count of 0, 1 or 2 with singular, plural and zero forms
+    When "pluralize" is called
+    Then the zero, singular and plural forms are chosen in turn
+
+  Scenario: Opening a URL needs user activation
+    Given a call to "openUrl"
+    When the call is resolved
+    Then an "EXPRESSION_ERROR" with "requires user activation" is reported

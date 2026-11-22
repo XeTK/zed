@@ -128,6 +128,35 @@ pub(crate) fn index_value(scope: &Scope, offset: usize) -> Value {
         .map_or(Value::Null, |index| json!(index.saturating_add(offset)))
 }
 
+/// Replaces each `${path}` with the text of the value at that path. `\${` is a literal
+/// `${`. Function calls inside `${...}` and an unclosed `${` are errors: literals and calls
+/// inside an expression are not supported yet.
+pub(crate) fn interpolate(template: &str, scope: &Scope) -> Result<String, ProtocolError> {
+    let mut output = String::new();
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once("${") {
+        if let Some(literal) = before.strip_suffix('\\') {
+            output.push_str(literal);
+            output.push_str("${");
+            rest = after;
+            continue;
+        }
+        output.push_str(before);
+        let Some((expression, remainder)) = after.split_once('}') else {
+            return Err(expression_error(format!("unclosed `${{` in {template:?}")));
+        };
+        if expression.contains('(') {
+            return Err(expression_error(
+                "function calls inside `${...}` are not supported",
+            ));
+        }
+        output.push_str(&text_of(&read_path(expression.trim(), scope)?)?);
+        rest = remainder;
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+
 pub(crate) fn pointer_for(path: &str, scope: &Scope) -> Result<String, ProtocolError> {
     if path.starts_with('/') {
         return Ok(path.to_string());
