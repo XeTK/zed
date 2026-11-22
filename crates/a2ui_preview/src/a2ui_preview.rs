@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod components;
 pub mod data_model;
 pub mod error;
+pub mod functions;
 pub mod protocol;
 pub mod render_context;
 pub mod surface;

@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::data_model::DataModel;
 use crate::error::{ErrorCode, ProtocolError};
+use crate::functions;
 
 /// Where a binding is evaluated. Inside a list template `base_path` is the item's
 /// pointer (for example `/guests/0`) and `index` is the item's 0-based position.
@@ -30,8 +31,8 @@ pub fn resolve(value: &Value, scope: &Scope) -> Result<Value, ProtocolError> {
             if let Some(path) = object.get("@path") {
                 return resolve_path(path, scope);
             }
-            if object.contains_key("@call") {
-                return Err(expression_error("function calls are not supported yet"));
+            if let Some(name) = object.get("@call") {
+                return resolve_call(name, object.get("args"), scope);
             }
             resolve_object(object, scope).map(Value::Object)
         }
@@ -140,6 +141,40 @@ pub(crate) fn pointer_for(path: &str, scope: &Scope) -> Result<String, ProtocolE
         return Ok(base.clone());
     }
     Ok(format!("{}/{}", base.trim_end_matches('/'), path))
+}
+
+/// `@call` arguments are resolved first, so nested calls and bindings work.
+fn resolve_call(name: &Value, args: Option<&Value>, scope: &Scope) -> Result<Value, ProtocolError> {
+    let Value::String(name) = name else {
+        return Err(expression_error("`@call` must be a string"));
+    };
+    let arguments = match args {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(object)) => resolve_object(object, scope)?,
+        Some(other) => {
+            return Err(expression_error(format!(
+                "`args` must be an object, found {}",
+                kind(other)
+            )));
+        }
+    };
+    if name == "@index" {
+        let offset = match arguments.get("offset") {
+            None | Some(Value::Null) => 0,
+            Some(Value::Number(number)) => number
+                .as_u64()
+                .and_then(|offset| usize::try_from(offset).ok())
+                .ok_or_else(|| expression_error("`offset` must be a non-negative integer"))?,
+            Some(other) => {
+                return Err(expression_error(format!(
+                    "`offset` must be a number, found {}",
+                    kind(other)
+                )));
+            }
+        };
+        return Ok(index_value(scope, offset));
+    }
+    functions::call_function(name, &arguments, scope)
 }
 
 #[cfg(test)]
@@ -268,9 +303,41 @@ mod tests {
             Ok(json!(1))
         );
         assert_eq!(
+            resolve(&json!({"@call": "@index"}), &item_scope(&model, 1)),
+            Ok(json!(1))
+        );
+        assert_eq!(
+            resolve(
+                &json!({"@call": "@index", "args": {"offset": 1}}),
+                &item_scope(&model, 0)
+            ),
+            Ok(json!(1))
+        );
+        assert_eq!(
             resolve(&json!({"@path": "@index"}), &root_scope(&model)),
             Ok(Value::Null),
             "outside a template there is no index"
+        );
+        assert_eq!(
+            error_code(
+                &json!({"@call": "@index", "args": {"offset": "1"}}),
+                &item_scope(&model, 0)
+            ),
+            ErrorCode::ExpressionError
+        );
+    }
+
+    #[test]
+    fn scenario_an_unknown_function_is_an_expression_error() {
+        let model = model();
+        let scope = root_scope(&model);
+        assert_eq!(
+            error_code(&json!({"@call": "nope"}), &scope),
+            ErrorCode::ExpressionError
+        );
+        assert_eq!(
+            error_code(&json!({"@call": "nope", "args": {"value": 1}}), &scope),
+            ErrorCode::ExpressionError
         );
     }
 
@@ -279,13 +346,16 @@ mod tests {
         let model = model();
         let scope = root_scope(&model);
         assert_eq!(
-            error_code(&json!({"@path": 1}), &scope),
+            error_code(&json!({"@call": "nope", "args": [1]}), &scope),
             ErrorCode::ExpressionError
         );
         assert_eq!(
-            error_code(&json!({"@call": "not"}), &scope),
-            ErrorCode::ExpressionError,
-            "function calls arrive in the next slice"
+            error_code(&json!({"@call": 5}), &scope),
+            ErrorCode::ExpressionError
+        );
+        assert_eq!(
+            error_code(&json!({"@path": 1}), &scope),
+            ErrorCode::ExpressionError
         );
     }
 

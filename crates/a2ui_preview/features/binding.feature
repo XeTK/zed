@@ -21,3 +21,18 @@ Feature: Dynamic values and bindings
     Given a list template rendering item 1
     When "@index" is resolved
     Then the result is 1
+
+  Scenario: A nested call is evaluated inside out
+    Given a call to "not" whose argument is a call to "not" with true
+    When the outer call is resolved
+    Then the result is true
+
+  Scenario: An unknown function is an expression error
+    Given a call to a function name that does not exist
+    When the call is resolved
+    Then an "EXPRESSION_ERROR" is reported
+
+  Scenario: Logic functions combine booleans
+    Given the values true and false
+    When "and", "or" and "not" are called on them
+    Then the results are false, true and true
