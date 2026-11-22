@@ -2,7 +2,7 @@
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui::Label`
 //! elements from the parsed props.
 
-use gpui::{AnyElement, App, FontWeight, Window};
+use gpui::{AnyElement, App, FontWeight, Window, div};
 use ui::prelude::*;
 
 use super::layout::choice;
@@ -14,6 +14,9 @@ use crate::render_context::RenderContext;
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Text", render_text);
     catalog.register("Title", render_title);
+    catalog.register("Heading", render_heading);
+    catalog.register("Caption", render_caption);
+    catalog.register("Label", render_label);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,6 +57,9 @@ const VARIANT: &[(&str, Variant)] = &[("body", Variant::Body), ("caption", Varia
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Size {
+    ThreeXs,
+    TwoXs,
+    Xs,
     Sm,
     #[default]
     Md,
@@ -62,6 +68,17 @@ pub enum Size {
     TwoXl,
     ThreeXl,
 }
+
+const LABEL_SIZES: &[(&str, Size)] = &[
+    ("3xs", Size::ThreeXs),
+    ("2xs", Size::TwoXs),
+    ("xs", Size::Xs),
+    ("sm", Size::Sm),
+    ("md", Size::Md),
+    ("lg", Size::Lg),
+];
+
+const CAPTION_SIZES: &[(&str, Size)] = &[("sm", Size::Sm), ("md", Size::Md), ("lg", Size::Lg)];
 
 const TITLE_SIZES: &[(&str, Size)] = &[
     ("sm", Size::Sm),
@@ -75,6 +92,7 @@ const TITLE_SIZES: &[(&str, Size)] = &[
 /// `ui::LabelSize` stops at `Large`, so the sizes above `lg` all render as `Large`.
 fn label_size(size: Size) -> LabelSize {
     match size {
+        Size::ThreeXs | Size::TwoXs | Size::Xs => LabelSize::XSmall,
         Size::Sm => LabelSize::Small,
         Size::Md => LabelSize::Default,
         Size::Lg | Size::Xl | Size::TwoXl | Size::ThreeXl => LabelSize::Large,
@@ -175,6 +193,120 @@ pub fn render_title(
     Label::new(props.text)
         .size(label_size(props.size))
         .weight(weight)
+        .into_any_element()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeadingProps {
+    pub text: String,
+    pub subtitle: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptionProps {
+    pub text: String,
+    pub size: Size,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LabelProps {
+    pub text: String,
+    pub size: Size,
+    pub weight: Weight,
+}
+
+/// <https://a2ui.open.bot/components/Heading>. `eyebrow` and `level` are not rendered.
+pub fn parse_heading_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<HeadingProps, ProtocolError> {
+    Ok(HeadingProps {
+        text: required_text(spec, context)?,
+        subtitle: context.string(spec, "subtitle"),
+    })
+}
+
+/// <https://a2ui.open.bot/components/Caption>
+pub fn parse_caption_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<CaptionProps, ProtocolError> {
+    let text = required_text(spec, context)?;
+    let size = context.string(spec, "size");
+    Ok(CaptionProps {
+        text,
+        size: choice(spec, "size", size, CAPTION_SIZES, Size::Lg)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Label>
+pub fn parse_label_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<LabelProps, ProtocolError> {
+    let text = required_text(spec, context)?;
+    let size = context.string(spec, "size");
+    let weight = context.string(spec, "fontWeight");
+    Ok(LabelProps {
+        text,
+        size: choice(spec, "size", size, LABEL_SIZES, Size::Sm)?,
+        weight: choice(spec, "fontWeight", weight, WEIGHT, Weight::Medium)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Heading>
+pub fn render_heading(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_heading_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        HeadingProps::default()
+    });
+    let title = Label::new(props.text)
+        .size(LabelSize::Large)
+        .weight(FontWeight::BOLD);
+    let element = div().flex().flex_col().child(title);
+    let element = match props.subtitle {
+        Some(subtitle) => element.child(Label::new(subtitle).color(Color::Muted)),
+        None => element,
+    };
+    element.into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Caption>
+pub fn render_caption(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_caption_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        CaptionProps::default()
+    });
+    Label::new(props.text)
+        .size(label_size(props.size))
+        .color(Color::Muted)
+        .into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Label>
+pub fn render_label(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_label_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        LabelProps::default()
+    });
+    Label::new(props.text)
+        .size(label_size(props.size))
+        .weight(props.weight.font_weight())
         .into_any_element()
 }
 
@@ -304,6 +436,9 @@ mod tests {
     #[test]
     fn every_size_and_weight_maps_to_a_label_style() {
         for size in [
+            Size::ThreeXs,
+            Size::TwoXs,
+            Size::Xs,
             Size::Sm,
             Size::Md,
             Size::Lg,
@@ -320,6 +455,92 @@ mod tests {
         assert_eq!(Weight::Medium.font_weight(), FontWeight::MEDIUM);
         assert_eq!(Weight::Semibold.font_weight(), FontWeight::SEMIBOLD);
         assert_eq!(Weight::Bold.font_weight(), FontWeight::BOLD);
+    }
+
+    #[test]
+    fn heading_props_read_an_optional_subtitle() {
+        let (result, _) = parse_with(
+            json!({"id": "h", "component": "Heading", "text": "H", "subtitle": "sub"}),
+            json!({}),
+            parse_heading_props,
+        );
+        assert_eq!(
+            result,
+            Ok(HeadingProps {
+                text: "H".to_string(),
+                subtitle: Some("sub".to_string()),
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "h", "component": "Heading", "text": "H"}),
+            json!({}),
+            parse_heading_props,
+        );
+        assert_eq!(result.map(|props| props.subtitle), Ok(None));
+        let (result, _) = parse_with(
+            json!({"id": "h", "component": "Heading"}),
+            json!({}),
+            parse_heading_props,
+        );
+        assert_eq!(code_of(result), Some(ErrorCode::ParseError));
+    }
+
+    #[test]
+    fn caption_props_default_to_large_and_accept_numbers() {
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "Caption", "text": 42}),
+            json!({}),
+            parse_caption_props,
+        );
+        assert_eq!(
+            result,
+            Ok(CaptionProps {
+                text: "42".to_string(),
+                size: Size::Lg,
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "Caption", "text": "c", "size": "3xl"}),
+            json!({}),
+            parse_caption_props,
+        );
+        assert_eq!(code_of(result), Some(ErrorCode::ParseError));
+    }
+
+    #[test]
+    fn label_props_default_to_small_and_medium_weight() {
+        let (result, _) = parse_with(
+            json!({"id": "l", "component": "Label", "text": "L"}),
+            json!({}),
+            parse_label_props,
+        );
+        assert_eq!(
+            result,
+            Ok(LabelProps {
+                text: "L".to_string(),
+                size: Size::Sm,
+                weight: Weight::Medium,
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "l", "component": "Label", "text": "L", "size": "3xs", "fontWeight": "bold"}),
+            json!({}),
+            parse_label_props,
+        );
+        assert_eq!(
+            result,
+            Ok(LabelProps {
+                text: "L".to_string(),
+                size: Size::ThreeXs,
+                weight: Weight::Bold,
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "l", "component": "Label", "text": "L", "size": "xxl"}),
+            json!({}),
+            parse_label_props,
+        );
+        assert_eq!(code_of(result), Some(ErrorCode::ParseError));
     }
 
     #[test]
