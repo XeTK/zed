@@ -164,8 +164,7 @@ fn optional_icon(
         .ok_or_else(|| invalid(spec, "icon", format!("{name:?} is not a known icon name")))
 }
 
-/// <https://a2ui.open.bot/components/Stat>. `sparkline` is not rendered until the chart
-/// components land.
+/// <https://a2ui.open.bot/components/Stat>. The page lists no `sparkline` prop, so none is read.
 pub fn parse_stat_props(
     spec: &ComponentSpec,
     context: &mut RenderContext,
