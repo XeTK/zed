@@ -1,5 +1,6 @@
 //! Component registrations. Each component module adds its `register` call here.
 
+pub mod data_table;
 pub mod icon;
 pub mod inline;
 pub mod layout;
