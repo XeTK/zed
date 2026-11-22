@@ -1,0 +1,310 @@
+//! Chart geometry in chart-local pixels, with the origin at the top left. The x axis runs left
+//! to right and the y axis bottom to top. Everything here is pure, so the frame can test it
+//! without a window.
+
+use crate::charts::format::{Format, format_value};
+use crate::charts::scale::LinearScale;
+use crate::charts::{Point, Series};
+use crate::error::ProtocolError;
+
+/// Space around the plot for tick labels and the legend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Margins {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// The rectangle the data is drawn in. Its width and height are never negative.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlotArea {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl PlotArea {
+    pub fn new(size: (f64, f64), margins: Margins) -> Self {
+        PlotArea {
+            left: margins.left,
+            top: margins.top,
+            width: (size.0 - margins.left - margins.right).max(0.0),
+            height: (size.1 - margins.top - margins.bottom).max(0.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChartScales {
+    pub x: LinearScale,
+    pub y: LinearScale,
+}
+
+impl ChartScales {
+    /// Fits both axes to the data. With no points, both axes cover 0 to 1.
+    pub fn fit(series: &[Series], plot: PlotArea) -> Self {
+        let ((x_low, x_high), (y_low, y_high)) = extent(series);
+        ChartScales {
+            x: LinearScale {
+                domain: (x_low, x_high),
+                range: (plot.left, plot.left + plot.width),
+            },
+            y: LinearScale {
+                domain: (y_low, y_high),
+                range: (plot.top + plot.height, plot.top),
+            },
+        }
+    }
+
+    pub fn project(&self, point: &Point) -> (f64, f64) {
+        (self.x.map(point.x), self.y.map(point.y))
+    }
+}
+
+/// The pixel position of every point, grouped by series in the same order as `series`.
+pub fn positions(series: &[Series], scales: &ChartScales) -> Vec<Vec<(f64, f64)>> {
+    series
+        .iter()
+        .map(|found| {
+            found
+                .points
+                .iter()
+                .map(|point| scales.project(point))
+                .collect()
+        })
+        .collect()
+}
+
+fn extent(series: &[Series]) -> ((f64, f64), (f64, f64)) {
+    let (x_low, x_high, y_low, y_high) = series.iter().flat_map(|found| found.points.iter()).fold(
+        (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(x_low, x_high, y_low, y_high), point| {
+            (
+                x_low.min(point.x),
+                x_high.max(point.x),
+                y_low.min(point.y),
+                y_high.max(point.y),
+            )
+        },
+    );
+    if x_low > x_high {
+        ((0.0, 1.0), (0.0, 1.0))
+    } else {
+        ((x_low, x_high), (y_low, y_high))
+    }
+}
+
+/// A tick on an axis: where it sits in chart-local pixels, and its formatted value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub position: f64,
+    pub label: String,
+}
+
+/// Round ticks along `scale`, about `count` of them, each formatted with `format`.
+pub fn ticks(
+    scale: &LinearScale,
+    count: usize,
+    format: &Format,
+) -> Result<Vec<Tick>, ProtocolError> {
+    scale
+        .nice_ticks(count)
+        .into_iter()
+        .map(|value| {
+            Ok(Tick {
+                position: scale.map(value),
+                label: format_value(value, format)?,
+            })
+        })
+        .collect()
+}
+
+/// The point nearest to `cursor` within `radius` pixels, as (series index, point index). Ties go
+/// to the earlier series and point.
+pub fn nearest_point(
+    positions: &[Vec<(f64, f64)>],
+    cursor: (f64, f64),
+    radius: f64,
+) -> Option<(usize, usize)> {
+    let mut nearest: Option<((usize, usize), f64)> = None;
+    for (series_index, series) in positions.iter().enumerate() {
+        for (point_index, (x, y)) in series.iter().enumerate() {
+            let distance = (x - cursor.0).hypot(y - cursor.1);
+            if distance <= radius && nearest.is_none_or(|(_, best)| distance < best) {
+                nearest = Some(((series_index, point_index), distance));
+            }
+        }
+    }
+    nearest.map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn series(name: &str, points: &[(f64, f64)]) -> Series {
+        Series {
+            name: name.into(),
+            points: points.iter().map(|(x, y)| Point { x: *x, y: *y }).collect(),
+        }
+    }
+
+    fn plot() -> PlotArea {
+        PlotArea {
+            left: 40.0,
+            top: 10.0,
+            width: 200.0,
+            height: 100.0,
+        }
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "{actual} is not close to {expected}"
+        );
+    }
+
+    #[test]
+    fn plot_area_is_the_size_less_the_margins_and_never_negative() {
+        let margins = Margins {
+            left: 40.0,
+            right: 10.0,
+            top: 5.0,
+            bottom: 20.0,
+        };
+        let area = PlotArea::new((300.0, 200.0), margins);
+        assert_eq!(area.left, 40.0);
+        assert_eq!(area.top, 5.0);
+        assert_eq!(area.width, 250.0);
+        assert_eq!(area.height, 175.0);
+        let cramped = PlotArea::new((10.0, f64::NAN), margins);
+        assert_eq!(cramped.width, 0.0);
+        assert_eq!(cramped.height, 0.0);
+    }
+
+    #[test]
+    fn the_y_axis_runs_bottom_to_top() {
+        let data = [series("a", &[(0.0, 0.0), (10.0, 10.0)])];
+        let scales = ChartScales::fit(&data, plot());
+        assert_eq!(scales.project(&Point { x: 0.0, y: 0.0 }), (40.0, 110.0));
+        assert_eq!(scales.project(&Point { x: 10.0, y: 10.0 }), (240.0, 10.0));
+    }
+
+    #[test]
+    fn a_single_point_sits_in_the_middle_of_the_plot() {
+        let data = [series("a", &[(5.0, 5.0)])];
+        let scales = ChartScales::fit(&data, plot());
+        assert_eq!(scales.project(&Point { x: 5.0, y: 5.0 }), (140.0, 60.0));
+    }
+
+    #[test]
+    fn no_points_fit_both_axes_to_zero_to_one() {
+        let scales = ChartScales::fit(&[], plot());
+        assert_eq!(scales.x.domain, (0.0, 1.0));
+        assert_eq!(scales.y.domain, (0.0, 1.0));
+        let (x, y) = scales.project(&Point { x: 0.5, y: 0.5 });
+        assert!(x.is_finite() && y.is_finite());
+    }
+
+    #[test]
+    fn positions_keep_the_series_grouping() {
+        let data = [
+            series("a", &[(0.0, 0.0)]),
+            series("b", &[(10.0, 10.0), (5.0, 5.0)]),
+        ];
+        let scales = ChartScales::fit(&data, plot());
+        let grouped = positions(&data, &scales);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0], vec![(40.0, 110.0)]);
+        assert_eq!(grouped[1].len(), 2);
+    }
+
+    #[test]
+    fn ticks_sit_inside_the_plot_and_carry_their_labels() {
+        let scale = LinearScale {
+            domain: (0.0, 10.0),
+            range: (40.0, 240.0),
+        };
+        let labels = ticks(&scale, 5, &Format::Number).expect("valid ticks");
+        assert_eq!(labels.len(), 6);
+        let first = &labels[0];
+        assert_close(first.position, 40.0);
+        assert_eq!(first.label, "0");
+        assert_close(labels[5].position, 240.0);
+        assert_eq!(labels[5].label, "10");
+    }
+
+    #[test]
+    fn tick_labels_use_the_format() {
+        let scale = LinearScale {
+            domain: (0.0, 2000.0),
+            range: (0.0, 100.0),
+        };
+        let labels = ticks(&scale, 4, &Format::Compact).expect("valid ticks");
+        let text: Vec<&str> = labels.iter().map(|tick| tick.label.as_str()).collect();
+        assert_eq!(text, ["0", "500", "1k", "1.5k", "2k"]);
+    }
+
+    #[test]
+    fn a_bad_currency_code_is_an_error_not_a_label() {
+        let scale = LinearScale {
+            domain: (0.0, 10.0),
+            range: (0.0, 1.0),
+        };
+        assert!(ticks(&scale, 5, &Format::Currency("usd".into())).is_err());
+    }
+
+    #[test]
+    fn the_nearest_point_within_reach_is_hit() {
+        let positions = [vec![(0.0, 0.0), (10.0, 10.0)], vec![(4.0, 4.0)]];
+        assert_eq!(nearest_point(&positions, (3.0, 3.0), 5.0), Some((1, 0)));
+        assert_eq!(nearest_point(&positions, (9.0, 9.0), 5.0), Some((0, 1)));
+    }
+
+    #[test]
+    fn nothing_is_hit_outside_the_radius_or_with_no_points() {
+        let positions = [vec![(0.0, 0.0)]];
+        assert_eq!(nearest_point(&positions, (30.0, 40.0), 10.0), None);
+        assert_eq!(nearest_point(&[], (0.0, 0.0), 10.0), None);
+        assert_eq!(nearest_point(&[vec![]], (0.0, 0.0), 10.0), None);
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_earlier_point() {
+        let positions = [vec![(0.0, 0.0)], vec![(2.0, 0.0)]];
+        assert_eq!(nearest_point(&positions, (1.0, 0.0), 5.0), Some((0, 0)));
+    }
+
+    #[test]
+    fn a_non_finite_cursor_hits_nothing() {
+        let positions = [vec![(0.0, 0.0)]];
+        assert_eq!(nearest_point(&positions, (f64::NAN, 0.0), 10.0), None);
+        assert_eq!(nearest_point(&positions, (0.0, 0.0), f64::NAN), None);
+    }
+
+    #[test]
+    fn scenario_the_hovered_point_is_the_nearest_one_within_reach() {
+        let positions = [vec![(0.0, 0.0), (100.0, 0.0)]];
+        assert_eq!(nearest_point(&positions, (100.0, 3.0), 10.0), Some((0, 1)));
+        assert_eq!(nearest_point(&positions, (50.0, 50.0), 10.0), None);
+    }
+
+    #[test]
+    fn scenario_axis_labels_are_formatted_round_numbers() {
+        let scale = LinearScale {
+            domain: (-3.0, 7.0),
+            range: (0.0, 100.0),
+        };
+        let labels = ticks(&scale, 5, &Format::Number).expect("valid ticks");
+        let text: Vec<&str> = labels.iter().map(|tick| tick.label.as_str()).collect();
+        assert_eq!(text, ["-2", "0", "2", "4", "6"]);
+    }
+}
