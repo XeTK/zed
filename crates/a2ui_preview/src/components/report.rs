@@ -1,5 +1,5 @@
 //! Report components: `Stat`, `StatGroup`, `KeyValueList`, `Callout`, `Alert`, `EmptyState`,
-//! `Skeleton`, `CodeBlock`, `Timeline`, `Progress`, `RadialProgress` and `Accordion`. Each `parse_*_props` reads props through
+//! `Skeleton`, `CodeBlock`, `Timeline`, `Progress`, `RadialProgress`, `Accordion` and `Section`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
@@ -30,6 +30,7 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Callout", render_callout);
     catalog.register("Alert", render_alert);
     catalog.register("Accordion", render_accordion);
+    catalog.register("Section", render_section);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -916,6 +917,13 @@ pub struct AccordionProps {
     pub multiple: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SectionProps {
+    pub eyebrow: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+}
+
 /// <https://a2ui.open.bot/components/Accordion>. Items start closed, because the page gives no
 /// default state.
 pub fn parse_accordion_props(
@@ -937,6 +945,19 @@ pub fn parse_accordion_props(
         })
         .collect::<Result<Vec<_>, ProtocolError>>()?;
     Ok(AccordionProps { items, multiple })
+}
+
+/// <https://a2ui.open.bot/components/Section>. The page gives no default state, so a section
+/// starts open.
+pub fn parse_section_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<SectionProps, ProtocolError> {
+    Ok(SectionProps {
+        eyebrow: context.string(spec, "eyebrow"),
+        title: required_text(spec, context, "title")?,
+        description: context.string(spec, "description"),
+    })
 }
 
 /// Opens or closes one item. Without `multiple`, opening an item closes the others.
@@ -961,6 +982,20 @@ fn accordion_open_state(
         ElementId::from(format!("a2ui/{surface_id}/{component_id}")),
         cx,
         |_, _| BTreeSet::new(),
+    )
+}
+
+/// The open state of a section, keyed like the accordion's.
+fn section_open_state(
+    window: &mut Window,
+    cx: &mut App,
+    surface_id: &str,
+    component_id: &str,
+) -> Entity<bool> {
+    window.use_keyed_state(
+        ElementId::from(format!("a2ui/{surface_id}/{component_id}")),
+        cx,
+        |_, _| true,
     )
 }
 
@@ -1010,6 +1045,62 @@ pub fn render_accordion(
         element = element.child(div().flex().flex_col().child(header).child(content));
     }
     element.into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Section>
+pub fn render_section(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_section_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        SectionProps::default()
+    });
+    let open_state = section_open_state(window, cx, &context.surface().id, &spec.id);
+    let is_open = *open_state.read(cx);
+    let state = open_state;
+    let header = div()
+        .flex()
+        .flex_col()
+        .when_some(props.eyebrow, |header, eyebrow| {
+            header.child(
+                Label::new(eyebrow)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Disclosure::new(format!("section-{}", spec.id), is_open).on_click(
+                        move |_, _, cx| {
+                            state.update(cx, |open, cx| {
+                                *open = !*open;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                )
+                .child(Label::new(props.title).weight(FontWeight::BOLD)),
+        )
+        .when_some(props.description, |header, description| {
+            header.child(
+                Label::new(description)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+        });
+    let mut section = div().flex().flex_col().gap_2().child(header);
+    if is_open {
+        let children = context.children(spec, "children", window, cx);
+        section = section.child(div().flex().flex_col().gap_2().pl_4().children(children));
+    }
+    section.into_any_element()
 }
 
 #[cfg(test)]
@@ -1570,6 +1661,29 @@ mod tests {
         assert_eq!(open, BTreeSet::from([2]));
     }
 
+    #[test]
+    fn scenario_a_section_needs_a_title() {
+        let (result, _) = parse_with(
+            json!({"id": "sec", "component": "Section", "eyebrow": "Runs", "description": "Last week"}),
+            parse_section_props,
+        );
+        assert!(message_of(&result).contains("prop `title`: is required"));
+
+        let (result, errors) = parse_with(
+            json!({"id": "sec", "component": "Section", "eyebrow": "Runs", "title": "Details"}),
+            parse_section_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(SectionProps {
+                eyebrow: Some("Runs".to_string()),
+                title: "Details".to_string(),
+                description: None,
+            })
+        );
+    }
+
     /// A view that keeps the open state of `watch`, as the preview pane does, so the tests can
     /// toggle an accordion and read its state back.
     struct AccordionView {
@@ -1688,16 +1802,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn scenario_accordions_render_without_errors(cx: &mut TestAppContext) {
+    fn scenario_accordions_and_sections_render_without_errors(cx: &mut TestAppContext) {
         init(cx);
         let mut surface = accordion_surface("acc", "Failures");
-        surface.upsert_component(
-            ComponentSpec::from_value(
-                json!({"id": "stat", "component": "Stat", "label": "Runs", "value": "14"}),
-            )
-            .expect("valid component"),
-        );
-        let errors = render_in_view(cx, surface, report_catalog(), &["acc"]);
+        for component in [
+            json!({"id": "stat", "component": "Stat", "label": "Runs", "value": "14"}),
+            json!({"id": "sec", "component": "Section", "title": "Details", "description": "Last week", "children": ["stat"]}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let errors = render_in_view(cx, surface, report_catalog(), &["acc", "sec"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
