@@ -29,7 +29,6 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::catalog::Catalog;
-    use crate::error::ErrorCode;
     use crate::render_context::test_view::render_in_view;
     use crate::surface::{ROOT_COMPONENT_ID, SurfaceStore};
 
@@ -44,8 +43,7 @@ mod tests {
         });
     }
 
-    /// Renders the flake report. Components from other work packages are expected to be
-    /// unknown here, so only errors for this package's components are a failure.
+    /// Renders the flake report. Every component in it has a renderer, so it reports nothing.
     #[gpui::test]
     fn scenario_the_flake_report_renders_its_layout_and_text_components(cx: &mut TestAppContext) {
         init(cx);
@@ -59,33 +57,12 @@ mod tests {
             .surface("ci-flake-report")
             .expect("the fixture creates its surface")
             .clone();
-        let catalog = Catalog::with_all_components();
-        let ours = catalog.names();
-        let errors = render_in_view(cx, surface, catalog, &[ROOT_COMPONENT_ID]);
-        let reported_for_ours: Vec<_> = errors
-            .iter()
-            .filter(|error| {
-                ours.iter()
-                    .any(|name| error.message.starts_with(&format!("{name} ")))
-            })
-            .collect();
-        assert!(reported_for_ours.is_empty(), "{reported_for_ours:?}");
-        assert!(
-            errors
-                .iter()
-                .all(|error| error.code == ErrorCode::UnknownComponent),
-            "{errors:?}"
+        let errors = render_in_view(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
         );
-        // The card holds one child, a Column. Its children reach the errors only if the
-        // card rendered its child and the Column rendered its children, so these three
-        // names prove the card's content rendered.
-        for name in ["ButtonGroup", "TextField", "CheckBox"] {
-            assert!(
-                errors
-                    .iter()
-                    .any(|error| error.message.starts_with(&format!("{name} "))),
-                "the card's content should reach {name}"
-            );
-        }
+        assert_eq!(errors, Vec::new());
     }
 }

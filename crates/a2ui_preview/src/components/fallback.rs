@@ -1,9 +1,11 @@
 //! Fallbacks for components the preview does not render yet. `Video`, `HtmlView` and `Map`
-//! show a card with what they would show and a way out, instead of `UNKNOWN_COMPONENT`.
+//! show a card with what they would show and a way out. The interactive components show a
+//! chip. `Tabs` and `Modal` still render their children, so that content is not lost. The
+//! chips are placeholders until #157.
 
 use gpui::{AnyElement, App, FontWeight, Window, div};
 use serde_json::Value;
-use ui::prelude::*;
+use ui::{Chip, prelude::*};
 
 use super::inline::is_allowed_href;
 use crate::catalog::Catalog;
@@ -13,10 +15,27 @@ use crate::render_context::RenderContext;
 /// `HtmlView` code past this many lines is cut off, with a note of how many were left out.
 const CODE_LINES: usize = 40;
 
+/// Interactive components. Each one has a catalog entry, but the preview cannot act on it yet.
+const INTERACTIVE: &[&str] = &[
+    "Button",
+    "ButtonGroup",
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
+    "Tabs",
+    "Modal",
+    "FollowUp",
+];
+
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Video", render_video);
     catalog.register("HtmlView", render_html_view);
     catalog.register("Map", render_map);
+    for &name in INTERACTIVE {
+        catalog.register(name, render_interactive);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +121,14 @@ pub fn parse_map_props(spec: &ComponentSpec, context: &mut RenderContext) -> Map
 
 pub fn openstreetmap_url((lat, lng): (f64, f64)) -> String {
     format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lng}")
+}
+
+/// The ID of the first tab's child, which `Tabs` renders in place of the whole component.
+fn first_tab_child(spec: &ComponentSpec) -> Option<String> {
+    match spec.prop("tabs") {
+        Some(Value::Array(tabs)) => tabs.first()?.get("child")?.as_str().map(str::to_string),
+        _ => None,
+    }
 }
 
 fn fallback_card(
@@ -238,6 +265,38 @@ pub fn render_map(
     )
 }
 
+/// The muted chip for an interactive component. `Tabs` shows its first tab and `Modal` its
+/// content, so their children still reach the screen.
+pub fn render_interactive(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let name = spec.component.clone();
+    let hint = if name == "TextField" {
+        context.string(spec, "placeholder")
+    } else {
+        context.string(spec, "label")
+    };
+    let mut element = v_flex().gap_1().child(
+        Chip::new(format!("{name}: interactive, not available in the preview"))
+            .label_color(Color::Muted),
+    );
+    if let Some(hint) = hint {
+        element = element.child(Label::new(hint).size(LabelSize::XSmall).color(Color::Muted));
+    }
+    if name == "Tabs" {
+        if let Some(child) = first_tab_child(spec) {
+            element = element.child(context.render_component(&child, window, cx));
+        }
+    }
+    if name == "Modal" {
+        element = element.children(context.child(spec, "content", window, cx));
+    }
+    element.into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,9 +304,9 @@ mod tests {
     use serde_json::json;
 
     use crate::data_model::DataModel;
-    use crate::error::ProtocolError;
+    use crate::error::{ErrorCode, ProtocolError};
     use crate::render_context::test_view::render_in_view;
-    use crate::surface::{ROOT_COMPONENT_ID, Surface};
+    use crate::surface::{ROOT_COMPONENT_ID, Surface, SurfaceStore};
 
     fn parse_with<T>(
         component: Value,
@@ -384,6 +443,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_tabs_first_child_is_the_first_tab_of_the_list() {
+        let tabs = |value: Value| ComponentSpec::from_value(value).expect("valid component");
+        let first = tabs(json!({
+            "id": "t", "component": "Tabs",
+            "tabs": [{"title": "Log", "child": "log"}, {"title": "Trace", "child": "trace"}]
+        }));
+        assert_eq!(first_tab_child(&first).as_deref(), Some("log"));
+        let empty = tabs(json!({"id": "t", "component": "Tabs", "tabs": []}));
+        assert_eq!(first_tab_child(&empty), None);
+        let not_a_list = tabs(json!({"id": "t", "component": "Tabs", "tabs": "log"}));
+        assert_eq!(first_tab_child(&not_a_list), None);
+        let no_child = tabs(json!({"id": "t", "component": "Tabs", "tabs": [{"title": "x"}]}));
+        assert_eq!(first_tab_child(&no_child), None);
+    }
+
     #[gpui::test]
     fn scenario_an_unsafe_video_url_renders_a_card_without_a_link(cx: &mut TestAppContext) {
         init(cx);
@@ -399,6 +474,58 @@ mod tests {
             surface,
             Catalog::with_all_components(),
             &[ROOT_COMPONENT_ID],
+        );
+        assert_eq!(errors, Vec::new());
+    }
+
+    #[gpui::test]
+    fn scenario_unsupported_components_render_fallbacks_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut store = SurfaceStore::default();
+        assert!(
+            store
+                .apply_jsonl(include_str!("../../fixtures/gaps.a2ui.jsonl"))
+                .is_empty()
+        );
+        let surface = store
+            .surface("gaps")
+            .expect("the fixture creates its surface")
+            .clone();
+        let errors = render_in_view(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
+        );
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.code != ErrorCode::UnknownComponent),
+            "{errors:?}"
+        );
+        assert_eq!(errors, Vec::new());
+    }
+
+    #[gpui::test]
+    fn scenario_tabs_and_modals_render_their_children(cx: &mut TestAppContext) {
+        init(cx);
+        let mut store = SurfaceStore::default();
+        assert!(
+            store
+                .apply_jsonl(include_str!("../../fixtures/gaps.a2ui.jsonl"))
+                .is_empty()
+        );
+        let surface = store
+            .surface("gaps")
+            .expect("the fixture creates its surface")
+            .clone();
+        assert!(surface.component("tab-log").is_some());
+        assert!(surface.component("modal-body").is_some());
+        let errors = render_in_view(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            &["tabs", "modal"],
         );
         assert_eq!(errors, Vec::new());
     }
