@@ -1,5 +1,31 @@
 Feature: Basic charts
-  LineChart, AreaChart and BarChart plot data as lines, filled areas or bars.
+  LineChart, AreaChart and BarChart plot data as lines, filled areas or bars. Sparkline is a
+  small line with its value.
+
+  Scenario: A sparkline reads its values, label, value, delta and tone
+    Given a sparkline with a label, three values, a value, a delta and a "positive" tone
+    When the sparkline is parsed
+    Then the sparkline keeps each of those fields
+
+  Scenario: A sparkline needs a list of numbers
+    Given a sparkline whose values are text, and one whose values include text
+    When each is parsed
+    Then each one is reported
+
+  Scenario: A sparkline has no axes or legend
+    Given a sparkline with two series
+    When its frame is built
+    Then no legend is shown
+
+  Scenario: A sparkline with no values shows the empty state
+    Given a sparkline with an empty values list
+    When it is rendered
+    Then no error is reported
+
+  Scenario: Sparklines render without errors
+    Given a sparkline with a label, a value and a negative tone
+    When it is rendered
+    Then no error is reported
 
   Scenario: A vertical bar chart places one bar per category
     Given a bar chart with two categories and one series
