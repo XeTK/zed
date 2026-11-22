@@ -4,6 +4,7 @@
 
 pub mod binding;
 pub mod catalog;
+pub mod charts;
 pub mod components;
 pub mod data_model;
 pub mod error;
