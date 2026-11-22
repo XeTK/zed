@@ -51,3 +51,18 @@ Feature: Report components
     When they are rendered
     Then no error is reported
 
+  Scenario: A code block shows its code under an optional filename
+    Given a code block with a filename and a code block without a code
+    When they are parsed
+    Then the first keeps its filename and code, and the second is reported
+
+  Scenario: A timeline entry needs a title
+    Given a timeline with an entry that has no title
+    When it is parsed
+    Then a "PARSE_ERROR" is reported for the title
+
+  Scenario: Code blocks and timelines render without errors
+    Given a code block and a timeline with one entry
+    When they are rendered
+    Then no error is reported
+

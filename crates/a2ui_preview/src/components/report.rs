@@ -1,4 +1,5 @@
-//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `EmptyState` and `Skeleton`. Each `parse_*_props` reads props through
+//! Report components: `Stat`, `StatGroup`, `KeyValueList`, `EmptyState`, `Skeleton`, `CodeBlock`
+//! and `Timeline`. Each `parse_*_props` reads props through
 //! `RenderContext` and has no GPUI dependency; each `render_*` only builds `ui` elements from
 //! the parsed props. Bindings inside `StatGroup` items resolve like any other prop, because
 //! `RenderContext::list` resolves the whole array.
@@ -20,6 +21,8 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("KeyValueList", render_key_value_list);
     catalog.register("EmptyState", render_empty_state);
     catalog.register("Skeleton", render_skeleton);
+    catalog.register("CodeBlock", render_code_block);
+    catalog.register("Timeline", render_timeline);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -509,6 +512,156 @@ pub fn render_skeleton(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodeBlockProps {
+    pub filename: Option<String>,
+    pub code: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimelineEntry {
+    pub title: String,
+    pub time: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub icon: Option<IconName>,
+}
+
+/// <https://a2ui.open.bot/components/CodeBlock>. `language` is not shown, because syntax
+/// highlighting is out of scope.
+pub fn parse_code_block_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<CodeBlockProps, ProtocolError> {
+    Ok(CodeBlockProps {
+        filename: context.string(spec, "filename"),
+        code: required_text(spec, context, "code")?,
+    })
+}
+
+fn item_icon(
+    spec: &ComponentSpec,
+    object: &Map<String, Value>,
+) -> Result<Option<IconName>, ProtocolError> {
+    let Some(name) = literal_text(object, "icon") else {
+        return Ok(None);
+    };
+    icon_for_name(&name)
+        .map(Some)
+        .ok_or_else(|| invalid(spec, "items", format!("{name:?} is not a known icon name")))
+}
+
+/// <https://a2ui.open.bot/components/Timeline>. `status` is shown as written, because the page
+/// gives no values for it.
+pub fn parse_timeline_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<Vec<TimelineEntry>, ProtocolError> {
+    let items = context
+        .list(spec, "items")
+        .ok_or_else(|| invalid(spec, "items", "is required".to_string()))?;
+    items
+        .iter()
+        .map(|item| -> Result<TimelineEntry, ProtocolError> {
+            let object = item_object(spec, "items", item)?;
+            Ok(TimelineEntry {
+                title: item_required(spec, "items", object, "title")?,
+                time: literal_text(object, "time"),
+                description: literal_text(object, "description"),
+                status: literal_text(object, "status"),
+                icon: item_icon(spec, object)?,
+            })
+        })
+        .collect()
+}
+
+/// <https://a2ui.open.bot/components/CodeBlock>
+pub fn render_code_block(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_code_block_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        CodeBlockProps::default()
+    });
+    let color = cx.theme().colors().element_background;
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .when_some(props.filename, |element, filename| {
+            element.child(
+                Label::new(filename)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+        })
+        .child(
+            div()
+                .font_buffer(cx)
+                .p_2()
+                .rounded_sm()
+                .bg(color)
+                .child(SharedString::from(props.code)),
+        )
+        .into_any_element()
+}
+
+fn timeline_entry_element(entry: TimelineEntry) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when_some(entry.icon, |row, icon| {
+                    row.child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                })
+                .when_some(entry.time, |row, time| {
+                    row.child(Label::new(time).size(LabelSize::XSmall).color(Color::Muted))
+                })
+                .child(Label::new(entry.title).weight(FontWeight::BOLD)),
+        )
+        .when_some(entry.description, |element, description| {
+            element.child(
+                Label::new(description)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+        })
+        .when_some(entry.status, |element, status| {
+            element.child(
+                Label::new(status)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
+}
+
+/// <https://a2ui.open.bot/components/Timeline>
+pub fn render_timeline(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let entries = parse_timeline_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        Vec::new()
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .children(entries.into_iter().map(timeline_entry_element))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,6 +978,80 @@ mod tests {
         assert!(message_of(&result).contains("prop `variant`"));
     }
 
+    #[test]
+    fn scenario_a_code_block_shows_its_code_under_an_optional_filename() {
+        let (result, errors) = parse_with(
+            json!({"id": "c", "component": "CodeBlock", "filename": "trace.txt", "language": "text", "code": "panicked"}),
+            parse_code_block_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(CodeBlockProps {
+                filename: Some("trace.txt".to_string()),
+                code: "panicked".to_string(),
+            })
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "c", "component": "CodeBlock", "language": "text"}),
+            parse_code_block_props,
+        );
+        assert!(message_of(&result).contains("prop `code`: is required"));
+    }
+
+    #[test]
+    fn scenario_a_timeline_entry_needs_a_title() {
+        let (result, errors) = parse_with(
+            json!({"id": "t", "component": "Timeline", "items": [
+                {"title": "First failure", "time": "Mon 14:40", "description": "scroll", "status": "warn", "icon": "info"},
+                {"title": "Clean run"}
+            ]}),
+            parse_timeline_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result,
+            Ok(vec![
+                TimelineEntry {
+                    title: "First failure".to_string(),
+                    time: Some("Mon 14:40".to_string()),
+                    description: Some("scroll".to_string()),
+                    status: Some("warn".to_string()),
+                    icon: icon_for_name("info"),
+                },
+                TimelineEntry {
+                    title: "Clean run".to_string(),
+                    ..TimelineEntry::default()
+                },
+            ])
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "Timeline", "items": [{"time": "Mon"}]}),
+            parse_timeline_props,
+        );
+        assert!(message_of(&result).contains("items need `title`"));
+
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "Timeline", "items": ["x"]}),
+            parse_timeline_props,
+        );
+        assert!(message_of(&result).contains("every item must be an object"));
+
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "Timeline"}),
+            parse_timeline_props,
+        );
+        assert!(message_of(&result).contains("prop `items`: is required"));
+
+        let (result, _) = parse_with(
+            json!({"id": "t", "component": "Timeline", "items": [{"title": "a", "icon": "no-such-icon"}]}),
+            parse_timeline_props,
+        );
+        assert!(message_of(&result).contains("not a known icon name"));
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -932,6 +1159,41 @@ mod tests {
                 }
                 errors = context.take_errors();
                 div().children(children).into_any_element()
+            },
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The renderers draw without reporting errors.
+    #[gpui::test]
+    fn scenario_code_blocks_and_timelines_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("report");
+        for component in [
+            json!({"id": "code", "component": "CodeBlock", "filename": "trace.txt", "language": "text", "code": "thread 'x' panicked"}),
+            json!({"id": "timeline", "component": "Timeline", "items": [
+                {"title": "First failure", "time": "Mon 14:40", "description": "scroll", "status": "warn", "icon": "info"}
+            ]}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let catalog = {
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            catalog
+        };
+        let window = cx.add_empty_window();
+        let mut errors = Vec::new();
+        window.draw(
+            point(px(0.), px(0.)),
+            size(px(800.), px(600.)),
+            |window, cx| {
+                let mut context = RenderContext::new(&surface, &catalog);
+                let code = context.render_component("code", window, cx);
+                let timeline = context.render_component("timeline", window, cx);
+                errors = context.take_errors();
+                div().children([code, timeline]).into_any_element()
             },
         );
         assert!(errors.is_empty(), "{errors:?}");
