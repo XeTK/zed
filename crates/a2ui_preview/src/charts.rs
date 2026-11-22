@@ -4,6 +4,7 @@ pub mod axis;
 pub mod basic;
 pub mod format;
 pub mod frame;
+pub mod heat_gauge;
 pub mod paint;
 pub mod palette;
 pub mod scale;
@@ -70,7 +71,7 @@ pub fn group_categories(data: &[Value]) -> Result<Categories, ProtocolError> {
                 kind(item)
             )));
         };
-        let label = category_label(fields)?;
+        let label = category_label(fields, "x")?;
         let index = match labels.iter().position(|found| *found == label) {
             Some(index) => index,
             None => {
@@ -96,13 +97,16 @@ pub fn group_categories(data: &[Value]) -> Result<Categories, ProtocolError> {
     Ok(Categories { labels, series })
 }
 
-fn category_label(fields: &Map<String, Value>) -> Result<String, ProtocolError> {
-    match fields.get("x") {
+pub(crate) fn category_label(
+    fields: &Map<String, Value>,
+    key: &str,
+) -> Result<String, ProtocolError> {
+    match fields.get(key) {
         Some(Value::String(text)) => Ok(text.clone()),
         Some(Value::Number(number)) => Ok(number.to_string()),
-        _ => Err(expression_error(
-            "a category point needs an `x` that is text or a number",
-        )),
+        _ => Err(expression_error(format!(
+            "a category point needs `{key}` that is text or a number"
+        ))),
     }
 }
 
