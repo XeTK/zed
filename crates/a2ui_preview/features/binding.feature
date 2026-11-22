@@ -47,6 +47,16 @@ Feature: Dynamic values and bindings
     When "formatString" is called with "Hi ${/name}, you have ${/n} items."
     Then the result is "Hi Ada, you have 3 items."
 
+  Scenario: A list template renders one child per item
+    Given a column whose children are a list template over "/guests"
+    When the surface is rendered
+    Then each item's child reads its own relative paths
+
+  Scenario: A missing list renders nothing
+    Given a list template over a path that is not in the model
+    When the surface is rendered
+    Then no children are rendered and no error is reported
+
   Scenario: Numbers and currency format deterministically
     Given the number 1234.5
     When it is formatted with grouping, and as USD currency
