@@ -1,8 +1,9 @@
-//! Layout containers. `Column` and `Row` stack their children. Each `parse_*_props`
-//! reads props through `RenderContext` and has no GPUI dependency; each `render_*`
-//! only builds elements from the parsed props.
+//! Layout containers: `Column`, `Row`, `Card`, `Spacer` and `Divider`. Each
+//! `parse_*_props` reads props through `RenderContext` and has no GPUI dependency;
+//! each `render_*` only builds elements from the parsed props.
 
-use gpui::{AnyElement, App, Div, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{AnyElement, App, Div, IntoElement, ParentElement, Styled, Window, div, px};
+use ui::{Divider, prelude::*};
 
 use crate::catalog::Catalog;
 use crate::error::{ErrorCode, ProtocolError};
@@ -12,6 +13,9 @@ use crate::render_context::RenderContext;
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Column", render_column);
     catalog.register("Row", render_row);
+    catalog.register("Card", render_card);
+    catalog.register("Spacer", render_spacer);
+    catalog.register("Divider", render_divider);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -53,12 +57,39 @@ const ALIGN: &[(&str, Align)] = &[
     ("stretch", Align::Stretch),
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Axis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+const AXIS: &[(&str, Axis)] = &[
+    ("horizontal", Axis::Horizontal),
+    ("vertical", Axis::Vertical),
+];
+
 /// Props shared by `Column` and `Row`, which have no props of their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StackProps {
     pub justify: Justify,
     pub align: Align,
     pub weight: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardProps {
+    pub weight: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpacerProps {
+    pub min_size: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DividerProps {
+    pub axis: Axis,
 }
 
 fn invalid(spec: &ComponentSpec, prop: &str, message: String) -> ProtocolError {
@@ -118,6 +149,34 @@ pub fn parse_stack_props(
     })
 }
 
+pub fn parse_card_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<CardProps, ProtocolError> {
+    Ok(CardProps {
+        weight: non_negative(spec, "weight", context.number(spec, "weight"))?,
+    })
+}
+
+pub fn parse_spacer_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<SpacerProps, ProtocolError> {
+    Ok(SpacerProps {
+        min_size: non_negative(spec, "minSize", context.number(spec, "minSize"))?,
+    })
+}
+
+pub fn parse_divider_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<DividerProps, ProtocolError> {
+    let axis = context.string(spec, "axis");
+    Ok(DividerProps {
+        axis: choice(spec, "axis", axis, AXIS, Axis::Horizontal)?,
+    })
+}
+
 fn apply_stack(element: Div, props: &StackProps) -> Div {
     let element = match props.justify {
         Justify::Start | Justify::Stretch => element.justify_start(),
@@ -173,10 +232,74 @@ pub fn render_row(
         .into_any_element()
 }
 
+/// <https://a2ui.open.bot/components/Card>. The basic catalog's `Card` takes one `child`
+/// (<https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>).
+pub fn render_card(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_card_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        CardProps::default()
+    });
+    let child = context.child(spec, "child", window, cx);
+    let border = cx.theme().colors().border;
+    let background = cx.theme().colors().elevated_surface_background;
+    let element = div()
+        .p_4()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(background);
+    let element = match props.weight {
+        Some(weight) => element.flex_grow(weight),
+        None => element,
+    };
+    element.children(child).into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Spacer>
+pub fn render_spacer(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_spacer_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        SpacerProps::default()
+    });
+    let element = div().flex_grow(1.0);
+    let element = match props.min_size {
+        Some(min_size) => element.min_w(px(min_size)).min_h(px(min_size)),
+        None => element,
+    };
+    element.into_any_element()
+}
+
+/// <https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>
+pub fn render_divider(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_divider_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        DividerProps::default()
+    });
+    match props.axis {
+        Axis::Horizontal => Divider::horizontal().into_any_element(),
+        Axis::Vertical => Divider::vertical().into_any_element(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, point, px, size};
+    use gpui::{TestAppContext, point, size};
     use serde_json::{Value, json};
 
     use crate::data_model::DataModel;
@@ -278,6 +401,74 @@ mod tests {
                 apply_stack(div(), &props);
             }
         }
+    }
+
+    #[test]
+    fn card_spacer_and_divider_props() {
+        let (result, _) = parse_with(
+            json!({"id": "k", "component": "Card", "weight": 1}),
+            json!({}),
+            parse_card_props,
+        );
+        assert_eq!(result, Ok(CardProps { weight: Some(1.0) }));
+
+        let (result, _) = parse_with(
+            json!({"id": "s", "component": "Spacer"}),
+            json!({}),
+            parse_spacer_props,
+        );
+        assert_eq!(result, Ok(SpacerProps { min_size: None }));
+        let (result, _) = parse_with(
+            json!({"id": "s", "component": "Spacer", "minSize": -2}),
+            json!({}),
+            parse_spacer_props,
+        );
+        assert_eq!(
+            result.err().map(|error| error.code),
+            Some(ErrorCode::ParseError)
+        );
+
+        let (result, _) = parse_with(
+            json!({"id": "d", "component": "Divider"}),
+            json!({}),
+            parse_divider_props,
+        );
+        assert_eq!(result, Ok(DividerProps::default()));
+        let (result, _) = parse_with(
+            json!({"id": "d", "component": "Divider", "axis": {"@path": "/axis"}}),
+            json!({"axis": "vertical"}),
+            parse_divider_props,
+        );
+        assert_eq!(
+            result,
+            Ok(DividerProps {
+                axis: Axis::Vertical
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "d", "component": "Divider", "axis": "diagonal"}),
+            json!({}),
+            parse_divider_props,
+        );
+        assert_eq!(
+            result.err().map(|error| error.code),
+            Some(ErrorCode::ParseError)
+        );
+    }
+
+    #[test]
+    fn scenario_a_divider_is_vertical_when_its_axis_is_vertical() {
+        let (result, _) = parse_with(
+            json!({"id": "d", "component": "Divider", "axis": "vertical"}),
+            json!({}),
+            parse_divider_props,
+        );
+        assert_eq!(
+            result,
+            Ok(DividerProps {
+                axis: Axis::Vertical
+            })
+        );
     }
 
     fn init(cx: &mut TestAppContext) {

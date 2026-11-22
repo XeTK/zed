@@ -1,5 +1,5 @@
 Feature: Layout containers
-  Column and Row stack the components they contain.
+  Column, Row, Card, Spacer and Divider arrange the components they contain.
 
   Scenario: A column renders its children in order
     Given a column with three text children
@@ -11,3 +11,8 @@ Feature: Layout containers
     When the surface is rendered
     Then a "PARSE_ERROR" is reported
     And the row's children are still rendered
+
+  Scenario: A divider is vertical when its axis is vertical
+    Given a divider whose axis is "vertical"
+    When the divider's props are read
+    Then its axis is vertical
