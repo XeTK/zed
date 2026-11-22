@@ -1,4 +1,4 @@
-//! `LineChart` and `AreaChart`. Each `parse_*_props` reads props through
+//! `LineChart`, `AreaChart` and `BarChart`. Each `parse_*_props` reads props through
 //! `RenderContext`, and each render keeps its `ChartFrame` under the component's ID, so the hover
 //! survives a re-render.
 
@@ -7,6 +7,7 @@ use serde_json::Value;
 use ui::prelude::*;
 
 use crate::catalog::Catalog;
+use crate::charts::axis::Orientation;
 use crate::charts::format::Format;
 use crate::charts::frame::{ChartFrame, Curve, FrameOptions};
 use crate::components::layout::{choice, invalid, non_negative};
@@ -18,6 +19,7 @@ use crate::render_context::RenderContext;
 pub fn register(catalog: &mut Catalog) {
     catalog.register("LineChart", render_line_chart);
     catalog.register("AreaChart", render_area_chart);
+    catalog.register("BarChart", render_bar_chart);
 }
 
 const CHART_WIDTH: f64 = 480.0;
@@ -28,6 +30,7 @@ const CURRENCY: &str = "USD";
 pub enum ChartKind {
     Line,
     Area,
+    Bar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,6 +83,16 @@ pub fn parse_chart_props(
             let stacked = context.bool(spec, "stacked").unwrap_or(false);
             (Curve::Linear, true, stacked, None)
         }
+        ChartKind::Bar => {
+            let horizontal = context.bool(spec, "horizontal").unwrap_or(false);
+            let orientation = if horizontal {
+                Orientation::Horizontal
+            } else {
+                Orientation::Vertical
+            };
+            let stacked = context.bool(spec, "stacked").unwrap_or(false);
+            (Curve::Linear, false, stacked, Some(orientation))
+        }
     };
     Ok(ChartProps {
         title: context.string(spec, "title"),
@@ -125,6 +138,16 @@ pub fn render_area_chart(
     cx: &mut App,
 ) -> AnyElement {
     render_chart(spec, context, window, cx, ChartKind::Area)
+}
+
+/// <https://a2ui.open.bot/components/BarChart>
+pub fn render_bar_chart(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    render_chart(spec, context, window, cx, ChartKind::Bar)
 }
 
 fn render_chart(
@@ -218,6 +241,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::charts::axis::{BarLayout, PlotArea, bar_layout};
+    use crate::charts::{group_categories, stack_series};
     use crate::error::ErrorCode;
     use crate::render_context::test_view::render_in_view;
     use crate::surface::Surface;
@@ -343,6 +368,126 @@ mod tests {
             ChartKind::Line,
         );
         assert!(result.is_err());
+    }
+
+    fn bar_plot() -> PlotArea {
+        PlotArea {
+            left: 0.0,
+            top: 0.0,
+            width: 100.0,
+            height: 100.0,
+        }
+    }
+
+    fn layout_of(data: &[Value], stacked: bool) -> BarLayout {
+        let mut categories = group_categories(data).expect("valid categories");
+        if stacked {
+            stack_series(&mut categories.series);
+        }
+        bar_layout(
+            &categories.series,
+            &categories.labels,
+            bar_plot(),
+            Orientation::Vertical,
+            stacked,
+            &Format::Number,
+        )
+        .expect("valid bars")
+    }
+
+    #[test]
+    fn scenario_a_vertical_bar_chart_places_one_bar_per_category() {
+        let props = parse_with(
+            json!({"id": "b", "component": "BarChart",
+                   "data": [{"x": "tests", "y": 4}, {"x": "docs", "y": 2}]}),
+            ChartKind::Bar,
+        )
+        .0
+        .expect("valid chart");
+        assert_eq!(props.options.bar, Some(Orientation::Vertical));
+        let layout = layout_of(&props.data, false);
+        assert_eq!(layout.bars[0].len(), 2);
+        assert_eq!(layout.category_ticks.len(), 2);
+    }
+
+    #[test]
+    fn scenario_a_horizontal_bar_chart_puts_categories_on_its_vertical_axis() {
+        let (result, _) = parse_with(
+            json!({"id": "b", "component": "BarChart", "horizontal": true, "data": []}),
+            ChartKind::Bar,
+        );
+        assert_eq!(
+            result.expect("valid chart").options.bar,
+            Some(Orientation::Horizontal)
+        );
+    }
+
+    #[test]
+    fn scenario_grouped_bars_sit_side_by_side_and_stacked_bars_sit_on_each_other() {
+        let data = [
+            json!({"x": "tests", "y": 4, "series": "a"}),
+            json!({"x": "tests", "y": 3, "series": "b"}),
+        ];
+        let grouped = layout_of(&data, false);
+        assert!(grouped.bars[1][0].left > grouped.bars[0][0].left);
+        let stacked = layout_of(&data, true);
+        let bottom_of_b = stacked.bars[1][0].top + stacked.bars[1][0].height;
+        assert!((bottom_of_b - stacked.bars[0][0].top).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scenario_bars_start_at_zero() {
+        let layout = layout_of(&[json!({"x": "tests", "y": 4})], false);
+        let bar = layout.bars[0][0];
+        assert!((bar.top + bar.height - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scenario_bar_categories_can_be_text_or_numbers() {
+        let categories =
+            group_categories(&[json!({"x": "docs", "y": 1}), json!({"x": 2024, "y": 2})])
+                .expect("valid categories");
+        assert_eq!(categories.labels, ["docs", "2024"]);
+    }
+
+    #[gpui::test]
+    fn scenario_a_bar_chart_with_no_data_shows_the_empty_state(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({"id": "bars", "component": "BarChart", "data": []}))
+                .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["bars"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_bar_charts_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": "vertical", "component": "BarChart", "unit": "fails",
+                "data": [{"x": "editor::test_autoscroll_timing", "y": 4},
+                         {"x": "terminal::test_pty_resize", "y": 3}]
+            }))
+            .expect("valid component"),
+        );
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": "horizontal", "component": "BarChart", "horizontal": true,
+                "stacked": true,
+                "data": [{"x": "a", "y": 1, "series": "one"}, {"x": "a", "y": 2, "series": "two"}]
+            }))
+            .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["vertical", "horizontal"]);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[gpui::test]
