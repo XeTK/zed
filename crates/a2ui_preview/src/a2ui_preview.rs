@@ -15,4 +15,4 @@ pub use data_model::DataModel;
 pub use error::{ErrorCode, ProtocolError};
 pub use protocol::{ComponentSpec, Envelope, ServerMessage, parse_envelope, parse_jsonl};
 pub use render_context::RenderContext;
-pub use surface::Surface;
+pub use surface::{Surface, SurfaceStore};
