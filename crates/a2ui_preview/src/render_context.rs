@@ -1,9 +1,9 @@
 use gpui::{AnyElement, App, IntoElement, Window, div};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use ui::prelude::*;
 
+use crate::binding::{self, Scope};
 use crate::catalog::Catalog;
-use crate::data_model::DataModel;
 use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::ComponentSpec;
 use crate::surface::{ROOT_COMPONENT_ID, Surface};
@@ -14,6 +14,8 @@ pub struct RenderContext<'a> {
     catalog: &'a Catalog,
     ancestors: Vec<String>,
     errors: Vec<ProtocolError>,
+    /// The list item being rendered: its pointer (for example `/guests/0`) and index.
+    item: Option<(String, usize)>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -23,6 +25,16 @@ impl<'a> RenderContext<'a> {
             catalog,
             ancestors: Vec::new(),
             errors: Vec::new(),
+            item: None,
+        }
+    }
+
+    fn scope(&self) -> Scope<'a> {
+        let surface: &'a Surface = self.surface;
+        Scope {
+            model: &surface.data_model,
+            base_path: self.item.as_ref().map(|(pointer, _)| pointer.clone()),
+            index: self.item.as_ref().map(|(_, index)| *index),
         }
     }
 
@@ -111,15 +123,7 @@ impl<'a> RenderContext<'a> {
                     }
                 })
                 .collect(),
-            Some(Value::Object(_)) => {
-                self.report_prop(
-                    spec,
-                    prop,
-                    ErrorCode::ExpressionError,
-                    "list templates are not supported yet",
-                );
-                Vec::new()
-            }
+            Some(Value::Object(template)) => self.render_template(spec, prop, template, window, cx),
             Some(_) => {
                 self.report_prop(
                     spec,
@@ -132,16 +136,63 @@ impl<'a> RenderContext<'a> {
         }
     }
 
-    /// The resolved value of `prop`, or `None` if it is absent, unbound or invalid.
+    /// The resolved value of `prop`, or `None` if it is absent, `null`, unbound or invalid.
     pub fn value(&mut self, spec: &ComponentSpec, prop: &str) -> Option<Value> {
         let raw = spec.prop(prop)?;
-        match resolve_value(raw, &self.surface.data_model) {
-            Ok(value) => value,
+        match binding::resolve(raw, &self.scope()) {
+            Ok(Value::Null) => None,
+            Ok(value) => Some(value),
             Err(error) => {
                 self.report_prop(spec, prop, error.code, &error.message);
                 None
             }
         }
+    }
+
+    /// Renders `componentId` once per item of the array at `path`, in a scope where
+    /// relative paths read that item. A missing array renders nothing.
+    fn render_template(
+        &mut self,
+        spec: &ComponentSpec,
+        prop: &str,
+        template: &Map<String, Value>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let (Some(Value::String(component_id)), Some(Value::String(path))) =
+            (template.get("componentId"), template.get("path"))
+        else {
+            self.report_prop(
+                spec,
+                prop,
+                ErrorCode::ParseError,
+                "a list template needs a `componentId` and a `path`",
+            );
+            return Vec::new();
+        };
+        let pointer = match binding::pointer_for(path, &self.scope()) {
+            Ok(pointer) => pointer,
+            Err(error) => {
+                self.report_prop(spec, prop, error.code, &error.message);
+                return Vec::new();
+            }
+        };
+        let count = match self.surface.data_model.get(&pointer) {
+            None | Some(Value::Null) => 0,
+            Some(Value::Array(items)) => items.len(),
+            Some(_) => {
+                self.report_prop(spec, prop, ErrorCode::ExpressionError, "must be a list");
+                return Vec::new();
+            }
+        };
+        let mut elements = Vec::with_capacity(count);
+        for index in 0..count {
+            let item_pointer = format!("{}/{index}", pointer.trim_end_matches('/'));
+            let outer_item = self.item.replace((item_pointer, index));
+            elements.push(self.render_component(component_id, window, cx));
+            self.item = outer_item;
+        }
+        elements
     }
 
     /// Numbers and booleans become text; `null` and missing values are `None`.
@@ -215,36 +266,6 @@ impl<'a> RenderContext<'a> {
     }
 }
 
-/// Resolves a literal or an absolute `{"@path": "/..."}` binding against the data model.
-/// A path that is not in the model yet resolves to `None`.
-pub fn resolve_value(raw: &Value, model: &DataModel) -> Result<Option<Value>, ProtocolError> {
-    let Value::Object(object) = raw else {
-        return Ok(Some(raw.clone()));
-    };
-    if let Some(path) = object.get("@path") {
-        let Value::String(path) = path else {
-            return Err(ProtocolError::new(
-                ErrorCode::ExpressionError,
-                "`@path` must be a string",
-            ));
-        };
-        if !path.starts_with('/') {
-            return Err(ProtocolError::new(
-                ErrorCode::ExpressionError,
-                format!("relative path {path:?} is not supported yet"),
-            ));
-        }
-        return Ok(model.get(path).cloned());
-    }
-    if object.contains_key("@call") {
-        return Err(ProtocolError::new(
-            ErrorCode::ExpressionError,
-            "function calls are not supported yet",
-        ));
-    }
-    Ok(Some(raw.clone()))
-}
-
 /// The dashed box shown in place of a component that can't be rendered.
 pub fn placeholder(label: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
@@ -263,6 +284,7 @@ mod tests {
     use gpui::{TestAppContext, point, px, size};
     use serde_json::json;
 
+    use crate::data_model::DataModel;
     use crate::protocol::{ServerMessage, parse_jsonl};
 
     fn spec(value: Value) -> ComponentSpec {
@@ -338,35 +360,28 @@ mod tests {
         errors.iter().map(|error| error.code).collect()
     }
 
-    #[test]
-    fn resolve_value_handles_literals_and_absolute_paths() {
-        let model = DataModel::new(json!({"title": "Hi", "n": 3}));
-        assert_eq!(resolve_value(&json!("x"), &model), Ok(Some(json!("x"))));
-        assert_eq!(
-            resolve_value(&json!({"a": 1}), &model),
-            Ok(Some(json!({"a": 1})))
-        );
-        assert_eq!(
-            resolve_value(&json!({"@path": "/title"}), &model),
-            Ok(Some(json!("Hi")))
-        );
-        assert_eq!(
-            resolve_value(&json!({"@path": "/missing"}), &model),
-            Ok(None)
-        );
+    fn render_echo(
+        spec: &ComponentSpec,
+        context: &mut RenderContext,
+        _: &mut Window,
+        _: &mut App,
+    ) -> AnyElement {
+        let text = context.string(spec, "text").unwrap_or_default();
+        context.report(ProtocolError::new(ErrorCode::ExpressionError, text));
+        div().into_any_element()
     }
 
-    #[test]
-    fn resolve_value_rejects_unsupported_bindings() {
-        let model = DataModel::default();
-        for raw in [
-            json!({"@path": 1}),
-            json!({"@path": "relative"}),
-            json!({"@call": "formatNumber", "args": {}}),
-        ] {
-            let error = resolve_value(&raw, &model).expect_err("unsupported");
-            assert_eq!(error.code, ErrorCode::ExpressionError, "{raw}");
-        }
+    fn echo_catalog() -> Catalog {
+        let mut catalog = Catalog::new();
+        catalog.register("Column", render_container);
+        catalog.register("Text", render_echo);
+        catalog
+    }
+
+    /// Each item's text is reported as an error message, so the messages list what
+    /// rendered, in order.
+    fn rendered_texts(errors: &[ProtocolError]) -> Vec<&str> {
+        errors.iter().map(|error| error.message.as_str()).collect()
     }
 
     #[gpui::test]
@@ -430,6 +445,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn scenario_a_list_template_renders_one_child_per_item(cx: &mut TestAppContext) {
+        init(cx);
+        let surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": {"path": "/guests", "componentId": "row"}}),
+                json!({"id": "row", "component": "Text", "text": {"@path": "name"}}),
+            ],
+            json!({"guests": [{"name": "Ada"}, {"name": "Grace"}]}),
+        );
+        let errors = render_errors(&surface, &echo_catalog(), cx);
+        assert_eq!(rendered_texts(&errors), vec!["Ada", "Grace"]);
+    }
+
+    #[gpui::test]
+    fn scenario_a_missing_list_renders_nothing(cx: &mut TestAppContext) {
+        init(cx);
+        let surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": {"path": "/later", "componentId": "row"}}),
+                json!({"id": "row", "component": "Text", "text": {"@path": "name"}}),
+            ],
+            json!({}),
+        );
+        assert_eq!(render_errors(&surface, &echo_catalog(), cx), Vec::new());
+    }
+
+    #[gpui::test]
     fn invalid_props_are_reported(cx: &mut TestAppContext) {
         init(cx);
         let surface = surface_with(
@@ -446,7 +488,6 @@ mod tests {
         assert_eq!(
             codes(&render_errors(&surface, &test_catalog(), cx)),
             vec![
-                ErrorCode::ExpressionError,
                 ErrorCode::ParseError,
                 ErrorCode::ParseError,
                 ErrorCode::ExpressionError,
