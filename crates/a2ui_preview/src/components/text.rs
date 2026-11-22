@@ -17,6 +17,10 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Heading", render_heading);
     catalog.register("Caption", render_caption);
     catalog.register("Label", render_label);
+    catalog.register("Bold", render_bold);
+    catalog.register("Italic", render_italic);
+    catalog.register("Underline", render_underline);
+    catalog.register("Strikethrough", render_strikethrough);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -310,6 +314,98 @@ pub fn render_label(
         .into_any_element()
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoldProps {
+    pub text: String,
+    pub weight: Weight,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyledTextProps {
+    pub text: String,
+}
+
+/// <https://a2ui.open.bot/components/Bold>. `fontWeight` overrides the default bold.
+pub fn parse_bold_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<BoldProps, ProtocolError> {
+    let text = required_text(spec, context)?;
+    let weight = context.string(spec, "fontWeight");
+    Ok(BoldProps {
+        text,
+        weight: choice(spec, "fontWeight", weight, WEIGHT, Weight::Bold)?,
+    })
+}
+
+/// Shared by `Italic`, `Underline` and `Strikethrough`, which take only `text`.
+pub fn parse_styled_text_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<StyledTextProps, ProtocolError> {
+    Ok(StyledTextProps {
+        text: required_text(spec, context)?,
+    })
+}
+
+/// <https://a2ui.open.bot/components/Bold>
+pub fn render_bold(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_bold_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        BoldProps::default()
+    });
+    Label::new(props.text)
+        .weight(props.weight.font_weight())
+        .into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Italic>
+pub fn render_italic(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_styled_text_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        StyledTextProps::default()
+    });
+    Label::new(props.text).italic().into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Underline>
+pub fn render_underline(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_styled_text_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        StyledTextProps::default()
+    });
+    Label::new(props.text).underline().into_any_element()
+}
+
+/// <https://a2ui.open.bot/components/Strikethrough>
+pub fn render_strikethrough(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    _: &mut App,
+) -> AnyElement {
+    let props = parse_styled_text_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        StyledTextProps::default()
+    });
+    Label::new(props.text).strikethrough().into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,6 +635,55 @@ mod tests {
             json!({"id": "l", "component": "Label", "text": "L", "size": "xxl"}),
             json!({}),
             parse_label_props,
+        );
+        assert_eq!(code_of(result), Some(ErrorCode::ParseError));
+    }
+
+    #[test]
+    fn bold_props_default_to_bold_and_read_font_weight() {
+        let (result, _) = parse_with(
+            json!({"id": "b", "component": "Bold", "text": "b"}),
+            json!({}),
+            parse_bold_props,
+        );
+        assert_eq!(
+            result,
+            Ok(BoldProps {
+                text: "b".to_string(),
+                weight: Weight::Bold,
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "b", "component": "Bold", "text": "b", "fontWeight": "medium"}),
+            json!({}),
+            parse_bold_props,
+        );
+        assert_eq!(result.map(|props| props.weight), Ok(Weight::Medium));
+        let (result, _) = parse_with(
+            json!({"id": "b", "component": "Bold", "text": "b", "fontWeight": "light"}),
+            json!({}),
+            parse_bold_props,
+        );
+        assert_eq!(code_of(result), Some(ErrorCode::ParseError));
+    }
+
+    #[test]
+    fn styled_text_props_need_text() {
+        let (result, _) = parse_with(
+            json!({"id": "i", "component": "Italic", "text": {"@path": "/word"}}),
+            json!({"word": "emphasis"}),
+            parse_styled_text_props,
+        );
+        assert_eq!(
+            result,
+            Ok(StyledTextProps {
+                text: "emphasis".to_string(),
+            })
+        );
+        let (result, _) = parse_with(
+            json!({"id": "u", "component": "Underline"}),
+            json!({}),
+            parse_styled_text_props,
         );
         assert_eq!(code_of(result), Some(ErrorCode::ParseError));
     }
