@@ -1,0 +1,16 @@
+[package]
+name = "a2ui_preview"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/a2ui_preview.rs"
+doctest = false
+
+[dependencies]
+serde_json.workspace = true
