@@ -54,7 +54,7 @@ const TONES: &[(&str, Tone)] = &[
 ];
 
 impl Tone {
-    fn color(self) -> Color {
+    pub(crate) fn color(self) -> Color {
         match self {
             Tone::Default => Color::Default,
             Tone::Positive => Color::Success,
