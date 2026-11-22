@@ -1,0 +1,34 @@
+Feature: Opening the preview of an agent's report by itself
+  With the "a2ui_preview.auto_open" setting, a ".a2ui.jsonl" report that an agent
+  writes into the project shows its preview without anyone asking for it. The
+  preview opens beside the editor, and the editor keeps focus.
+
+  Scenario: Creating a report opens its preview
+    Given a project open with auto_open set to "on_create"
+    When a "report.a2ui.jsonl" file is created in the project
+    Then its preview opens beside the editor
+
+  Scenario: Nothing opens when auto-open is off
+    Given a project open with auto_open set to "off"
+    When a "report.a2ui.jsonl" file is created in the project
+    Then no preview tab is opened
+
+  Scenario: Reports in a gitignored folder are not opened
+    Given a project open with auto_open set to "on_create" and a folder that git ignores
+    When a report is created in that folder
+    Then no preview tab is opened
+
+  Scenario: A second change does not open a second tab
+    Given a report whose preview has auto-opened
+    When the report is written again
+    Then the project still has one preview tab
+
+  Scenario: Auto open does not move focus
+    Given a project open with an editor focused
+    When a "report.a2ui.jsonl" file is created in the project
+    Then the focused editor stays active
+
+  Scenario: Changing the setting applies without a restart
+    Given a project open with auto_open set to "off"
+    When the setting is changed to "on_create" and a report is created
+    Then its preview opens beside the editor

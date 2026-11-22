@@ -19,11 +19,14 @@ ui_input.workspace = true
 language.workspace = true
 log.workspace = true
 multi_buffer.workspace = true
+project.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 ui.workspace = true
+util.workspace = true
 workspace.workspace = true
+worktree.workspace = true
 
 [dev-dependencies]
 db = { workspace = true, features = ["test-support"] }
@@ -33,5 +36,4 @@ gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 theme.workspace = true
 theme_settings.workspace = true
-util.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

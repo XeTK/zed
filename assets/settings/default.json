@@ -134,6 +134,8 @@
     //  - "off": only the preview command opens a preview
     //  - "on_open": also when a `*.a2ui.jsonl` file is opened in an editor
     //  - "on_create": also when a `*.a2ui.jsonl` file is created in the project
+    // Zed does not notice files created in a folder that git ignores, so write
+    // reports to a folder that is not ignored.
     //
     // Default: on_create
     "auto_open": "on_create",
