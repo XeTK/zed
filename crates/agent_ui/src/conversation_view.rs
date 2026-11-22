@@ -12296,8 +12296,8 @@ pub(crate) mod tests {
     ) {
         init_test(cx);
 
-        let first_id = acp::ToolCallId::new("awaiting-1");
-        let second_id = acp::ToolCallId::new("awaiting-2");
+        let first_id = acp_v1::ToolCallId::new("awaiting-1");
+        let second_id = acp_v1::ToolCallId::new("awaiting-2");
         let permission_options =
             ToolPermissionContext::new(TerminalTool::NAME, vec!["cargo test".to_string()])
                 .build_permission_options();
@@ -12306,12 +12306,12 @@ pub(crate) mod tests {
             (second_id.clone(), permission_options),
         ]));
         connection.set_next_prompt_updates(vec![
-            acp::SessionUpdate::ToolCall(
-                acp::ToolCall::new(first_id.clone(), "Run `cargo test`").kind(acp::ToolKind::Edit),
+            acp_v1::SessionUpdate::ToolCall(
+                acp_v1::ToolCall::new(first_id.clone(), "Run `cargo test`").kind(acp_v1::ToolKind::Edit),
             ),
-            acp::SessionUpdate::ToolCall(
-                acp::ToolCall::new(second_id.clone(), "Run `cargo build`")
-                    .kind(acp::ToolKind::Edit),
+            acp_v1::SessionUpdate::ToolCall(
+                acp_v1::ToolCall::new(second_id.clone(), "Run `cargo build`")
+                    .kind(acp_v1::ToolKind::Edit),
             ),
         ]);
 
@@ -13150,14 +13150,14 @@ pub(crate) mod tests {
     async fn test_tool_call_timer_runs_only_while_a_tool_call_is_running(cx: &mut TestAppContext) {
         init_test(cx);
 
-        let tool_call_id = acp::ToolCallId::new("long-running");
+        let tool_call_id = acp_v1::ToolCallId::new("long-running");
         let connection = StubAgentConnection::new();
         // The tool call starts and never reports back, like a command left
         // running after the turn that started it has ended.
-        connection.set_next_prompt_updates(vec![acp::SessionUpdate::ToolCall(
-            acp::ToolCall::new(tool_call_id.clone(), "Run something")
-                .kind(acp::ToolKind::Other)
-                .status(acp::ToolCallStatus::InProgress),
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::ToolCall(
+            acp_v1::ToolCall::new(tool_call_id.clone(), "Run something")
+                .kind(acp_v1::ToolKind::Other)
+                .status(acp_v1::ToolCallStatus::InProgress),
         )]);
 
         let (conversation_view, cx) =
@@ -13189,9 +13189,9 @@ pub(crate) mod tests {
         thread
             .update(cx, |thread, cx| {
                 thread.handle_session_update(
-                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                    acp_v1::SessionUpdate::ToolCallUpdate(acp_v1::ToolCallUpdate::new(
                         tool_call_id.clone(),
-                        acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
+                        acp_v1::ToolCallUpdateFields::new().status(acp_v1::ToolCallStatus::Completed),
                     )),
                     cx,
                 )
@@ -13219,15 +13219,15 @@ pub(crate) mod tests {
             });
         });
 
-        let tool_call_id = acp::ToolCallId::new("screenshot");
+        let tool_call_id = acp_v1::ToolCallId::new("screenshot");
         let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
         let connection = StubAgentConnection::new();
-        connection.set_next_prompt_updates(vec![acp::SessionUpdate::ToolCall(
-            acp::ToolCall::new(tool_call_id.clone(), "Take a screenshot")
-                .kind(acp::ToolKind::Other)
-                .status(acp::ToolCallStatus::Completed)
-                .content(vec![acp::ToolCallContent::Content(acp::Content::new(
-                    acp::ContentBlock::Image(acp::ImageContent::new(image, "image/png")),
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::ToolCall(
+            acp_v1::ToolCall::new(tool_call_id.clone(), "Take a screenshot")
+                .kind(acp_v1::ToolKind::Other)
+                .status(acp_v1::ToolCallStatus::Completed)
+                .content(vec![acp_v1::ToolCallContent::Content(acp_v1::Content::new(
+                    acp_v1::ContentBlock::Image(acp_v1::ImageContent::new(image, "image/png")),
                 ))]),
         )]);
 
@@ -13250,9 +13250,9 @@ pub(crate) mod tests {
         thread
             .update(cx, |thread, cx| {
                 thread.handle_session_update(
-                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                    acp_v1::SessionUpdate::ToolCallUpdate(acp_v1::ToolCallUpdate::new(
                         tool_call_id.clone(),
-                        acp::ToolCallUpdateFields::new().title("Screenshot taken"),
+                        acp_v1::ToolCallUpdateFields::new().title("Screenshot taken"),
                     )),
                     cx,
                 )
