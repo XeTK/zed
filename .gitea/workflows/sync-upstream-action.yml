@@ -1,13 +1,15 @@
-# Trial of ci-kit's `upstream-sync` action (xetk-infra/ci-kit#24, issue #68). Manual only,
-# and a dry run unless you untick it: the daily `sync-upstream.yml` (ci/upstream-sync) stays
-# the live sync until this has proven itself. When a real run is wanted, it uses its own
-# branch (`sync/upstream-main-action`) so it cannot fight the daily sync's PR.
+# Trial of ci-kit's `upstream-sync` scripts (xetk-infra/ci-kit#24, issue #68). Manual only, and a
+# dry run unless you untick it: the daily `sync-upstream.yml` (ci/upstream-sync) stays the live
+# sync until this has proven itself. A real run uses its own branch (`sync/upstream-main-action`)
+# so it cannot fight the daily sync's PR.
 #
 # Clean merge: no model. Conflict: headless Claude (through the lab LiteLLM gateway, key
-# LITELLM_KEY from the xetk user secrets) resolves it; the action only accepts a resolution
-# confined to the conflicted files, otherwise it opens the "sync blocked" issue.
+# LITELLM_KEY from the xetk user secrets) resolves it; publish only accepts a resolution confined
+# to the conflicted files, otherwise it opens the "sync blocked" issue.
 #
-# The action ref is the ci-kit PR branch while that PR is open; move it to `@v1` once merged.
+# ci-kit is private and this repo's jobs cannot fetch it as an action, so the job clones it with
+# SYNC_TOKEN and runs the same three scripts the action runs. Switch to
+# `uses: .../xetk-infra/ci-kit/upstream-sync@v1` once Cross-Repository Access allows it.
 name: sync-upstream-action
 
 on:
@@ -22,9 +24,13 @@ concurrency:
   group: sync-upstream-action
   cancel-in-progress: false
 
+env:
+  # ci-kit PR #35 (max-commits) while it is open; back to main once merged.
+  CI_KIT_REF: feat/33-upstream-sync-steps
+
 jobs:
   sync:
-    name: Sync with zed-industries/zed (ci-kit action)
+    name: Sync with zed-industries/zed (ci-kit scripts)
     runs-on: nixos-deploy
     timeout-minutes: 60
     steps:
@@ -34,18 +40,50 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Sync
-        uses: https://gitea.xetk.co.uk/xetk-infra/ci-kit/upstream-sync@feat/24-upstream-sync
-        with:
-          upstream-url: https://github.com/zed-industries/zed.git
-          sync-branch: sync/upstream-main-action
-          gitea-token: ${{ secrets.SYNC_TOKEN }}
-          llm-key: ${{ secrets.LITELLM_KEY }}
-          dry-run: ${{ github.event.inputs.dry_run == 'true' }}
-          notes: |
-            Keep the fork-only behaviour: MCP thread control in crates/agent_ui and crates/cli,
-            and the sidebar additions. Take upstream for everything else.
-          pr-footer: |
+      - name: Fetch ci-kit
+        env:
+          GITEA_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          git -c "http.extraheader=Authorization: token ${GITEA_TOKEN}" clone --quiet --depth 1 \
+            --branch "$CI_KIT_REF" https://gitea.xetk.co.uk/xetk-infra/ci-kit.git "$GITHUB_WORKSPACE/.ci-kit"
+          echo .ci-kit >>.git/info/exclude
+
+      - name: Prepare (merge; no model)
+        env:
+          GITEA_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          SYNC_REPO: ${{ github.repository }}
+          SYNC_UPSTREAM_URL: https://github.com/zed-industries/zed.git
+          SYNC_BRANCH: sync/upstream-main-action
+          SYNC_MAX_COMMITS: "150"
+          SYNC_DENIED: .gitea/workflows/*
+          SYNC_PR_FOOTER: |
             Release Notes:
 
             - N/A
+          SYNC_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+        run: nix run "$GITHUB_WORKSPACE/.ci-kit#upstream-sync-prepare"
+
+      - name: Rework (gateway key only; runs only on a conflict)
+        env:
+          SYNC_LLM_KEY: ${{ secrets.LITELLM_KEY }}
+          SYNC_PROMPT: ${{ github.workspace }}/.ci-kit/upstream-sync/prompt.md
+          SYNC_NOTES: |
+            Keep the fork-only behaviour: MCP thread control in crates/agent_ui and crates/cli,
+            and the sidebar additions. Take upstream for everything else.
+          SYNC_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+        run: nix run "$GITHUB_WORKSPACE/.ci-kit#upstream-sync-claude"
+
+      - name: Publish (Gitea token; checks the result, pushes, opens the PR or the issue)
+        if: ${{ !cancelled() }}
+        env:
+          GITEA_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          SYNC_REPO: ${{ github.repository }}
+          SYNC_UPSTREAM_URL: https://github.com/zed-industries/zed.git
+          SYNC_BRANCH: sync/upstream-main-action
+          SYNC_DENIED: .gitea/workflows/*
+          SYNC_PR_FOOTER: |
+            Release Notes:
+
+            - N/A
+          SYNC_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+        run: nix run "$GITHUB_WORKSPACE/.ci-kit#upstream-sync-publish"
