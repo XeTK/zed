@@ -206,13 +206,17 @@ registered component is missing from this table.
 
 ### Row width and gaps
 
-A `Row` gives each child a cell and shares its width between them. A child without a `weight`
-gets an equal share, and a child with a `weight` gets a share in proportion to it, so
-`weight: 2` is twice as wide as a child without one. Charts fill their cell, and a gauge
-scales down to fit it. A chart with less than a pixel per bar shows "Too narrow to draw". A row
-whose `justify` is not `start` keeps each child at its own width, so `spaceBetween` still
-pushes a label and a value apart. Dividers, spacers and children with `weight: 0` keep their own
-width.
+A `Row` shares its width between the children that fill: charts, `Gauge`, `DataTable`, `Card`,
+`Column`, `Row`, `KeyValueList`, `Timeline`, `Tabs`, `Image`, the fallback cards and any
+component not listed below. They share equally without a `weight`, and in proportion to it
+with one, so `weight: 2` is twice as wide as a child without one. A gauge scales down to fit
+its share. A chart with less than a pixel per bar shows "Too narrow to draw".
+
+Text, `Title`, `Heading`, `Caption`, `Label`, the inline text styles, `Icon`, `Badge`,
+`TagList`, `Link`, `Button`, `CheckBox` and the other interactive chips keep their own width,
+and long text wraps. A `weight` makes them share too. Dividers and spacers are placed as they
+are. A row whose `justify` is not `start` keeps every child at its own width, so
+`spaceBetween` still pushes a label and a value apart.
 
 Rows leave 16 px between children, columns 12 px, and the surface's root column 20 px.
 A `gap` number replaces that in steps of 4 px, so `gap: 2` is 8 px.

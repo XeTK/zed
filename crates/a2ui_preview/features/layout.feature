@@ -69,3 +69,13 @@ Feature: Layout containers
     When the surface is laid out
     Then the first leaves 8 pixels between its children, counting 4 pixel steps
     And the second leaves no gap
+
+  Scenario: An icon beside text keeps its own width
+    Given a row of an icon and a text
+    When the surface is laid out 400 pixels wide
+    Then the icon keeps its own width and the text starts 16 pixels after it
+
+  Scenario: Buttons in a row keep their own width
+    Given a row of two buttons in a wide pane
+    When the surface is laid out 1200 pixels wide
+    Then each button keeps its own width instead of half the row
