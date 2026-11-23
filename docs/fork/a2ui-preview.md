@@ -168,7 +168,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `BarChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `horizontal` [false], `stacked` [false]. Vertical category names are cut to their share of the width with an ellipsis, and the full name is in the tooltip. They never overlap. | https://a2ui.open.bot/components/BarChart |
 | `Sparkline` | `values`* (list of numbers), `label`, `value`, `delta`, `tone` [default] (default, positive, negative) | https://a2ui.open.bot/components/Sparkline |
 | `Heatmap` | `data`* (list of `x`, `y`, `value`), `title`, `subtitle`, `height`, `format` [number], `unit` | https://a2ui.open.bot/components/Heatmap |
-| `Gauge` | `value`*, `max`* (must be greater than `min`), `min` [0], `title`, `label`, `format` [number] | https://a2ui.open.bot/components/Gauge |
+| `Gauge` | `value`*, `max`* (must be greater than `min`), `min` [0], `title`, `label`, `format` [number], `thresholds`. **Fork extension** ([#153](https://gitea.xetk.co.uk/xetk/zed/issues/153)): the page lists no `thresholds`. Either a list of `{value, tone}`, where tone is `default`, `positive`, `warning` or `error`, or the shorthand `warning` and `error` numbers. The fill takes the tone of the highest threshold reached, and each threshold draws a tick on the arc. | https://a2ui.open.bot/components/Gauge |
 | `Button` | `label`, `child`, `action`, `variant`. Interactive: a chip, and its `label` shows under it. | https://a2ui.open.bot/components/Button |
 | `ButtonGroup` | `options`*, `label`, `value`. Interactive: a chip. | https://a2ui.open.bot/components/ButtonGroup |
 | `TextField` | `label`, `placeholder`, `value`, `variant`. Interactive: a chip, and its `placeholder` shows under it. | https://a2ui.open.bot/components/TextField |
@@ -205,7 +205,6 @@ Write your report as an A2UI v1.0 surface in a file named <name>.a2ui.jsonl.
 ## Known limits
 
 - **View only.** The preview cannot send anything back to the agent.
-- **No Gauge thresholds.** Warning and error colours are not drawn: [#153](https://gitea.xetk.co.uk/xetk/zed/issues/153).
 - **No function calls inside `formatString`.** Only `${/path}` works: [#96](https://gitea.xetk.co.uk/xetk/zed/issues/96).
 - **No local image paths.** `Image` takes http, https or data URLs. Relative and local paths are refused: [#118](https://gitea.xetk.co.uk/xetk/zed/issues/118).
 - **Not registered.** `AudioPlayer` and any component not in the table above. They show "not supported yet" and an `UNKNOWN_COMPONENT` error.

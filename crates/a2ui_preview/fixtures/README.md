@@ -16,7 +16,7 @@ are described here.
   `LineChart` data `x` values are numbers (run numbers), where the mockup had text, so the points can be plotted.
   The `Accordion` takes `items`; its one item starts closed, so the failure trace is hidden until opened (the page gives no default state).
   `Callout` keeps the mockup's `tone` (`warning`). The CopilotKit page lists no `tone` for Callout; the preview reads it anyway (#78 deviation).
-- `Gauge` takes `label` where the mockup used `unit`, and drops `thresholds`: the Gauge page lists neither a unit nor thresholds (#82).
+- `Gauge` takes `label` where the mockup used `unit`: the Gauge page lists no unit (#82). Its `thresholds` (warning at 6, error at 10) restore the mockup's colours. They are a fork extension, because the Gauge page lists no thresholds (#153), so the value 11.4 fills in the error colour.
 - `flake-report.a2ui.jsonl` holds only components that render, so it shows no errors. The
   interactive components and the fallback cards (`ButtonGroup`, `TextField`, `CheckBox`,
   both `Button`s, `FollowUp`, `HtmlView`, `Video` and `Map`) and the card that held them

@@ -61,3 +61,48 @@ Feature: Heatmap and Gauge
     Given gauges with a value above its max and a value below zero
     When they are rendered
     Then no error is reported
+
+  Scenario: A gauge below all its thresholds keeps the accent colour
+    Given a gauge whose value is below its lowest threshold
+    When the threshold tone is picked
+    Then no tone is picked, so the fill keeps the accent colour
+
+  Scenario: A gauge between thresholds takes the tone of the highest one it has reached
+    Given a gauge with warning at 6 and error at 10, and a value of 8
+    When the threshold tone is picked
+    Then the tone is warning
+
+  Scenario: A gauge exactly at a threshold takes the tone of that threshold
+    Given a gauge with warning at 6 and error at 10, and values of 6 and 10
+    When the threshold tone is picked for each value
+    Then 6 gives warning and 10 gives error
+
+  Scenario: A gauge above all its thresholds takes the tone of the highest
+    Given a gauge with warning at 6 and error at 10, and a value of 11.4
+    When the threshold tone is picked
+    Then the tone is error
+
+  Scenario: Unsorted thresholds pick the same tone as sorted ones
+    Given the thresholds for 10 (error) and 6 (warning), in that order
+    When the threshold tone is picked for several values
+    Then each value picks the same tone as the sorted thresholds
+
+  Scenario: A gauge reads thresholds as a list or as warning and error numbers
+    Given a gauge whose thresholds are a list, and one with warning 6 and error 10
+    When each is parsed
+    Then both keep the same thresholds
+
+  Scenario: A threshold outside the gauge range keeps its colour
+    Given a threshold of 40 on a gauge with a range of 0 to 16
+    When the tone is picked for a value of 41, and the tick is placed
+    Then the tone is error, and the tick is drawn at the end of the arc
+
+  Scenario: Invalid thresholds are reported and left out
+    Given thresholds with a text value, an unknown tone, a non-object item, a non-text tone, and a missing value, and a text warning
+    When the gauge is parsed
+    Then it still parses, keeps only the valid threshold, and reports six errors
+
+  Scenario: Gauges with thresholds render without errors
+    Given gauges with a list of thresholds, with warning and error numbers, and with a threshold outside the range
+    When they are rendered
+    Then no error is reported
