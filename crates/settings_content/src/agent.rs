@@ -205,6 +205,11 @@ pub struct ThreadControlPermissionsContent {
     ///
     /// Default: ask
     pub rename_thread: Option<ThreadControlPermission>,
+    /// Show the preview of an A2UI report (`.a2ui.jsonl`) beside the editor,
+    /// without moving focus.
+    ///
+    /// Default: allow
+    pub open_preview: Option<ThreadControlPermission>,
 }
 
 /// Threshold at which agent auto-compaction runs. See

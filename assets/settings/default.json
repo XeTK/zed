@@ -1436,7 +1436,9 @@
       // Archive or restore a thread.
       "archive_thread": "ask",
       // Change a thread's title.
-      "rename_thread": "ask"
+      "rename_thread": "ask",
+      // Show the preview of an A2UI report (.a2ui.jsonl) beside the editor, without moving focus.
+      "open_preview": "allow"
     },
     // Limit thread control to these folders. Only threads in them can be listed, read or
     // changed, and new threads can only be started in them. Empty means every project.
