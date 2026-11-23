@@ -125,3 +125,16 @@ Feature: Report components
     Given an accordion and a section with a child
     When they are rendered
     Then no error is reported
+
+  Scenario: A callout is padded and edged in its tone colour
+    Given a callout with a tone
+    When it is rendered
+    Then it has 12 pixels of padding, a 3 pixel left edge and a faint background in the tone's status colour
+    And its title is semibold
+
+  Scenario: The weather report fits a narrow pane
+    Given the weather report fixture
+    When it is laid out 300 pixels wide
+    Then it reports no errors
+    And its stats share equal columns and wrap onto a second row
+    And its charts draw and its gauge stays inside the pane

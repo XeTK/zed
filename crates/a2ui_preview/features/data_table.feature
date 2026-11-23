@@ -50,3 +50,9 @@ Feature: DataTable
     Given a table with a search box and the rows "Alpha" and "beta"
     When "ALP" is typed into the search box
     Then the table keeps only the row that matches
+
+  Scenario: A table too wide for its pane scrolls sideways
+    Given a table with six columns
+    When it is laid out 300 pixels wide
+    Then its columns keep 80 pixels each and the table scrolls sideways
+    And at 800 pixels wide the columns share the whole width
