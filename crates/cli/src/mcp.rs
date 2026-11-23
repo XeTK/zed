@@ -145,11 +145,11 @@ fn offered_tools(call: &dyn Fn(&str, Value) -> Result<Value>) -> Vec<Value> {
             let name = tool["name"].as_str().unwrap_or_default();
             tool["annotations"]["readOnlyHint"] == true
                 || permissions.as_ref().is_some_and(|permissions| {
-                    // Handing a thread back is offered whenever taking one is.
-                    let name = if name == "release_thread" {
-                        "claim_thread"
-                    } else {
-                        name
+                    let name = match name {
+                        // Handing a thread back is offered whenever taking one is.
+                        "release_thread" => "claim_thread",
+                        "open_a2ui_preview" => "open_preview",
+                        name => name,
                     };
                     permissions["permissions"][name]
                         .as_str()
@@ -297,6 +297,18 @@ fn all_tools() -> Vec<Value> {
                 "required": ["id", "title"],
             },
             "annotations": changes_a_thread,
+        }),
+        json!({
+            "name": "open_a2ui_preview",
+            "description": "Show the preview of an A2UI report (a file ending in .a2ui.jsonl) beside the editor in Zed, without moving focus, for example once you have finished writing it. The file must be inside a project that is open in Zed. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The report's absolute path." },
+                },
+                "required": ["path"],
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
         }),
     ]
 }
@@ -504,7 +516,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 12);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
@@ -523,6 +535,23 @@ mod tests {
         assert_eq!(required("claim_thread"), json!(["id"]));
         assert_eq!(required("release_thread"), json!(["id"]));
         assert_eq!(required("create_thread"), json!(["project", "text"]));
+        assert_eq!(required("open_a2ui_preview"), json!(["path"]));
+    }
+
+    #[test]
+    fn test_opening_a_preview_is_offered_as_its_open_preview_permission_says() {
+        let offered = |permission: &str| {
+            tool_names(Ok(json!({ "mode": "read_write", "permissions": {
+                "claim_thread": "deny", "send_message": "deny", "create_thread": "deny",
+                "cancel_turn": "deny", "archive_thread": "deny", "rename_thread": "deny",
+                "open_preview": permission } })))
+            .contains(&"open_a2ui_preview".to_string())
+        };
+        assert!(offered("allow"));
+        assert!(offered("ask"));
+        assert!(!offered("deny"));
+        let read_only = json!({ "mode": "read_only", "permissions": { "open_preview": "allow" } });
+        assert_eq!(tool_names(Ok(read_only)), READ_TOOLS);
     }
 
     #[test]
