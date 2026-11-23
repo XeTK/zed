@@ -7122,6 +7122,7 @@ mod tests {
     use acp_thread::{AgentConnection, StubAgentConnection, ThreadStatus};
     use action_log::ActionLog;
     use agent_client_protocol::schema::v1 as acp;
+    use agent_client_protocol::schema::v2 as acp_v2;
     use anyhow::{Result, anyhow};
     use feature_flags::FeatureFlagAppExt;
     use fs::FakeFs;
@@ -11992,7 +11993,7 @@ mod tests {
                 store.save(
                     crate::thread_metadata_store::ThreadMetadata {
                         thread_id,
-                        session_id: Some(acp::SessionId::new("control-test")),
+                        session_id: Some(acp_v2::SessionId::new("control-test")),
                         agent_id: agent::ZED_AGENT_ID.clone(),
                         title: Some("Control test".into()),
                         title_override: None,
@@ -12111,7 +12112,7 @@ mod tests {
                 store.save(
                     crate::thread_metadata_store::ThreadMetadata {
                         thread_id,
-                        session_id: Some(acp::SessionId::new("external-session")),
+                        session_id: Some(acp_v2::SessionId::new("external-session")),
                         agent_id: project::AgentId::new("stub"),
                         title: Some("External thread".into()),
                         title_override: None,
@@ -12325,7 +12326,7 @@ mod tests {
             sandboxed_terminal_temp_dir: None,
             sandbox_grants: Default::default(),
         };
-        let session_id = acp::SessionId::new("saved-zed-thread");
+        let session_id = acp_v2::SessionId::new("saved-zed-thread");
         let thread_store = cx.update(|_, cx| ThreadStore::global(cx));
         thread_store
             .update(&mut cx, |store, cx| {
@@ -12414,7 +12415,7 @@ mod tests {
         let run = acp::ToolCall::new("run-1", "Run `cargo test`").kind(acp::ToolKind::Execute);
         let connection =
             StubAgentConnection::new().with_permission_requests(HashMap::from_iter([(
-                acp::ToolCallId::new("run-1"),
+                acp_v2::ToolCallId::new("run-1"),
                 ToolPermissionContext::new(TerminalTool::NAME, vec!["cargo test".to_string()])
                     .build_permission_options(),
             )]));
@@ -12433,7 +12434,7 @@ mod tests {
                 store.save(
                     crate::thread_metadata_store::ThreadMetadata {
                         thread_id,
-                        session_id: Some(acp::SessionId::new("tool-thread")),
+                        session_id: Some(acp_v2::SessionId::new("tool-thread")),
                         agent_id: agent::ZED_AGENT_ID.clone(),
                         title: Some("Tool thread".into()),
                         title_override: None,
@@ -12598,7 +12599,7 @@ mod tests {
                 store.save(
                     crate::thread_metadata_store::ThreadMetadata {
                         thread_id,
-                        session_id: Some(acp::SessionId::new("saved-external")),
+                        session_id: Some(acp_v2::SessionId::new("saved-external")),
                         agent_id: project::AgentId::new("stub"),
                         title: Some("Saved external thread".into()),
                         title_override: None,
@@ -12673,7 +12674,7 @@ mod tests {
                 store.save(
                     crate::thread_metadata_store::ThreadMetadata {
                         thread_id: elsewhere,
-                        session_id: Some(acp::SessionId::new("closed-project")),
+                        session_id: Some(acp_v2::SessionId::new("closed-project")),
                         agent_id: project::AgentId::new("stub"),
                         title: Some("Closed project thread".into()),
                         title_override: None,
