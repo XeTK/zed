@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use gpui::{AnyElement, App, ElementId, FontWeight, Window, canvas, div, point, px};
+use gpui::{AnyElement, App, Bounds, ElementId, FontWeight, Window, canvas, div, point, px, size};
 use serde_json::Value;
 use ui::Tooltip;
 use ui::prelude::*;
@@ -13,9 +13,9 @@ use crate::catalog::Catalog;
 use crate::charts::basic::{FORMATS, FormatName, format_of};
 use crate::charts::category_label;
 use crate::charts::format::{Format, format_value};
-use crate::charts::paint::paint_arc;
+use crate::charts::paint::{paint_arc, paint_rect};
 use crate::components::layout::{choice, invalid, non_negative};
-use crate::components::report::{EmptyStateProps, empty_state};
+use crate::components::report::{EmptyStateProps, Tone, empty_state};
 use crate::error::ProtocolError;
 use crate::formatting::number_argument;
 use crate::protocol::ComponentSpec;
@@ -262,6 +262,7 @@ fn heatmap_grid(
 const GAUGE_WIDTH: f32 = 160.0;
 const GAUGE_STROKE: f32 = 14.0;
 const GAUGE_HEIGHT: f32 = GAUGE_WIDTH / 2.0 + GAUGE_STROKE;
+const GAUGE_TICK: f32 = 3.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GaugeProps {
@@ -271,6 +272,80 @@ pub struct GaugeProps {
     pub min: f64,
     pub max: f64,
     pub format: Format,
+    pub thresholds: Vec<GaugeThreshold>,
+}
+
+/// A value at which the gauge's fill changes to `tone`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaugeThreshold {
+    pub value: f64,
+    pub tone: Tone,
+}
+
+/// `error` maps to the theme's error colour, which `Tone` calls `Negative`.
+const GAUGE_TONES: &[(&str, Tone)] = &[
+    ("default", Tone::Default),
+    ("positive", Tone::Positive),
+    ("warning", Tone::Warning),
+    ("error", Tone::Negative),
+];
+
+/// The tone of the highest threshold at or below `value`, or `None` when `value` is below all
+/// of them. Input order does not matter, and a tie on the value keeps the later threshold.
+pub fn threshold_tone(value: f64, thresholds: &[GaugeThreshold]) -> Option<Tone> {
+    let mut reached: Option<&GaugeThreshold> = None;
+    for threshold in thresholds {
+        if threshold.value <= value && reached.is_none_or(|found| threshold.value >= found.value) {
+            reached = Some(threshold);
+        }
+    }
+    reached.map(|threshold| threshold.tone)
+}
+
+/// Reads `thresholds` as a list of `{value, tone}` objects, and the shorthand `warning` and
+/// `error` numbers. Both forms are a fork extension (#153), not on the Gauge page. A bad entry
+/// is reported and left out, so the rest of the gauge still renders.
+fn parse_thresholds(spec: &ComponentSpec, context: &mut RenderContext) -> Vec<GaugeThreshold> {
+    let mut thresholds = Vec::new();
+    for item in context.list(spec, "thresholds").unwrap_or_default() {
+        let Value::Object(fields) = &item else {
+            context.report(invalid(
+                spec,
+                "thresholds",
+                format!("each threshold must be an object, found {}", kind(&item)),
+            ));
+            continue;
+        };
+        let value = match number_argument(fields, "value") {
+            Ok(value) => value,
+            Err(error) => {
+                context.report(error);
+                continue;
+            }
+        };
+        let tone_text = match fields.get("tone") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) => {
+                context.report(invalid(
+                    spec,
+                    "thresholds",
+                    format!("`tone` must be text, found {}", kind(other)),
+                ));
+                continue;
+            }
+        };
+        match choice(spec, "thresholds", tone_text, GAUGE_TONES, Tone::Default) {
+            Ok(tone) => thresholds.push(GaugeThreshold { value, tone }),
+            Err(error) => context.report(error),
+        }
+    }
+    for (name, tone) in [("warning", Tone::Warning), ("error", Tone::Negative)] {
+        if let Some(value) = context.number(spec, name) {
+            thresholds.push(GaugeThreshold { value, tone });
+        }
+    }
+    thresholds
 }
 
 /// Where `value` sits between `min` and `max`, from 0 to 1. The value is clamped first. A span
@@ -285,6 +360,8 @@ pub fn gauge_fraction(value: f64, min: f64, max: f64) -> f32 {
 
 /// <https://a2ui.open.bot/components/Gauge>. The page lists `min` and `max` without defaults.
 /// Here `min` defaults to 0, and `max` is required, because the arc needs a span above zero.
+/// `thresholds` (or `warning` and `error` numbers) is a fork extension (#153): the fill takes
+/// the tone of the highest threshold reached, and each threshold draws a tick on the arc.
 pub fn parse_gauge_props(
     spec: &ComponentSpec,
     context: &mut RenderContext,
@@ -312,6 +389,7 @@ pub fn parse_gauge_props(
         min,
         max,
         format: format_of(format_name),
+        thresholds: parse_thresholds(spec, context),
     })
 }
 
@@ -338,7 +416,15 @@ pub fn render_gauge(
     };
     let fraction = gauge_fraction(props.value, props.min, props.max);
     let track = cx.theme().colors().border;
-    let fill = Color::Accent.color(cx);
+    let fill = threshold_tone(props.value, &props.thresholds)
+        .map_or(Color::Accent, Tone::color)
+        .color(cx);
+    let tick_color = cx.theme().colors().text;
+    let tick_fractions: Vec<f32> = props
+        .thresholds
+        .iter()
+        .map(|threshold| gauge_fraction(threshold.value, props.min, props.max))
+        .collect();
     let dial = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -350,6 +436,22 @@ pub fn render_gauge(
             );
             paint_arc(window, center, radius, PI, PI, stroke, track);
             paint_arc(window, center, radius, PI, PI * fraction, stroke, fill);
+            for &tick in &tick_fractions {
+                let angle = PI + PI * tick;
+                let tick_center = point(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                );
+                let origin = point(
+                    tick_center.x - px(GAUGE_TICK / 2.0),
+                    tick_center.y - px(GAUGE_TICK / 2.0),
+                );
+                paint_rect(
+                    window,
+                    Bounds::new(origin, size(px(GAUGE_TICK), px(GAUGE_TICK))),
+                    tick_color,
+                );
+            }
         },
     )
     .absolute()
@@ -660,6 +762,134 @@ mod tests {
         let mut catalog = Catalog::new();
         register(&mut catalog);
         let errors = render_in_view(cx, surface, catalog, &["gauge", "over", "under"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    fn threshold(value: f64, tone: Tone) -> GaugeThreshold {
+        GaugeThreshold { value, tone }
+    }
+
+    fn warn_at_six_and_alert_at_ten() -> Vec<GaugeThreshold> {
+        vec![
+            threshold(6.0, Tone::Warning),
+            threshold(10.0, Tone::Negative),
+        ]
+    }
+
+    #[test]
+    fn scenario_a_gauge_below_all_its_thresholds_keeps_the_accent_colour() {
+        assert_eq!(threshold_tone(2.0, &warn_at_six_and_alert_at_ten()), None);
+        assert_eq!(threshold_tone(2.0, &[]), None);
+    }
+
+    #[test]
+    fn scenario_a_gauge_between_thresholds_takes_the_tone_of_the_highest_one_it_has_reached() {
+        assert_eq!(
+            threshold_tone(8.0, &warn_at_six_and_alert_at_ten()),
+            Some(Tone::Warning)
+        );
+    }
+
+    #[test]
+    fn scenario_a_gauge_exactly_at_a_threshold_takes_the_tone_of_that_threshold() {
+        let thresholds = warn_at_six_and_alert_at_ten();
+        assert_eq!(threshold_tone(6.0, &thresholds), Some(Tone::Warning));
+        assert_eq!(threshold_tone(10.0, &thresholds), Some(Tone::Negative));
+    }
+
+    #[test]
+    fn scenario_a_gauge_above_all_its_thresholds_takes_the_tone_of_the_highest() {
+        let thresholds = warn_at_six_and_alert_at_ten();
+        assert_eq!(threshold_tone(11.4, &thresholds), Some(Tone::Negative));
+        assert_eq!(threshold_tone(1000.0, &thresholds), Some(Tone::Negative));
+    }
+
+    #[test]
+    fn scenario_unsorted_thresholds_pick_the_same_tone_as_sorted_ones() {
+        let unsorted = vec![
+            threshold(10.0, Tone::Negative),
+            threshold(6.0, Tone::Warning),
+        ];
+        for value in [2.0, 6.0, 8.0, 10.0, 11.4] {
+            assert_eq!(
+                threshold_tone(value, &unsorted),
+                threshold_tone(value, &warn_at_six_and_alert_at_ten()),
+                "value {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tie_on_a_threshold_value_takes_the_later_threshold() {
+        let tied = vec![
+            threshold(6.0, Tone::Warning),
+            threshold(6.0, Tone::Positive),
+        ];
+        assert_eq!(threshold_tone(6.0, &tied), Some(Tone::Positive));
+    }
+
+    #[test]
+    fn scenario_a_gauge_reads_thresholds_as_a_list_or_as_warning_and_error_numbers() {
+        let (listed, listed_errors) = parse_gauge_with(json!({
+            "id": "gauge", "component": "Gauge", "value": 11.4, "max": 16,
+            "thresholds": [{"value": 6, "tone": "warning"}, {"value": 10, "tone": "error"}]
+        }));
+        let (shorthand, shorthand_errors) = parse_gauge_with(json!({
+            "id": "gauge", "component": "Gauge", "value": 11.4, "max": 16,
+            "warning": 6, "error": 10
+        }));
+        assert!(listed_errors.is_empty(), "{listed_errors:?}");
+        assert!(shorthand_errors.is_empty(), "{shorthand_errors:?}");
+        let expected = warn_at_six_and_alert_at_ten();
+        assert_eq!(listed.expect("valid gauge").thresholds, expected);
+        assert_eq!(shorthand.expect("valid gauge").thresholds, expected);
+    }
+
+    #[test]
+    fn scenario_a_threshold_outside_the_gauge_range_keeps_its_colour() {
+        let beyond = vec![threshold(40.0, Tone::Negative)];
+        assert_eq!(threshold_tone(41.0, &beyond), Some(Tone::Negative));
+        assert_eq!(gauge_fraction(40.0, 0.0, 16.0), 1.0);
+        assert_eq!(gauge_fraction(-5.0, 0.0, 16.0), 0.0);
+    }
+
+    #[test]
+    fn scenario_invalid_thresholds_are_reported_and_left_out() {
+        let (result, errors) = parse_gauge_with(json!({
+            "id": "gauge", "component": "Gauge", "value": 11.4, "max": 16,
+            "thresholds": [
+                {"value": "high", "tone": "warning"},
+                {"value": 2, "tone": "purple"},
+                "six",
+                {"value": 3, "tone": 5},
+                {"tone": "warning"},
+                {"value": 6, "tone": "warning"}
+            ],
+            "warning": "soon"
+        }));
+        let props = result.expect("the gauge still parses");
+        assert_eq!(props.thresholds, [threshold(6.0, Tone::Warning)]);
+        assert_eq!(errors.len(), 6, "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_gauges_with_thresholds_render_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "tiers", "component": "Gauge", "value": 11.4, "max": 16,
+                   "thresholds": [{"value": 6, "tone": "warning"}, {"value": 10, "tone": "error"}]}),
+            json!({"id": "shorthand", "component": "Gauge", "value": 2, "max": 16,
+                   "warning": 6, "error": 10}),
+            json!({"id": "beyond", "component": "Gauge", "value": 40, "max": 16,
+                   "thresholds": [{"value": 40, "tone": "error"}, {"value": -4, "tone": "warning"}]}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let errors = render_in_view(cx, surface, catalog, &["tiers", "shorthand", "beyond"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 }
