@@ -2160,9 +2160,7 @@ impl ConversationView {
             let persist = this.update(cx, |this, cx| {
                 let thread = this.root_thread(cx)?;
                 let thread = thread.read(cx);
-                if !thread.is_draft_thread() {
-                    return None;
-                }
+                // Fork: no `is_draft_thread()` guard, so unsent follow-ups on sent threads persist too.
                 let snapshot: Vec<acp_v2::ContentBlock> = thread
                     .draft_prompt()
                     .map(|p| p.to_vec())
