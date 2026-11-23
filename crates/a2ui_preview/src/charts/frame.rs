@@ -3,12 +3,12 @@
 //! from the data, in plot units, when the data changes. Each paint maps it to the pixels of the
 //! bounds the chart is given, and the marks are rebuilt only when those bounds change.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, ElementId, MouseMoveEvent, Path, Pixels, Point, Render,
-    Window, canvas, point, px, relative, size,
+    AnyElement, App, Bounds, Context, Div, ElementId, EntityId, MouseMoveEvent, Path, Pixels,
+    Point, Render, Window, canvas, point, px, relative, size,
 };
 use serde_json::Value;
 use ui::Tooltip;
@@ -139,6 +139,9 @@ struct ChartGeometry {
     x_ticks: Vec<Tick>,
     y_ticks: Vec<Tick>,
     marks: RefCell<Option<CachedMarks>>,
+    /// Whether the last paint was too narrow to draw. Render reads it to show a note instead
+    /// of the axes, because only paint knows the width.
+    too_narrow: Cell<bool>,
 }
 
 /// The paths, bar rectangles and hover points in window coordinates, built for the bounds they
@@ -233,6 +236,7 @@ impl ChartGeometry {
             x_ticks,
             y_ticks,
             marks: RefCell::new(None),
+            too_narrow: Cell::new(false),
         })
     }
 
@@ -252,6 +256,7 @@ impl ChartGeometry {
             x_ticks: Vec::new(),
             y_ticks: Vec::new(),
             marks: RefCell::new(None),
+            too_narrow: Cell::new(false),
         }
     }
 
@@ -277,8 +282,24 @@ impl ChartGeometry {
         stale
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// A vertical bar needs a pixel of plot width, and any other chart one pixel in all.
+    fn is_too_narrow(&self, plot: PlotArea) -> bool {
+        let needed = match self.options.bar {
+            Some(Orientation::Vertical) => self.bars.iter().map(Vec::len).sum::<usize>().max(1),
+            _ => 1,
+        };
+        self.options.annotated && plot.width < needed as f64
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, view: EntityId, window: &mut Window, cx: &mut App) {
         let plot = self.plot_for(bounds);
+        let too_narrow = self.is_too_narrow(plot);
+        if self.too_narrow.replace(too_narrow) != too_narrow {
+            cx.notify(view);
+        }
+        if too_narrow {
+            return;
+        }
         if self.options.annotated {
             self.paint_grid(bounds, plot, window, cx);
         }
@@ -493,7 +514,7 @@ impl ChartFrame {
     }
 
     fn hover_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if !self.geometry.options.annotated {
+        if !self.geometry.options.annotated || self.geometry.too_narrow.get() {
             return;
         }
         let hovered = {
@@ -603,6 +624,8 @@ impl Render for ChartFrame {
                         .color(Color::Muted),
                 )
         });
+        let too_narrow = geometry.too_narrow.get();
+        let view = cx.entity_id();
         let chart = div()
             .id("a2ui-chart-frame")
             .relative()
@@ -613,13 +636,29 @@ impl Render for ChartFrame {
             .child(
                 canvas(|_, _, _| {}, {
                     let geometry = geometry.clone();
-                    move |bounds, _, window, cx| geometry.paint(bounds, window, cx)
+                    move |bounds, _, window, cx| geometry.paint(bounds, view, window, cx)
                 })
                 .absolute()
                 .size_full(),
             )
-            .child(x_band)
-            .children(y_labels);
+            .when(too_narrow, |chart| {
+                chart.child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_center()
+                        .debug_selector(|| "a2ui-chart-too-narrow".to_string())
+                        .child(
+                            Label::new("Too narrow to draw")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+            })
+            .when(!too_narrow, |chart| chart.child(x_band).children(y_labels));
         let mut chart = match geometry.options.width {
             Some(width) => chart.w(px(width as f32)),
             None => chart.w_full(),
@@ -629,7 +668,7 @@ impl Render for ChartFrame {
         }
         v_flex()
             .gap_2()
-            .when(geometry.shows_legend(), |column| {
+            .when(geometry.shows_legend() && !too_narrow, |column| {
                 column.child(legend(&geometry, cx))
             })
             .child(chart)
@@ -968,6 +1007,27 @@ mod tests {
         };
         assert_eq!(last_x(480.0), Some(468.0));
         assert_eq!(last_x(900.0), Some(888.0));
+    }
+
+    #[test]
+    fn scenario_a_bar_chart_draws_seven_bars_in_120_pixels() {
+        let data: Vec<Value> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            .iter()
+            .enumerate()
+            .map(|(index, day)| json!({"x": day, "y": index + 1}))
+            .collect();
+        let options = FrameOptions {
+            bar: Some(Orientation::Vertical),
+            ..FrameOptions::default()
+        };
+        let geometry = geometry(&data, options);
+        let chart = bounds(120.0, 200.0);
+        assert!(!geometry.is_too_narrow(geometry.plot_for(chart)));
+        let mut marks = None;
+        geometry.refresh_marks(&mut marks, chart);
+        let bars = marks.map(|cached| cached.bars).unwrap_or_default();
+        assert_eq!(bars.len(), 7);
+        assert!(bars.iter().all(|(_, bar)| bar.size.width >= px(1.0)));
     }
 
     #[test]

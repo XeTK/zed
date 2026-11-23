@@ -362,7 +362,7 @@ mod tests {
     use crate::charts::axis::{BarLayout, PlotArea, bar_layout};
     use crate::charts::{group_categories, stack_series};
     use crate::error::ErrorCode;
-    use crate::render_context::test_view::render_in_view;
+    use crate::render_context::test_view::{render_at_width, render_in_view};
     use crate::surface::Surface;
 
     fn init(cx: &mut TestAppContext) {
@@ -689,6 +689,28 @@ mod tests {
         register(&mut catalog);
         let errors = render_in_view(cx, surface, catalog, &["vertical", "horizontal"]);
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_a_chart_too_narrow_to_draw_shows_a_note(cx: &mut TestAppContext) {
+        init(cx);
+        let shows_note = |width: f32, cx: &mut TestAppContext| {
+            let mut surface = Surface::new("test");
+            surface.upsert_component(
+                ComponentSpec::from_value(json!({
+                    "id": "rain", "component": "BarChart",
+                    "data": [{"x": "Mon", "y": 1}, {"x": "Tue", "y": 3}, {"x": "Wed", "y": 2}]
+                }))
+                .expect("valid component"),
+            );
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            let cx = render_at_width(cx, surface, catalog, "rain", width);
+            cx.debug_bounds("a2ui-chart-too-narrow").is_some()
+        };
+        // The margins take 60 px, which leaves 2 px of plot for three bars.
+        assert!(shows_note(62., cx));
+        assert!(!shows_note(63., cx));
     }
 
     #[gpui::test]

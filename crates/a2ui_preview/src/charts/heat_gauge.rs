@@ -469,8 +469,10 @@ pub fn render_gauge(
         );
     let arc = div()
         .relative()
-        .w(px(GAUGE_WIDTH))
-        .h(px(GAUGE_HEIGHT))
+        .w_full()
+        .max_w(px(GAUGE_WIDTH))
+        .aspect_ratio(GAUGE_WIDTH / GAUGE_HEIGHT)
+        .debug_selector(|| "a2ui-gauge-arc".to_string())
         .child(dial)
         .child(value_label);
     v_flex()
@@ -500,7 +502,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::render_context::test_view::render_in_view;
+    use crate::render_context::test_view::{render_at_width, render_in_view};
     use crate::surface::Surface;
 
     fn init(cx: &mut TestAppContext) {
@@ -763,6 +765,31 @@ mod tests {
         register(&mut catalog);
         let errors = render_in_view(cx, surface, catalog, &["gauge", "over", "under"]);
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_a_gauge_scales_down_to_fit_its_cell_and_stays_centred(cx: &mut TestAppContext) {
+        init(cx);
+        let arc_at = |width: f32, cx: &mut TestAppContext| {
+            let mut surface = Surface::new("test");
+            surface.upsert_component(
+                ComponentSpec::from_value(
+                    json!({"id": "gauge", "component": "Gauge", "value": 3, "max": 10}),
+                )
+                .expect("valid component"),
+            );
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            let cx = render_at_width(cx, surface, catalog, "gauge", width);
+            cx.debug_bounds("a2ui-gauge-arc")
+                .expect("the arc was laid out")
+        };
+        let narrow = arc_at(80., cx);
+        assert_eq!(narrow.size.width, px(80.));
+        assert_eq!(narrow.size.height, px(GAUGE_HEIGHT / 2.));
+        let wide = arc_at(400., cx);
+        assert_eq!(wide.size.width, px(GAUGE_WIDTH));
+        assert_eq!(wide.left(), px((400. - GAUGE_WIDTH) / 2.));
     }
 
     fn threshold(value: f64, tone: Tone) -> GaugeThreshold {
