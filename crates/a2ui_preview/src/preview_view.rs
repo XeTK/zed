@@ -181,6 +181,34 @@ impl A2uiPreviewView {
         Self::activate_or_add_preview(buffer, target_pane, false, window, cx);
     }
 
+    /// For previews nobody asked for, such as auto-open and agents. Joining a pane that
+    /// already shows a preview stops each new report from splitting off another pane,
+    /// since the last preview's pane is often the active pane by then.
+    pub(crate) fn open_preview_beside_other_previews(
+        workspace: &mut Workspace,
+        buffer: Entity<Buffer>,
+        origin_pane: Entity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let preview_pane = workspace
+            .panes()
+            .iter()
+            .find(|pane| {
+                pane.read(cx)
+                    .items_of_type::<A2uiPreviewView>()
+                    .next()
+                    .is_some()
+            })
+            .cloned();
+        match preview_pane {
+            Some(pane) => Self::activate_or_add_preview(buffer, pane, false, window, cx),
+            None => {
+                Self::open_preview_to_the_side_of_pane(workspace, buffer, origin_pane, window, cx)
+            }
+        }
+    }
+
     fn activate_or_add_preview(
         buffer: Entity<Buffer>,
         pane: Entity<Pane>,
