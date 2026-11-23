@@ -149,6 +149,14 @@ impl<'a> RenderContext<'a> {
         }
     }
 
+    /// The number in `prop`, without reporting anything. A container reads its children's
+    /// `weight` this way, and each child reports its own bad values when it renders.
+    pub fn peek_number(&self, spec: &ComponentSpec, prop: &str) -> Option<f64> {
+        binding::resolve(spec.prop(prop)?, &self.scope())
+            .ok()?
+            .as_f64()
+    }
+
     /// Renders `componentId` once per item of the array at `path`, in a scope where
     /// relative paths read that item. A missing array renders nothing.
     fn render_template(
@@ -578,7 +586,11 @@ mod tests {
 /// bare window draw has no view, and some elements (scroll containers, keyed state) need one.
 #[cfg(test)]
 pub(crate) mod test_view {
-    use gpui::{Context, Entity, IntoElement, ParentElement, Render, TestAppContext, Window, div};
+    use gpui::prelude::FluentBuilder;
+    use gpui::{
+        Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+        VisualTestContext, Window, div, px,
+    };
 
     use super::RenderContext;
     use crate::catalog::Catalog;
@@ -591,6 +603,7 @@ pub(crate) mod test_view {
         pub roots: Vec<String>,
         pub errors: Vec<ProtocolError>,
         pub rendered: bool,
+        pub width: Option<f32>,
     }
 
     impl Render for TestView {
@@ -602,7 +615,9 @@ pub(crate) mod test_view {
             }
             self.errors = context.take_errors();
             self.rendered = true;
-            div().children(children)
+            div()
+                .when_some(self.width, |element, width| element.w(px(width)))
+                .children(children)
         }
     }
 
@@ -620,11 +635,34 @@ pub(crate) mod test_view {
             roots,
             errors: Vec::new(),
             rendered: false,
+            width: None,
         });
         cx.run_until_parked();
         view.update(cx, |view, _| {
             assert!(view.rendered, "the test view was not rendered");
             std::mem::take(&mut view.errors)
         })
+    }
+
+    /// Renders `root` in a window view `width` pixels wide, so a test can read the bounds of
+    /// elements that set a `debug_selector`.
+    pub fn render_at_width<'a>(
+        cx: &'a mut TestAppContext,
+        surface: Surface,
+        catalog: Catalog,
+        root: &str,
+        width: f32,
+    ) -> &'a mut VisualTestContext {
+        let roots = vec![root.to_string()];
+        let (_, cx) = cx.add_window_view(|_, _| TestView {
+            surface,
+            catalog,
+            roots,
+            errors: Vec::new(),
+            rendered: false,
+            width: Some(width),
+        });
+        cx.run_until_parked();
+        cx
     }
 }
