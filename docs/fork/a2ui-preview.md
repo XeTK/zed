@@ -44,6 +44,24 @@ decides when the preview opens by itself:
   a folder that git ignores is not seen, because Zed does not read an ignored folder until you
   expand it in the project panel. Write reports to a folder that git does not ignore.
 
+## Opening from an agent
+
+An agent connected through `zed --mcp` can choose when to show a report, for example once it
+has finished writing it, by calling the `open_a2ui_preview` tool with the report's absolute
+path. The preview opens beside the editor without taking focus. If it is already open, that
+tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool> }`.
+
+- It needs `agent.thread_control` set to `read_write`. Its permission,
+  `agent.thread_control_permissions.open_preview`, is `allow` by default, and can be set to
+  `ask` or `deny` like the others. With `off` or `read_only` it is refused.
+- The path must end in `.a2ui.jsonl` and be inside a folder of a local project that is open in
+  Zed, and inside `agent.thread_control_projects` when that is set. Symlinks and `..` are
+  resolved before the check, so a link that points outside the project is refused.
+
+```json
+{ "agent": { "thread_control": "read_write", "thread_control_permissions": { "open_preview": "allow" } } }
+```
+
 ## File format
 
 Each line is one JSON object. Blank lines are skipped. Line numbers in error messages
