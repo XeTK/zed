@@ -8150,7 +8150,7 @@ impl ThreadView {
                                 .as_ref()
                                 .map(|info| {
                                     conversation
-                                        .pending_tool_call_count_for_session(&info.session_id)
+                                        .pending_tool_call_count_for_session(&info.session_id, cx)
                                 })
                                 .unwrap_or(0)
                         }
