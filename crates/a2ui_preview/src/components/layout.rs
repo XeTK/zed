@@ -331,17 +331,48 @@ pub fn render_column(
         .into_any_element()
 }
 
+/// Components whose natural width is their content. In a row they keep that width rather than
+/// share the row; every other component, including an unknown one, fills its share.
+const CONTENT_SIZED: &[&str] = &[
+    "Text",
+    "Title",
+    "Heading",
+    "Caption",
+    "Label",
+    "Bold",
+    "Italic",
+    "Underline",
+    "Strikethrough",
+    "Icon",
+    "Badge",
+    "TagList",
+    "Link",
+    "Avatar",
+    "Button",
+    "ButtonGroup",
+    "CheckBox",
+    "ChoicePicker",
+    "TextField",
+    "Slider",
+    "DateTimeInput",
+    "FollowUp",
+];
+
 /// How much of a row's width a child takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Share {
-    Equal,
+    /// An equal share of the row, for charts, tables, cards and other containers.
+    Fill,
     Weight(f64),
-    /// Its own width: a divider or spacer, or a child with weight 0.
+    /// Its content's width, shrinking so long text wraps.
+    Content,
+    /// Placed as is: a divider, or a spacer that grows by itself.
     Own,
 }
 
 /// The share of each child listed in `children`, in the order `RenderContext::children`
-/// renders them. A template list has no IDs to look up, so its children share equally.
+/// renders them; both skip entries that are not IDs. A template list has no IDs to look up,
+/// so its children fill. A child that has not arrived yet fills too.
 fn child_shares(spec: &ComponentSpec, context: &RenderContext) -> Vec<Share> {
     let Some(Value::Array(ids)) = spec.prop("children") else {
         return Vec::new();
@@ -350,15 +381,17 @@ fn child_shares(spec: &ComponentSpec, context: &RenderContext) -> Vec<Share> {
         .filter_map(Value::as_str)
         .map(|id| {
             let Some(child) = context.surface().component(id) else {
-                return Share::Equal;
+                return Share::Fill;
             };
-            if matches!(child.component.as_str(), "Divider" | "Spacer") {
+            let kind = child.component.as_str();
+            if matches!(kind, "Divider" | "Spacer") {
                 return Share::Own;
             }
             match context.peek_number(child, "weight") {
-                None => Share::Equal,
                 Some(weight) if weight > 0.0 => Share::Weight(weight),
-                Some(_) => Share::Own,
+                Some(_) => Share::Content,
+                None if CONTENT_SIZED.contains(&kind) => Share::Content,
+                None => Share::Fill,
             }
         })
         .collect()
@@ -366,10 +399,12 @@ fn child_shares(spec: &ComponentSpec, context: &RenderContext) -> Vec<Share> {
 
 /// <https://a2ui.open.bot/components/Row>
 ///
-/// Each child sits in a cell that shares the row's width: equally without a `weight`, or in
-/// proportion to it. Charts and gauges have no width of their own, so without the cells they
-/// would shrink to nothing. Dividers and spacers keep their own width. A row whose `justify` packs children elsewhere than the start keeps
-/// them at their own width, so `spaceBetween` still pushes a label and a value apart.
+/// Charts, tables and containers have no width of their own, so each sits in a cell that
+/// shares the row: equally, or in proportion to its `weight`. Text, icons, buttons and other
+/// content-sized children keep their own width unless they have a `weight`.
+///
+/// A row whose `justify` packs children elsewhere than the start keeps every child at its own
+/// width, so `spaceBetween` still pushes a label and a value apart.
 pub fn render_row(
     spec: &ComponentSpec,
     context: &mut RenderContext,
@@ -383,25 +418,35 @@ pub fn render_row(
     let gap = stack_gap(spec, context, ROW_GAP);
     let shares = child_shares(spec, context);
     let children = context.children(spec, "children", window, cx);
-    let shares_width = matches!(props.justify, Justify::Start | Justify::Stretch);
-    let children = children.into_iter().enumerate().map(|(index, child)| {
-        let share = shares.get(index).copied().unwrap_or(Share::Equal);
-        let cell = div().flex().flex_col().min_w_0();
-        match share {
-            _ if !shares_width => child,
+    let row = apply_stack(div().flex().flex_row(), &props).gap(px(gap));
+    if !matches!(props.justify, Justify::Start | Justify::Stretch) {
+        return row.children(children).into_any_element();
+    }
+    let cells = children.into_iter().enumerate().map(|(index, child)| {
+        let cell = || {
+            div()
+                .min_w_0()
+                .debug_selector(|| format!("a2ui-row-cell-{index}"))
+        };
+        match shares.get(index).copied().unwrap_or(Share::Fill) {
             Share::Own => child,
-            Share::Equal => cell.flex_1().child(child).into_any_element(),
-            Share::Weight(weight) => cell
+            Share::Content => cell().flex_shrink(1.).child(child).into_any_element(),
+            Share::Fill => cell()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .child(child)
+                .into_any_element(),
+            Share::Weight(weight) => cell()
+                .flex()
+                .flex_col()
                 .flex_grow(weight as f32)
                 .flex_basis(px(0.))
                 .child(child)
                 .into_any_element(),
         }
     });
-    apply_stack(div().flex().flex_row(), &props)
-        .gap(px(gap))
-        .children(children)
-        .into_any_element()
+    row.children(cells).into_any_element()
 }
 
 /// <https://a2ui.open.bot/components/Box>
@@ -967,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn dividers_spacers_and_zero_weights_keep_their_own_width() {
+    fn each_row_child_takes_the_share_its_kind_and_weight_give() {
         let mut surface = Surface::new("test");
         for component in [
             json!({"id": "row", "component": "Row", "children": ["d", "s", "z", "w", "e", "later"]}),
@@ -984,17 +1029,81 @@ mod tests {
         let catalog = Catalog::new();
         let context = RenderContext::new(&surface, &catalog);
         let row = surface.component("row").expect("the row exists");
+        // "e" has an invalid weight, which the Text reports itself, so it keeps its content
+        // width; "later" has not arrived yet, so its placeholder fills.
         assert_eq!(
             child_shares(row, &context),
             vec![
                 Share::Own,
                 Share::Own,
-                Share::Own,
+                Share::Content,
                 Share::Weight(3.0),
-                Share::Equal,
-                Share::Equal
+                Share::Content,
+                Share::Fill
             ]
         );
+    }
+
+    /// Lays out a row of real components `width` pixels wide and returns the bounds of its first two cells.
+    fn row_cells(
+        children: Vec<Value>,
+        width: f32,
+        cx: &mut TestAppContext,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let mut surface = Surface::new("test");
+        surface.upsert_component(
+            ComponentSpec::from_value(
+                json!({"id": "root", "component": "Row", "children": ["a", "b"]}),
+            )
+            .expect("valid component"),
+        );
+        for child in children {
+            surface.upsert_component(ComponentSpec::from_value(child).expect("valid component"));
+        }
+        let cx = render_at_width(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            ROOT_COMPONENT_ID,
+            width,
+        );
+        (
+            bounds_of(cx, "a2ui-row-cell-0"),
+            bounds_of(cx, "a2ui-row-cell-1"),
+        )
+    }
+
+    #[gpui::test]
+    fn scenario_an_icon_beside_text_keeps_its_own_width(cx: &mut TestAppContext) {
+        init(cx);
+        let (icon, text) = row_cells(
+            vec![
+                json!({"id": "a", "component": "Icon", "name": "info"}),
+                json!({"id": "b", "component": "Text", "text": "Two runs failed"}),
+            ],
+            400.,
+            cx,
+        );
+        assert!(icon.size.width < px(40.), "{icon:?}");
+        assert_eq!(text.left() - icon.right(), px(ROW_GAP));
+        assert!(text.size.width < px(200.), "{text:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_buttons_in_a_row_keep_their_own_width(cx: &mut TestAppContext) {
+        init(cx);
+        let (first, second) = row_cells(
+            vec![
+                json!({"id": "a", "component": "Button", "label": "Retry"}),
+                json!({"id": "b", "component": "Button", "label": "Skip"}),
+            ],
+            1200.,
+            cx,
+        );
+        // Each button is a preview chip with a long note, so the pane is wide enough for both.
+        assert!(first.size.width < px(592.), "{first:?}");
+        assert_eq!(second.left() - first.right(), px(ROW_GAP));
+        assert!(second.right() < px(1200.), "{second:?}");
     }
 
     #[gpui::test]
