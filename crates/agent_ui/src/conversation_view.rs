@@ -15933,12 +15933,18 @@ pub(crate) mod tests {
         ]));
         connection.set_next_prompt_updates(vec![
             acp_v1::SessionUpdate::ToolCall(
-                acp_v1::ToolCall::new(acp_v1::ToolCallId::new(first_id.0.clone()), "Run `cargo test`")
-                    .kind(acp_v1::ToolKind::Edit),
+                acp_v1::ToolCall::new(
+                    acp_v1::ToolCallId::new(first_id.0.clone()),
+                    "Run `cargo test`",
+                )
+                .kind(acp_v1::ToolKind::Edit),
             ),
             acp_v1::SessionUpdate::ToolCall(
-                acp_v1::ToolCall::new(acp_v1::ToolCallId::new(second_id.0.clone()), "Run `cargo build`")
-                    .kind(acp_v1::ToolKind::Edit),
+                acp_v1::ToolCall::new(
+                    acp_v1::ToolCallId::new(second_id.0.clone()),
+                    "Run `cargo build`",
+                )
+                .kind(acp_v1::ToolKind::Edit),
             ),
         ]);
 
@@ -17630,15 +17636,18 @@ pub(crate) mod tests {
         let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
         let connection = StubAgentConnection::new();
         connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::ToolCall(
-            acp_v1::ToolCall::new(acp_v1::ToolCallId::new(tool_call_id.0.clone()), "Take a screenshot")
-                .kind(acp_v1::ToolKind::Other)
-                .status(acp_v1::ToolCallStatus::Completed)
-                .content(vec![acp_v1::ToolCallContent::Content(
-                    acp_v1::Content::new(acp_v1::ContentBlock::Image(acp_v1::ImageContent::new(
-                        image,
-                        "image/png",
-                    ))),
-                )]),
+            acp_v1::ToolCall::new(
+                acp_v1::ToolCallId::new(tool_call_id.0.clone()),
+                "Take a screenshot",
+            )
+            .kind(acp_v1::ToolKind::Other)
+            .status(acp_v1::ToolCallStatus::Completed)
+            .content(vec![acp_v1::ToolCallContent::Content(
+                acp_v1::Content::new(acp_v1::ContentBlock::Image(acp_v1::ImageContent::new(
+                    image,
+                    "image/png",
+                ))),
+            )]),
         )]);
 
         let (conversation_view, cx) =
