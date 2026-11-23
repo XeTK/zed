@@ -57,6 +57,13 @@ Feature: Opening the preview of an agent's report by itself
     Then the project still has one preview tab
     And the existing tab is reported as reused
 
+  Scenario: A second report opens as a tab beside the first
+    Given a report whose preview was opened by its path
+    And the preview's pane is the active pane
+    When another report's preview is opened by its path
+    Then it opens as a tab in the same pane as the first preview
+    And no new pane is split off
+
   Scenario: Changing the setting applies without a restart
     Given a project open with auto_open set to "off"
     When the setting is changed to "on_create" and a report is created

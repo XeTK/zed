@@ -206,7 +206,7 @@ fn open_preview_keeping_focus(
     cx: &mut Context<Workspace>,
 ) {
     let focused = window.focused(cx);
-    A2uiPreviewView::open_preview_to_the_side_of_pane(workspace, buffer, origin_pane, window, cx);
+    A2uiPreviewView::open_preview_beside_other_previews(workspace, buffer, origin_pane, window, cx);
     match focused {
         Some(focused) => window.focus(&focused, cx),
         None => window.blur(cx),
@@ -270,7 +270,7 @@ mod tests {
     use std::sync::Arc;
 
     use fs::{Fs, RemoveOptions};
-    use gpui::{EntityId, TestAppContext, UpdateGlobal as _, WindowHandle};
+    use gpui::{EntityId, Focusable as _, TestAppContext, UpdateGlobal as _, WindowHandle};
     use serde_json::json;
     use settings::settings_content::A2uiAutoOpen;
     use util::path;
@@ -613,6 +613,47 @@ mod tests {
         assert!(reused);
         assert_eq!(preview_count(cx, window), 1);
         assert_eq!(active_ids(cx, window), before);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_second_report_opens_as_a_tab_beside_the_first(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::Off);
+        create_report(cx, &app_state, REPORT).await;
+        create_report(cx, &app_state, "second.a2ui.jsonl").await;
+        open_by_path(cx, window, REPORT).await.expect("it opens");
+        // Reading the first preview makes its pane the active one, as an agent's own
+        // focus change does in the app.
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let preview_pane = workspace
+                    .panes()
+                    .iter()
+                    .find(|pane| {
+                        pane.read(cx)
+                            .items_of_type::<A2uiPreviewView>()
+                            .next()
+                            .is_some()
+                    })
+                    .expect("the preview has a pane")
+                    .clone();
+                window.focus(&preview_pane.read(cx).focus_handle(cx), cx);
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+
+        open_by_path(cx, window, "second.a2ui.jsonl")
+            .await
+            .expect("it opens");
+
+        let pane_count = window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().read(cx).panes().len()
+            })
+            .expect("the window is open");
+        assert_eq!(pane_count, 2, "the editor's pane and one preview pane");
+        assert_eq!(preview_count(cx, window), 2);
     }
 
     #[test]
