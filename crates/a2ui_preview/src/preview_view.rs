@@ -16,7 +16,7 @@ use crate::render_context::{RenderContext, placeholder};
 use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore};
 
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(100);
-pub(crate) const FILE_SUFFIX: &str = ".a2ui.jsonl";
+pub const FILE_SUFFIX: &str = ".a2ui.jsonl";
 const WAITING_FOR_ROOT: &str = "Waiting for root component…";
 const MAX_LISTED_ERRORS: usize = 50;
 
@@ -201,6 +201,17 @@ impl A2uiPreviewView {
         }
         cx.notify();
     }
+}
+
+/// The pane and tab index of a preview of `buffer` anywhere in the workspace.
+pub(crate) fn find_existing_preview(
+    workspace: &Workspace,
+    buffer: &Entity<Buffer>,
+    cx: &App,
+) -> Option<(Entity<Pane>, usize)> {
+    workspace.panes().iter().find_map(|pane| {
+        find_existing_preview_item_idx(pane.read(cx), buffer, cx).map(|index| (pane.clone(), index))
+    })
 }
 
 fn find_existing_preview_item_idx(pane: &Pane, buffer: &Entity<Buffer>, cx: &App) -> Option<usize> {

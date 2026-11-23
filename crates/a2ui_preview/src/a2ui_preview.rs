@@ -21,6 +21,7 @@ use gpui::{App, actions};
 use workspace::Workspace;
 
 pub use a2ui_preview_settings::A2uiPreviewSettings;
+pub use auto_open::open_preview_for_path;
 pub use catalog::{Catalog, RenderFn};
 pub use data_model::DataModel;
 pub use error::{ErrorCode, ProtocolError};

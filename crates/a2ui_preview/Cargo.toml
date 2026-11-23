@@ -13,6 +13,7 @@ path = "src/a2ui_preview.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
 chrono.workspace = true
 gpui.workspace = true
 ui_input.workspace = true
