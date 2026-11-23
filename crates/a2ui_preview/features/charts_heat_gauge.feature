@@ -106,3 +106,9 @@ Feature: Heatmap and Gauge
     Given gauges with a list of thresholds, with warning and error numbers, and with a threshold outside the range
     When they are rendered
     Then no error is reported
+
+  Scenario: A gauge scales down to fit its cell and stays centred
+    Given a gauge
+    When it is laid out 80 pixels wide, half its full size
+    Then its arc is half its full width and half its full height
+    And at 400 pixels wide the arc keeps its full size in the middle

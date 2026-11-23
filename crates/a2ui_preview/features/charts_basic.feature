@@ -101,3 +101,14 @@ Feature: Basic charts
     Given a smoothed line chart and a stacked area chart
     When they are rendered
     Then no error is reported
+
+  Scenario: A chart too narrow to draw shows a note
+    Given a bar chart with three bars
+    When it is laid out with less than one pixel of plot per bar
+    Then it shows "Too narrow to draw" instead of its axes
+    And with one pixel per bar it draws the chart
+
+  Scenario: A bar chart draws seven bars in 120 pixels
+    Given a bar chart with seven categories
+    When it is 120 pixels wide
+    Then it draws seven bars, each at least one pixel wide

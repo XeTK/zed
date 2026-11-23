@@ -208,7 +208,8 @@ registered component is missing from this table.
 
 A `Row` gives each child a cell and shares its width between them. A child without a `weight`
 gets an equal share, and a child with a `weight` gets a share in proportion to it, so
-`weight: 2` is twice as wide as a child without one. Charts and gauges fill their cell. A row
+`weight: 2` is twice as wide as a child without one. Charts fill their cell, and a gauge
+scales down to fit it. A chart with less than a pixel per bar shows "Too narrow to draw". A row
 whose `justify` is not `start` keeps each child at its own width, so `spaceBetween` still
 pushes a label and a value apart. Dividers, spacers and children with `weight: 0` keep their own
 width.
