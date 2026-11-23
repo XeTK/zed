@@ -41,3 +41,31 @@ Feature: Layout containers
     Given a title without a strong prop
     When its props are read
     Then it is bold, and a title with strong set to false is not
+
+  Scenario: Children of a row share its width equally
+    Given a row 632 pixels wide with three children and no weights
+    When the surface is laid out
+    Then the three children are the same width
+    And there is a 16 pixel gap between neighbours
+
+  Scenario: A weighted row child takes its share of the width
+    Given a row with a child of weight 2 and a child without a weight
+    When the surface is laid out
+    Then the weighted child is twice as wide as the other
+
+  Scenario: A row that sets justify keeps its children at their own width
+    Given a row whose justify is "spaceBetween"
+    When the surface is laid out
+    Then its children keep their own width and the last one ends at the right edge
+
+  Scenario: A column puts a gap between its children
+    Given the surface's root column, and a column inside it
+    When the surface is laid out
+    Then the root column leaves 20 pixels between its children
+    And the inner column leaves 12 pixels
+
+  Scenario: An explicit gap replaces the default gap
+    Given a column with gap 2, and a column with disableAutoSpacing
+    When the surface is laid out
+    Then the first leaves 8 pixels between its children, counting 4 pixel steps
+    And the second leaves no gap

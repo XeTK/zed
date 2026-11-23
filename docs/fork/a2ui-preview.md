@@ -145,8 +145,8 @@ Some props are documented on the source page but not rendered yet, such as Box
 
 | Name | Props | Source |
 | --- | --- | --- |
-| `Column` | `children`, `justify` [start] (start, center, end, spaceBetween, spaceAround, spaceEvenly, stretch), `align` [stretch] (start, center, end, stretch), `weight` | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
-| `Row` | `children`, `justify` [start], `align` [stretch], `weight` (same values as Column) | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
+| `Column` | `children`, `justify` [start] (start, center, end, spaceBetween, spaceAround, spaceEvenly, stretch), `align` [stretch] (start, center, end, stretch), `gap` [3, or 5 for the root] (4 px steps), `disableAutoSpacing` [false], `weight` | https://a2ui.open.bot/components/Column |
+| `Row` | `children`, `justify` [start], `align` [stretch], `gap` [4] (4 px steps), `disableAutoSpacing` [false], `weight` (same values as Column) | https://a2ui.open.bot/components/Row |
 | `Box` | `children`, `direction` [col] (col, row), `justify`, `align`, `gap`, `padding`, `weight` | https://a2ui.open.bot/components/Box |
 | `Grid` | `children`, `columns` [2] (whole number, 1 or more) | https://a2ui.open.bot/components/Grid |
 | `GridItem` | `child` | https://a2ui.open.bot/components/Grid |
@@ -204,6 +204,20 @@ Some props are documented on the source page but not rendered yet, such as Box
 That is 42 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
 registered component is missing from this table.
 
+### Row width and gaps
+
+A `Row` gives each child a cell and shares its width between them. A child without a `weight`
+gets an equal share, and a child with a `weight` gets a share in proportion to it, so
+`weight: 2` is twice as wide as a child without one. Charts and gauges fill their cell. A row
+whose `justify` is not `start` keeps each child at its own width, so `spaceBetween` still
+pushes a label and a value apart. Dividers, spacers and children with `weight: 0` keep their own
+width.
+
+Rows leave 16 px between children, columns 12 px, and the surface's root column 20 px.
+A `gap` number replaces that in steps of 4 px, so `gap: 2` is 8 px.
+`disableAutoSpacing: true` removes the default gap. A text `gap` such as `"small"` keeps the
+default, because CopilotKit lists no text values.
+
 ## Prompt for an agent
 
 Paste this into the agent's instructions when you want it to write a preview file:
@@ -228,4 +242,5 @@ Write your report as an A2UI v1.0 surface in a file named <name>.a2ui.jsonl.
 - **Not registered.** `AudioPlayer` and any component not in the table above. They show "not supported yet" and an `UNKNOWN_COMPONENT` error.
 - **Fallbacks, not behaviour.** `Video`, `HtmlView` and `Map` show a card with a link out, not the media or map itself. The interactive components show a chip and do not respond to input: [#157](https://gitea.xetk.co.uk/xetk/zed/issues/157).
 - **Props documented but not rendered.** Text markdown, Box `background`, `border`, `radius` and sizing, Badge `variant`, `pill`, `fontWeight`, `maxWidth` and `padding`, Heading `eyebrow` and `level`, Image `description`, and the `actionLabel` and `onAction` props of Callout and EmptyState.
+- **Box spacing is in pixels.** Box `gap` and `padding` count pixels, while CopilotKit and Row and Column count 4 px steps.
 - **Bindings cannot open links.** `openUrl` always fails.

@@ -4,12 +4,14 @@
 //! each `render_*` only builds elements from the parsed props.
 
 use gpui::{AnyElement, App, Div, IntoElement, ParentElement, Styled, Window, div, px};
+use serde_json::Value;
 use ui::{Divider, prelude::*};
 
 use crate::catalog::Catalog;
 use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::ComponentSpec;
 use crate::render_context::RenderContext;
+use crate::surface::ROOT_COMPONENT_ID;
 
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Column", render_column);
@@ -23,6 +25,11 @@ pub fn register(catalog: &mut Catalog) {
 }
 
 const DEFAULT_GRID_COLUMNS: u16 = 2;
+const ROW_GAP: f32 = 16.0;
+const COLUMN_GAP: f32 = 12.0;
+/// The surface's top-level column separates report sections, so it leaves more room.
+const ROOT_COLUMN_GAP: f32 = 20.0;
+const GAP_STEP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Justify {
@@ -271,7 +278,36 @@ fn apply_stack(element: Div, props: &StackProps) -> Div {
     }
 }
 
-/// <https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>
+/// The gap between a stack's children, in pixels. A `gap` number counts 4 px steps, as on
+/// <https://a2ui.open.bot/components/Row>, and `disableAutoSpacing` drops the default. The page
+/// also allows text but lists no values, so text such as "small" keeps the default.
+pub fn parse_stack_gap(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    default: f32,
+) -> Result<f32, ProtocolError> {
+    let number = match context.value(spec, "gap") {
+        Some(Value::Number(number)) => number.as_f64(),
+        None | Some(Value::String(_)) => None,
+        Some(_) => return Err(invalid(spec, "gap", "must be a number".to_string())),
+    };
+    if let Some(gap) = non_negative(spec, "gap", number)? {
+        return Ok(gap * GAP_STEP);
+    }
+    match context.bool(spec, "disableAutoSpacing") {
+        Some(true) => Ok(0.0),
+        _ => Ok(default),
+    }
+}
+
+fn stack_gap(spec: &ComponentSpec, context: &mut RenderContext, default: f32) -> f32 {
+    parse_stack_gap(spec, context, default).unwrap_or_else(|error| {
+        context.report(error);
+        default
+    })
+}
+
+/// <https://a2ui.open.bot/components/Column>
 pub fn render_column(
     spec: &ComponentSpec,
     context: &mut RenderContext,
@@ -282,13 +318,58 @@ pub fn render_column(
         context.report(error);
         StackProps::default()
     });
+    let default_gap = if spec.id == ROOT_COMPONENT_ID {
+        ROOT_COLUMN_GAP
+    } else {
+        COLUMN_GAP
+    };
+    let gap = stack_gap(spec, context, default_gap);
     let children = context.children(spec, "children", window, cx);
     apply_stack(div().flex().flex_col(), &props)
+        .gap(px(gap))
         .children(children)
         .into_any_element()
 }
 
-/// <https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json>
+/// How much of a row's width a child takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Share {
+    Equal,
+    Weight(f64),
+    /// Its own width: a divider or spacer, or a child with weight 0.
+    Own,
+}
+
+/// The share of each child listed in `children`, in the order `RenderContext::children`
+/// renders them. A template list has no IDs to look up, so its children share equally.
+fn child_shares(spec: &ComponentSpec, context: &RenderContext) -> Vec<Share> {
+    let Some(Value::Array(ids)) = spec.prop("children") else {
+        return Vec::new();
+    };
+    ids.iter()
+        .filter_map(Value::as_str)
+        .map(|id| {
+            let Some(child) = context.surface().component(id) else {
+                return Share::Equal;
+            };
+            if matches!(child.component.as_str(), "Divider" | "Spacer") {
+                return Share::Own;
+            }
+            match context.peek_number(child, "weight") {
+                None => Share::Equal,
+                Some(weight) if weight > 0.0 => Share::Weight(weight),
+                Some(_) => Share::Own,
+            }
+        })
+        .collect()
+}
+
+/// <https://a2ui.open.bot/components/Row>
+///
+/// Each child sits in a cell that shares the row's width: equally without a `weight`, or in
+/// proportion to it. Charts and gauges have no width of their own, so without the cells they
+/// would shrink to nothing. Dividers and spacers keep their own width. A row whose `justify` packs children elsewhere than the start keeps
+/// them at their own width, so `spaceBetween` still pushes a label and a value apart.
 pub fn render_row(
     spec: &ComponentSpec,
     context: &mut RenderContext,
@@ -299,8 +380,26 @@ pub fn render_row(
         context.report(error);
         StackProps::default()
     });
+    let gap = stack_gap(spec, context, ROW_GAP);
+    let shares = child_shares(spec, context);
     let children = context.children(spec, "children", window, cx);
+    let shares_width = matches!(props.justify, Justify::Start | Justify::Stretch);
+    let children = children.into_iter().enumerate().map(|(index, child)| {
+        let share = shares.get(index).copied().unwrap_or(Share::Equal);
+        let cell = div().flex().flex_col().min_w_0();
+        match share {
+            _ if !shares_width => child,
+            Share::Own => child,
+            Share::Equal => cell.flex_1().child(child).into_any_element(),
+            Share::Weight(weight) => cell
+                .flex_grow(weight as f32)
+                .flex_basis(px(0.))
+                .child(child)
+                .into_any_element(),
+        }
+    });
     apply_stack(div().flex().flex_row(), &props)
+        .gap(px(gap))
         .children(children)
         .into_any_element()
 }
@@ -435,10 +534,11 @@ pub fn render_divider(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, point, size};
-    use serde_json::{Value, json};
+    use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, point, size};
+    use serde_json::json;
 
     use crate::data_model::DataModel;
+    use crate::render_context::test_view::render_at_width;
     use crate::surface::Surface;
 
     fn parse_with<T>(
@@ -778,5 +878,181 @@ mod tests {
             vec![ErrorCode::ParseError, ErrorCode::ExpressionError]
         );
         assert_eq!(errors[1].message, "kept");
+    }
+
+    fn probe(
+        spec: &ComponentSpec,
+        _: &mut RenderContext,
+        _: &mut Window,
+        _: &mut App,
+    ) -> AnyElement {
+        div()
+            .h(px(10.))
+            .debug_selector(|| format!("probe-{}", spec.id))
+            .into_any_element()
+    }
+
+    /// Lays out `components` from the root in a view `width` pixels wide. `Probe` children
+    /// record their bounds under `probe-<id>`.
+    fn lay_out(
+        components: Vec<Value>,
+        width: f32,
+        cx: &mut TestAppContext,
+    ) -> &mut VisualTestContext {
+        let mut surface = Surface::new("test");
+        for component in components {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        catalog.register("Probe", probe);
+        render_at_width(cx, surface, catalog, ROOT_COMPONENT_ID, width)
+    }
+
+    fn probes(ids: &[&str]) -> Vec<Value> {
+        ids.iter()
+            .map(|id| json!({"id": id, "component": "Probe"}))
+            .collect()
+    }
+
+    fn bounds_of(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} was not laid out"))
+    }
+
+    #[gpui::test]
+    fn scenario_children_of_a_row_share_its_width_equally(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components =
+            vec![json!({"id": "root", "component": "Row", "children": ["a", "b", "c"]})];
+        components.extend(probes(&["a", "b", "c"]));
+        let cx = lay_out(components, 632., cx);
+        let (a, b, c) = (
+            bounds_of(cx, "probe-a"),
+            bounds_of(cx, "probe-b"),
+            bounds_of(cx, "probe-c"),
+        );
+        assert_eq!(a.size.width, b.size.width);
+        assert_eq!(b.size.width, c.size.width);
+        assert_eq!(b.left() - a.right(), px(ROW_GAP));
+        assert_eq!(c.right() - a.left(), px(632.));
+    }
+
+    #[gpui::test]
+    fn scenario_a_weighted_row_child_takes_its_share_of_the_width(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components = vec![
+            json!({"id": "root", "component": "Row", "children": ["a", "b"], "gap": 0}),
+            json!({"id": "a", "component": "Probe", "weight": 2}),
+        ];
+        components.extend(probes(&["b"]));
+        let cx = lay_out(components, 300., cx);
+        assert_eq!(bounds_of(cx, "probe-a").size.width, px(200.));
+        assert_eq!(bounds_of(cx, "probe-b").size.width, px(100.));
+    }
+
+    #[gpui::test]
+    fn scenario_a_row_that_sets_justify_keeps_its_children_at_their_own_width(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let mut components = vec![json!({
+            "id": "root", "component": "Row", "children": ["a", "b"], "justify": "spaceBetween"
+        })];
+        components.extend(probes(&["a", "b"]));
+        let cx = lay_out(components, 300., cx);
+        assert_eq!(bounds_of(cx, "probe-a").size.width, px(0.));
+        assert_eq!(bounds_of(cx, "probe-b").right(), px(300.));
+    }
+
+    #[test]
+    fn dividers_spacers_and_zero_weights_keep_their_own_width() {
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "row", "component": "Row", "children": ["d", "s", "z", "w", "e", "later"]}),
+            json!({"id": "d", "component": "Divider", "axis": "vertical"}),
+            json!({"id": "s", "component": "Spacer"}),
+            json!({"id": "z", "component": "Text", "weight": 0}),
+            json!({"id": "w", "component": "Text", "weight": {"@path": "/weight"}}),
+            json!({"id": "e", "component": "Text", "weight": "heavy"}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        surface.data_model = DataModel::new(json!({"weight": 3}));
+        let catalog = Catalog::new();
+        let context = RenderContext::new(&surface, &catalog);
+        let row = surface.component("row").expect("the row exists");
+        assert_eq!(
+            child_shares(row, &context),
+            vec![
+                Share::Own,
+                Share::Own,
+                Share::Own,
+                Share::Weight(3.0),
+                Share::Equal,
+                Share::Equal
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn scenario_a_column_puts_a_gap_between_its_children(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components = vec![
+            json!({"id": "root", "component": "Column", "children": ["a", "inner"]}),
+            json!({"id": "inner", "component": "Column", "children": ["b", "c"]}),
+        ];
+        components.extend(probes(&["a", "b", "c"]));
+        let cx = lay_out(components, 300., cx);
+        let (a, b, c) = (
+            bounds_of(cx, "probe-a"),
+            bounds_of(cx, "probe-b"),
+            bounds_of(cx, "probe-c"),
+        );
+        assert_eq!(b.top() - a.bottom(), px(ROOT_COLUMN_GAP));
+        assert_eq!(c.top() - b.bottom(), px(COLUMN_GAP));
+    }
+
+    #[gpui::test]
+    fn scenario_an_explicit_gap_replaces_the_default_gap(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components = vec![
+            json!({"id": "root", "component": "Column", "children": ["a", "inner"], "gap": 2}),
+            json!({
+                "id": "inner", "component": "Column", "children": ["b", "c"],
+                "disableAutoSpacing": true
+            }),
+        ];
+        components.extend(probes(&["a", "b", "c"]));
+        let cx = lay_out(components, 300., cx);
+        let (a, b, c) = (
+            bounds_of(cx, "probe-a"),
+            bounds_of(cx, "probe-b"),
+            bounds_of(cx, "probe-c"),
+        );
+        assert_eq!(b.top() - a.bottom(), px(8.));
+        assert_eq!(c.top(), b.bottom());
+    }
+
+    #[test]
+    fn a_text_gap_keeps_the_default_and_a_negative_gap_is_reported() {
+        let parse = |gap: Value| {
+            parse_with(
+                json!({"id": "c", "component": "Column", "gap": gap}),
+                json!({}),
+                |spec, context| parse_stack_gap(spec, context, COLUMN_GAP),
+            )
+        };
+        assert_eq!(
+            parse(json!(-1)).0.err().map(|error| error.code),
+            Some(ErrorCode::ParseError)
+        );
+        assert_eq!(
+            parse(json!([1])).0.err().map(|error| error.code),
+            Some(ErrorCode::ParseError)
+        );
+        assert_eq!(parse(json!("small")), (Ok(COLUMN_GAP), Vec::new()));
     }
 }
