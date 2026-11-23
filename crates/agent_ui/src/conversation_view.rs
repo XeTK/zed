@@ -12304,7 +12304,8 @@ pub(crate) mod tests {
         ]));
         connection.set_next_prompt_updates(vec![
             acp_v1::SessionUpdate::ToolCall(
-                acp_v1::ToolCall::new(first_id.clone(), "Run `cargo test`").kind(acp_v1::ToolKind::Edit),
+                acp_v1::ToolCall::new(first_id.clone(), "Run `cargo test`")
+                    .kind(acp_v1::ToolKind::Edit),
             ),
             acp_v1::SessionUpdate::ToolCall(
                 acp_v1::ToolCall::new(second_id.clone(), "Run `cargo build`")
@@ -13188,7 +13189,8 @@ pub(crate) mod tests {
                 thread.handle_session_update(
                     acp_v1::SessionUpdate::ToolCallUpdate(acp_v1::ToolCallUpdate::new(
                         tool_call_id.clone(),
-                        acp_v1::ToolCallUpdateFields::new().status(acp_v1::ToolCallStatus::Completed),
+                        acp_v1::ToolCallUpdateFields::new()
+                            .status(acp_v1::ToolCallStatus::Completed),
                     )),
                     cx,
                 )
@@ -13223,9 +13225,12 @@ pub(crate) mod tests {
             acp_v1::ToolCall::new(tool_call_id.clone(), "Take a screenshot")
                 .kind(acp_v1::ToolKind::Other)
                 .status(acp_v1::ToolCallStatus::Completed)
-                .content(vec![acp_v1::ToolCallContent::Content(acp_v1::Content::new(
-                    acp_v1::ContentBlock::Image(acp_v1::ImageContent::new(image, "image/png")),
-                ))]),
+                .content(vec![acp_v1::ToolCallContent::Content(
+                    acp_v1::Content::new(acp_v1::ContentBlock::Image(acp_v1::ImageContent::new(
+                        image,
+                        "image/png",
+                    ))),
+                )]),
         )]);
 
         let (conversation_view, cx) =

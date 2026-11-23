@@ -7628,7 +7628,11 @@ impl ThreadView {
             .into_any_element()
     }
 
-    pub(crate) fn scroll_to_entry_awaiting_user(&mut self, entry_ix: usize, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to_entry_awaiting_user(
+        &mut self,
+        entry_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
         // A subagent's request is rendered inside its card, so open the card too.
         if let Some(AgentThreadEntry::ToolCall(tool_call)) =
             self.thread.read(cx).entries().get(entry_ix)
