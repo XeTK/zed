@@ -6,6 +6,7 @@ version = 4
 name = "a2ui_preview"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "db",
  "editor",

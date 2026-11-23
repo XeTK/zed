@@ -45,6 +45,18 @@ Feature: Opening the preview of an agent's report by itself
     When the report is deleted and created again
     Then its preview opens beside the editor
 
+  Scenario: A preview opened by path keeps focus in the editor
+    Given a project open with an editor focused and a "report.a2ui.jsonl" file
+    When another part of Zed opens the report's preview by its path
+    Then its preview opens beside the editor
+    And the focused editor stays active
+
+  Scenario: Opening a preview by path again reuses its tab
+    Given a report whose preview was opened by its path
+    When its preview is opened by its path again
+    Then the project still has one preview tab
+    And the existing tab is reported as reused
+
   Scenario: Changing the setting applies without a restart
     Given a project open with auto_open set to "off"
     When the setting is changed to "on_create" and a report is created

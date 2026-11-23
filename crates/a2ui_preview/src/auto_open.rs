@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
+use anyhow::Result;
+use gpui::{App, AppContext as _, Context, Entity, Task, TaskExt as _, WeakEntity, Window};
 use language::Buffer;
 use multi_buffer::MultiBuffer;
 use project::{Event as ProjectEvent, Project, ProjectPath};
@@ -14,7 +15,7 @@ use workspace::{Event as WorkspaceEvent, Workspace};
 use worktree::PathChange;
 
 use crate::a2ui_preview_settings::A2uiPreviewSettings;
-use crate::preview_view::{A2uiPreviewView, FILE_SUFFIX, is_a2ui_file};
+use crate::preview_view::{A2uiPreviewView, FILE_SUFFIX, find_existing_preview, is_a2ui_file};
 
 const MAX_AUTO_OPENS_PER_UPDATE: usize = 3;
 
@@ -210,6 +211,38 @@ fn open_preview_keeping_focus(
         Some(focused) => window.focus(&focused, cx),
         None => window.blur(cx),
     }
+}
+
+/// Shows the preview of a project file without moving focus, for a request from outside
+/// the editor. Resolves to `true` when a preview of the file was already open and was
+/// brought to the front instead of a new tab being added.
+pub fn open_preview_for_path(
+    workspace: &mut Workspace,
+    project_path: ProjectPath,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<bool>> {
+    let open_buffer = workspace
+        .project()
+        .update(cx, |project, cx| project.open_buffer(project_path, cx));
+    cx.spawn_in(window, async move |workspace, cx| {
+        let buffer = open_buffer.await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            match find_existing_preview(workspace, &buffer, cx) {
+                Some((pane, index)) => {
+                    pane.update(cx, |pane, cx| {
+                        pane.activate_item(index, false, false, window, cx)
+                    });
+                    true
+                }
+                None => {
+                    let origin_pane = workspace.active_pane().clone();
+                    open_preview_keeping_focus(workspace, buffer, origin_pane, window, cx);
+                    false
+                }
+            }
+        })
+    })
 }
 
 fn buffer_project_path(buffer: &Entity<Buffer>, cx: &App) -> Option<ProjectPath> {
@@ -522,6 +555,64 @@ mod tests {
         create_report(cx, &app_state, "reports/report.a2ui.jsonl").await;
 
         assert_eq!(preview_count(cx, window), 0);
+    }
+
+    fn open_by_path(
+        cx: &mut TestAppContext,
+        window: WindowHandle<MultiWorkspace>,
+        name: &str,
+    ) -> Task<Result<bool>> {
+        let relative = RelPath::from_unix_str(name)
+            .expect("a relative path")
+            .into_arc();
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let worktree_id = workspace
+                        .project()
+                        .read(cx)
+                        .worktrees(cx)
+                        .next()
+                        .expect("the project has a worktree")
+                        .read(cx)
+                        .id();
+                    let project_path = ProjectPath {
+                        worktree_id,
+                        path: relative,
+                    };
+                    open_preview_for_path(workspace, project_path, window, cx)
+                })
+            })
+            .expect("the window is open")
+    }
+
+    #[gpui::test]
+    async fn scenario_a_preview_opened_by_path_keeps_focus_in_the_editor(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::Off);
+        create_report(cx, &app_state, REPORT).await;
+        let before = active_ids(cx, window);
+
+        let reused = open_by_path(cx, window, REPORT).await.expect("it opens");
+
+        assert!(!reused);
+        assert_eq!(preview_count(cx, window), 1);
+        assert_eq!(active_ids(cx, window), before);
+    }
+
+    #[gpui::test]
+    async fn scenario_opening_a_preview_by_path_again_reuses_its_tab(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::Off);
+        create_report(cx, &app_state, REPORT).await;
+        open_by_path(cx, window, REPORT).await.expect("it opens");
+        let before = active_ids(cx, window);
+
+        let reused = open_by_path(cx, window, REPORT).await.expect("it opens");
+
+        assert!(reused);
+        assert_eq!(preview_count(cx, window), 1);
+        assert_eq!(active_ids(cx, window), before);
     }
 
     #[test]
