@@ -807,6 +807,11 @@ impl AcpV2Connection {
                 Err(error) => return Task::ready(Err(error)),
             };
         thread.update(cx, |thread, cx| thread.mark_activity_unconfirmed(cx));
+        if replay_history {
+            // Messages replayed while loading predate this session, so they must not be
+            // stamped with the current time.
+            thread.update(cx, |thread, _| thread.set_replaying_history(true));
+        }
         let request = self.connection.prepare_request(request);
         let request_id = request.id().clone();
         let cancellation = request.cancellation_handle();
@@ -852,7 +857,7 @@ impl AcpV2Connection {
                 let thread = thread.downgrade();
                 let session_id = session_id.clone();
                 let dispatch_tx = self.dispatch_tx.clone();
-                async move |_cx| {
+                async move |cx| {
                     if thread.upgrade().is_none() {
                         if let Some(this) = this.upgrade() {
                             this.remove_session(&session_id, thread.entity_id());
@@ -860,6 +865,11 @@ impl AcpV2Connection {
                         return Ok(());
                     }
                     let response = response.await;
+                    if replay_history {
+                        thread
+                            .update(cx, |thread, _| thread.set_replaying_history(false))
+                            .log_err();
+                    }
                     if response.is_err() {
                         drain_foreground_queue(&dispatch_tx).await.log_err();
                     }

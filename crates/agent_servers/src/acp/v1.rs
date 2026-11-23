@@ -951,8 +951,16 @@ impl AcpConnection {
                         return Ok(());
                     }
 
+                    // Messages replayed while loading predate this session, so they
+                    // must not be stamped with the current time.
+                    thread
+                        .update(cx, |thread, _| thread.set_replaying_history(true))
+                        .log_err();
                     let response =
                         rpc_call(connection.clone(), session_id.clone(), directories).await;
+                    thread
+                        .update(cx, |thread, _| thread.set_replaying_history(false))
+                        .log_err();
                     if response.is_err() {
                         // Do not let replay from a failed load reach its replacement.
                         drain_foreground_queue(&dispatch_tx).await.log_err();
