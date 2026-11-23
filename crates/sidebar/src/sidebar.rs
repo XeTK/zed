@@ -93,6 +93,99 @@ use crate::thread_switcher::{
     ThreadSwitcherTerminalEntry, ThreadSwitcherThreadEntry,
 };
 
+const PROJECT_ACCENT_COLORS: &[(&str, &str)] = &[
+    ("Red", "#b8433f"),
+    ("Orange", "#b8692f"),
+    ("Yellow", "#a38a1f"),
+    ("Green", "#496f2a"),
+    ("Teal", "#2a7a74"),
+    ("Blue", "#3a62a8"),
+    ("Purple", "#7a4aa3"),
+    ("Pink", "#a8467e"),
+];
+
+/// Writes the project's `window_accent_color` to its `.zed/settings.json`, or
+/// removes it when `hex` is `None`.
+fn set_project_accent_color(
+    workspace: &Entity<Workspace>,
+    hex: Option<&'static str>,
+    cx: &mut App,
+) {
+    let project = workspace.read(cx).project().clone();
+    let Some(location) = project.read(cx).primary_settings_location(cx) else {
+        return;
+    };
+    let Some(worktree) = project.read(cx).worktree_for_id(location.worktree_id, cx) else {
+        return;
+    };
+    let project_path = project::ProjectPath {
+        worktree_id: location.worktree_id,
+        path: paths::local_settings_file_relative_path().into(),
+    };
+
+    cx.spawn(async move |cx| {
+        let needs_creation = worktree.read_with(cx, |worktree, _| {
+            worktree.entry_for_path(&project_path.path).is_none()
+        });
+        if needs_creation {
+            worktree
+                .update(cx, |worktree, cx| {
+                    worktree.create_entry(project_path.path.clone(), false, None, cx)
+                })
+                .await?;
+        }
+
+        let buffer = project
+            .update(cx, |project, cx| project.open_buffer(project_path, cx))
+            .await?;
+        buffer.update(cx, |buffer, cx| {
+            let new_text = cx
+                .global::<SettingsStore>()
+                .new_text_for_update(buffer.text(), |settings| {
+                    settings.project.window_accent_color = hex.map(Into::into)
+                })?;
+            buffer.edit([(0..buffer.len(), new_text)], None, cx);
+            anyhow::Ok(())
+        })?;
+        project
+            .update(cx, |project, cx| project.save_buffer(buffer, cx))
+            .await
+    })
+    .detach_and_log_err(cx);
+}
+
+#[cfg(unix)]
+fn open_project_in_separate_process(
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let paths: Vec<PathBuf> = workspace
+        .read(cx)
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let connection_options = RemoteConnectionOptions::LocalProcess(
+        remote::LocalProcessConnectionOptions::for_paths(paths.iter().map(PathBuf::as_path)),
+    );
+    let app_state = workspace.read(cx).app_state().clone();
+    let open_options = workspace::OpenOptions {
+        requesting_window: window.window_handle().downcast::<MultiWorkspace>(),
+        ..Default::default()
+    };
+    cx.spawn(async move |cx| {
+        recent_projects::open_remote_project(connection_options, paths, app_state, open_options, cx)
+            .await
+            .map(|_| ())
+    })
+    .detach_and_log_err(cx);
+}
+
 /// The icon beside a project's name, and what it says on hover, for the kind of
 /// project it is.
 fn project_type_icon(host: Option<&RemoteConnectionOptions>) -> (IconName, &'static str) {
@@ -6848,7 +6941,7 @@ impl Sidebar {
                     let rename_title = rename_title.clone();
                     let folder_paths = folder_paths.clone();
                     let agent_id = agent_id.clone();
-                    ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
+                    ContextMenu::build(_window, cx, move |mut menu, _window, cx| {
                         menu = menu.entry("Rename Title", None, {
                             let sidebar = sidebar.clone();
                             let rename_title = rename_title.clone();
@@ -6945,6 +7038,62 @@ impl Sidebar {
                                     }
                                 }
                             });
+                        }
+
+                        if let Some(thread_workspace) = thread_workspace.clone() {
+                            menu = menu.separator().submenu("Project Color", {
+                                let thread_workspace = thread_workspace.clone();
+                                move |mut submenu, _window, _cx| {
+                                    for (name, hex) in PROJECT_ACCENT_COLORS {
+                                        let swatch = gpui::Rgba::try_from(*hex).ok();
+                                        submenu =
+                                            submenu.custom_entry(
+                                                move |_window, _cx| {
+                                                    h_flex()
+                                                        .gap_2()
+                                                        .child(
+                                                            div().size_3().rounded_sm().when_some(
+                                                                swatch,
+                                                                |this, swatch| this.bg(swatch),
+                                                            ),
+                                                        )
+                                                        .child(Label::new(*name))
+                                                        .into_any_element()
+                                                },
+                                                {
+                                                    let thread_workspace = thread_workspace.clone();
+                                                    move |_window, cx| {
+                                                        set_project_accent_color(
+                                                            &thread_workspace,
+                                                            Some(hex),
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                    }
+                                    submenu.separator().entry("No Color", None, {
+                                        let thread_workspace = thread_workspace.clone();
+                                        move |_window, cx| {
+                                            set_project_accent_color(&thread_workspace, None, cx);
+                                        }
+                                    })
+                                }
+                            });
+
+                            #[cfg(unix)]
+                            if !thread_workspace.read(cx).project().read(cx).is_remote() {
+                                menu = menu.entry("Switch to Separate Process", None, {
+                                    let thread_workspace = thread_workspace.clone();
+                                    move |window, cx| {
+                                        open_project_in_separate_process(
+                                            &thread_workspace,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            }
                         }
 
                         menu.separator().entry("Archive Thread", None, {
