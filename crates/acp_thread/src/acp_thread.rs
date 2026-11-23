@@ -4263,6 +4263,7 @@ impl AcpThread {
                         content: MessageContent::default(),
                         checkpoint: None,
                         indented: false,
+                        created_at: self.live_message_created_at(),
                     }));
                 Ok(MessageLocation::User { entry_index })
             }
@@ -4291,11 +4292,16 @@ impl AcpThread {
                         chunk_index,
                     })
                 } else {
+                    let created_at = self
+                        .pending_assistant_created_at
+                        .take()
+                        .unwrap_or_else(|| self.live_message_created_at());
                     self.entries
                         .push(AgentThreadEntry::AssistantMessage(AssistantMessage {
                             chunks: vec![chunk],
                             indented: false,
                             is_subagent_output: false,
+                            created_at,
                         }));
                     Ok(MessageLocation::Assistant {
                         entry_index,
@@ -11975,16 +11981,16 @@ mod tests {
 
     fn set_tool_call_status(
         thread: &Entity<AcpThread>,
-        id: &acp::ToolCallId,
-        status: acp::ToolCallStatus,
+        id: &acp_v1::ToolCallId,
+        status: acp_v1::ToolCallStatus,
         cx: &mut TestAppContext,
     ) {
         thread.update(cx, |thread, cx| {
             thread
                 .handle_session_update(
-                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                    acp_v1::SessionUpdate::ToolCallUpdate(acp_v1::ToolCallUpdate::new(
                         id.clone(),
-                        acp::ToolCallUpdateFields::new().status(status),
+                        acp_v1::ToolCallUpdateFields::new().status(status),
                     )),
                     cx,
                 )
@@ -12007,15 +12013,15 @@ mod tests {
     #[gpui::test]
     async fn test_tool_call_run_time_follows_its_status(cx: &mut TestAppContext) {
         let thread = tool_call_timing_thread(cx).await;
-        let id = acp::ToolCallId::new("timed");
+        let id = acp_v1::ToolCallId::new("timed");
 
         thread.update(cx, |thread, cx| {
             thread
                 .handle_session_update(
-                    acp::SessionUpdate::ToolCall(
-                        acp::ToolCall::new(id.clone(), "Label")
-                            .kind(acp::ToolKind::Fetch)
-                            .status(acp::ToolCallStatus::Pending),
+                    acp_v1::SessionUpdate::ToolCall(
+                        acp_v1::ToolCall::new(id.clone(), "Label")
+                            .kind(acp_v1::ToolKind::Fetch)
+                            .status(acp_v1::ToolCallStatus::Pending),
                     ),
                     cx,
                 )
@@ -12024,7 +12030,7 @@ mod tests {
         assert_eq!(tool_call_timing(&thread, cx), (false, None));
         assert!(!thread.read_with(cx, |thread, _| thread.has_running_tool_calls()));
 
-        set_tool_call_status(&thread, &id, acp::ToolCallStatus::InProgress, cx);
+        set_tool_call_status(&thread, &id, acp_v1::ToolCallStatus::InProgress, cx);
         let (running, first) = tool_call_timing(&thread, cx);
         assert!(running);
         let first = first.expect("a running call has a run time");
@@ -12035,7 +12041,7 @@ mod tests {
             "the clock does not go backwards"
         );
 
-        set_tool_call_status(&thread, &id, acp::ToolCallStatus::Completed, cx);
+        set_tool_call_status(&thread, &id, acp_v1::ToolCallStatus::Completed, cx);
         let (running, finished) = tool_call_timing(&thread, cx);
         assert!(!running);
         let finished = finished.expect("a finished call keeps its total");
@@ -12051,21 +12057,21 @@ mod tests {
     #[gpui::test]
     async fn test_tool_call_that_never_ran_has_no_run_time(cx: &mut TestAppContext) {
         let thread = tool_call_timing_thread(cx).await;
-        let id = acp::ToolCallId::new("never-ran");
+        let id = acp_v1::ToolCallId::new("never-ran");
 
         thread.update(cx, |thread, cx| {
             thread
                 .handle_session_update(
-                    acp::SessionUpdate::ToolCall(
-                        acp::ToolCall::new(id.clone(), "Label")
-                            .kind(acp::ToolKind::Fetch)
-                            .status(acp::ToolCallStatus::Pending),
+                    acp_v1::SessionUpdate::ToolCall(
+                        acp_v1::ToolCall::new(id.clone(), "Label")
+                            .kind(acp_v1::ToolKind::Fetch)
+                            .status(acp_v1::ToolCallStatus::Pending),
                     ),
                     cx,
                 )
                 .unwrap();
         });
-        set_tool_call_status(&thread, &id, acp::ToolCallStatus::Completed, cx);
+        set_tool_call_status(&thread, &id, acp_v1::ToolCallStatus::Completed, cx);
 
         assert_eq!(tool_call_timing(&thread, cx), (false, None));
     }
@@ -12075,7 +12081,7 @@ mod tests {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
-        let id = acp::ToolCallId::new("cancelled");
+        let id = acp_v1::ToolCallId::new("cancelled");
 
         let connection = Rc::new(FakeAgentConnection::new().on_user_message({
             let id = id.clone();
@@ -12085,17 +12091,17 @@ mod tests {
                     thread
                         .update(&mut cx, |thread, cx| {
                             thread.handle_session_update(
-                                acp::SessionUpdate::ToolCall(
-                                    acp::ToolCall::new(id.clone(), "Label")
-                                        .kind(acp::ToolKind::Fetch)
-                                        .status(acp::ToolCallStatus::InProgress),
+                                acp_v1::SessionUpdate::ToolCall(
+                                    acp_v1::ToolCall::new(id.clone(), "Label")
+                                        .kind(acp_v1::ToolKind::Fetch)
+                                        .status(acp_v1::ToolCallStatus::InProgress),
                                 ),
                                 cx,
                             )
                         })
                         .unwrap()
                         .unwrap();
-                    Ok(acp::PromptResponse::new(acp::StopReason::EndTurn))
+                    Ok(acp_v1::PromptResponse::new(acp_v1::StopReason::EndTurn))
                 }
                 .boxed_local()
             }

@@ -48,10 +48,10 @@ impl Digest {
                     for diff in call.diffs() {
                         digest.files.extend(diff.read(cx).file_path(cx));
                     }
-                    if matches!(call.status, ToolCallStatus::WaitingForConfirmation { .. }) {
+                    if call.status() == ToolCallStatus::WaitingForConfirmation {
                         digest.waiting_for_you.push(title.clone());
                     }
-                    digest.tool_calls.push((title, call.status.to_string()));
+                    digest.tool_calls.push((title, call.status().to_string()));
                 }
                 _ => {}
             }
