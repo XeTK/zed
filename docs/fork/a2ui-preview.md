@@ -168,7 +168,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Image` | `url`* (http, https or data URL only), `fit` [fill] (contain, cover, fill, none, scaleDown), `variant` [mediumFeature] (icon, avatar, smallFeature, mediumFeature, largeFeature, header) | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
 | `Icon` | `name`* (an unknown name shows a circle) | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
 | `Stat` | `label`*, `value`*, `delta`, `trend` (up, down, flat), `caption`, `tone` [default] (default, positive, negative, warning, info, accent), `icon` | https://a2ui.open.bot/components/Stat |
-| `StatGroup` | `items`* (list of objects with `label`*, `value`*, `delta`, `trend`) | https://a2ui.open.bot/components/StatGroup |
+| `StatGroup` | `items`* (list of objects with `label`*, `value`*, `delta`, `trend`). Items share a row equally and wrap onto more rows rather than shrink below 120 px. Long values and deltas end in an ellipsis. | https://a2ui.open.bot/components/StatGroup |
 | `KeyValueList` | `title`, `columns` [1] (pairs per row), `items`* (list of objects with `label`*, `value`*, `hint`) | https://a2ui.open.bot/components/KeyValueList |
 | `EmptyState` | `title`*, `description`, `icon` | https://a2ui.open.bot/components/EmptyState |
 | `Skeleton` | `lines` [3] (whole number, 1 or more; text variant only), `variant` [text] (text, card, chart) | https://a2ui.open.bot/components/Skeleton |
@@ -176,11 +176,11 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Timeline` | `items`* (list of objects with `title`*, `time`, `description`, `status`) | https://a2ui.open.bot/components/Timeline |
 | `Progress` | `label`, `value`* (0 to 100), `caption`, `tone` [default] (same values as Stat) | https://a2ui.open.bot/components/Progress |
 | `RadialProgress` | `label`, `value`* (0 to 100), `tone` [default] (same values as Stat) | https://a2ui.open.bot/components/RadialProgress |
-| `Callout` | `text`*, `title`, `icon`, `tone` [info] (info, success, warning, error). **Deviation:** the page lists no `tone`. The preview reads it with the same values as Alert. | https://a2ui.open.bot/components/Callout |
+| `Callout` | `text`*, `title`, `icon`, `tone` [info] (info, success, warning, error). **Deviation:** the page lists no `tone`. The preview reads it with the same values as Alert. It has a 3 px left edge and a faint background in the tone's colour. | https://a2ui.open.bot/components/Callout |
 | `Alert` | `title`*, `message`, `tone` [info] (info, success, warning, error) | https://a2ui.open.bot/components/Alert |
 | `Accordion` | `items`* (list of objects with `title`*, `text`, `child`), `multiple` [false]. Items start closed. | https://a2ui.open.bot/components/Accordion |
 | `Section` | `title`*, `eyebrow`, `description`, `children`. Starts open. | https://a2ui.open.bot/components/Section |
-| `DataTable` | `title`, `columns`* (list of objects with `key`*, `label` [the key], `format` [text] (text, number, currency, percent, compact, badge, date), `align` [left] (left, center, right)), `rows`* (list of objects), `searchable` [false], `pageSize` [10] | https://a2ui.open.bot/components/DataTable |
+| `DataTable` | `title`, `columns`* (list of objects with `key`*, `label` [the key], `format` [text] (text, number, currency, percent, compact, badge, date), `align` [left] (left, center, right)), `rows`* (list of objects), `searchable` [false], `pageSize` [10]. Long headers and cells end in an ellipsis. Columns keep at least 80 px, and a table too wide for the pane scrolls sideways. | https://a2ui.open.bot/components/DataTable |
 | `LineChart` | `data`* (list of `x`, `y`, optional `series`), `title`, `subtitle`, `height` [240] (the width fills the space the chart is given), `format` [number] (number, currency, percent, compact), `unit`, `curve` [false] (smooth line when true) | https://a2ui.open.bot/components/LineChart |
 | `AreaChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `stacked` [false]. Areas are straight. | https://a2ui.open.bot/components/AreaChart |
 | `BarChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `horizontal` [false], `stacked` [false]. Vertical category names are cut to their share of the width with an ellipsis, and the full name is in the tooltip. They never overlap. | https://a2ui.open.bot/components/BarChart |

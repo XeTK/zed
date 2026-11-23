@@ -29,7 +29,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::catalog::Catalog;
-    use crate::render_context::test_view::render_in_view;
+    use crate::render_context::test_view::{render_at_width, render_in_view};
     use crate::surface::{ROOT_COMPONENT_ID, SurfaceStore};
 
     fn init(cx: &mut TestAppContext) {
@@ -64,5 +64,56 @@ mod tests {
             &[ROOT_COMPONENT_ID],
         );
         assert_eq!(errors, Vec::new());
+    }
+
+    fn weather_surface() -> crate::surface::Surface {
+        let mut store = SurfaceStore::default();
+        assert!(
+            store
+                .apply_jsonl(include_str!("../fixtures/weather.a2ui.jsonl"))
+                .is_empty()
+        );
+        store
+            .surface("maidenhead-weather")
+            .expect("the fixture creates its surface")
+            .clone()
+    }
+
+    /// The report that showed the layout problems in #183: a stat group, a callout, a row of
+    /// a line chart, a bar chart and a gauge, and a table.
+    #[gpui::test]
+    fn scenario_the_weather_report_fits_a_narrow_pane(cx: &mut TestAppContext) {
+        init(cx);
+        let errors = render_in_view(
+            cx,
+            weather_surface(),
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
+        );
+        assert_eq!(errors, Vec::new());
+
+        let cx = render_at_width(
+            cx,
+            weather_surface(),
+            Catalog::with_all_components(),
+            ROOT_COMPONENT_ID,
+            300.,
+        );
+        let stat = |cx: &mut gpui::VisualTestContext, selector| {
+            cx.debug_bounds(selector).expect("the stat was laid out")
+        };
+        let (first, second, third) = (
+            stat(cx, "a2ui-stat-0"),
+            stat(cx, "a2ui-stat-1"),
+            stat(cx, "a2ui-stat-2"),
+        );
+        assert_eq!(first.size.width, second.size.width);
+        assert!(second.left() >= first.right());
+        assert!(third.top() >= first.bottom(), "the third stat wraps");
+        assert!(cx.debug_bounds("a2ui-chart-too-narrow").is_none());
+        let gauge = cx
+            .debug_bounds("a2ui-gauge-arc")
+            .expect("the gauge was laid out");
+        assert!(gauge.right() <= gpui::px(300.));
     }
 }

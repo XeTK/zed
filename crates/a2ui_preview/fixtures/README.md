@@ -25,6 +25,10 @@ are described here.
   the same props they had in the report. It also has a `Tabs` (two text tabs) and a `Modal`
   (content `Text`), so their children are checked too. It renders with no
   `UNKNOWN_COMPONENT`.
+- `weather.a2ui.jsonl`: an agent-written report of a week of Maidenhead weather, the one that
+  showed the layout problems in #183. A stat group, a callout, a `Row` of a line chart, a bar
+  chart and a gauge, and a table. Its header column has `"gap": "small"`, a text gap that keeps
+  the default gap. It renders with no errors.
 - `errors.a2ui.jsonl`: one problem per line. A full surface store (WP1, #74)
   must report, line by line:
   1. valid `createSurface` for `broken`

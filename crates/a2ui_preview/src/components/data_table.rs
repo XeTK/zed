@@ -3,7 +3,7 @@
 //! through `RenderContext`, like every other component.
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, Styled, Subscription, Window, div,
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Styled, Subscription, Window, div, px,
 };
 use serde_json::{Map, Value};
 use ui::{Button, Label, Table, prelude::*};
@@ -23,6 +23,8 @@ pub const DEFAULT_PAGE_SIZE: usize = 10;
 /// The props carry no currency code, so amounts show in US dollars.
 const CURRENCY: &str = "USD";
 const DATE_PATTERN: &str = "MMM d, yyyy";
+/// Columns do not shrink below this; a table that does not fit scrolls sideways instead.
+const MIN_COLUMN_WIDTH: f32 = 80.0;
 
 pub fn register(catalog: &mut Catalog) {
     catalog.register("DataTable", render_data_table);
@@ -559,6 +561,7 @@ pub fn render_data_table(
                     spec.id
                 )))
                 .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_1()
@@ -569,7 +572,11 @@ pub fn render_data_table(
                         cx.notify();
                     });
                 })
-                .child(Label::new(column.label.clone()).weight(FontWeight::BOLD))
+                .child(
+                    Label::new(column.label.clone())
+                        .weight(FontWeight::BOLD)
+                        .truncate(),
+                )
                 .when_some(arrow, |this, icon| {
                     this.child(Icon::new(icon).size(IconSize::XSmall))
                 });
@@ -645,8 +652,20 @@ pub fn render_data_table(
     if let Some(field) = search_field {
         element = element.child(field);
     }
+    let columns = div()
+        .min_w(px(MIN_COLUMN_WIDTH * props.columns.len() as f32))
+        .debug_selector(|| "a2ui-table-columns".to_string())
+        .child(table.into_any_element());
     element
-        .child(table.into_any_element())
+        .child(
+            div()
+                .id(ElementId::from(format!(
+                    "a2ui/{surface_id}/{}/scroll",
+                    spec.id
+                )))
+                .overflow_x_scroll()
+                .child(columns),
+        )
         .child(footer)
         .into_any_element()
 }
@@ -663,8 +682,8 @@ fn cell_element(context: &mut RenderContext, column: &ColumnProps, value: &Value
         ColumnFormat::Badge => Label::new(text.clone()).color(badge_tone(&text).color()),
         _ => Label::new(text),
     };
-    place(div().w_full().flex(), column.align.placement())
-        .child(label)
+    place(div().w_full().min_w_0().flex(), column.align.placement())
+        .child(label.truncate())
         .into_any_element()
 }
 
@@ -673,7 +692,7 @@ mod tests {
     use super::*;
     use crate::data_model::DataModel;
     use crate::error::ErrorCode;
-    use crate::render_context::test_view::render_in_view;
+    use crate::render_context::test_view::{render_at_width, render_in_view};
     use crate::surface::{ROOT_COMPONENT_ID, Surface};
     use gpui::TestAppContext;
     use serde_json::json;
@@ -748,6 +767,37 @@ mod tests {
         });
         assert_eq!(query, "ALP");
         assert_eq!(row_count, 1);
+    }
+
+    #[gpui::test]
+    fn scenario_a_table_too_wide_for_its_pane_scrolls_sideways(cx: &mut TestAppContext) {
+        init(cx);
+        let columns_at = |width: f32, cx: &mut TestAppContext| {
+            let columns: Vec<Value> = ["day", "sky", "high", "low", "rain", "wind"]
+                .iter()
+                .map(|key| json!({"key": key}))
+                .collect();
+            let surface = surface_with(
+                json!({
+                    "id": ROOT_COMPONENT_ID, "component": "DataTable", "columns": columns,
+                    "rows": [{"day": "Mon 16", "sky": "Drizzle", "high": 7.5}]
+                }),
+                json!({}),
+            );
+            let cx = render_at_width(
+                cx,
+                surface,
+                Catalog::with_all_components(),
+                ROOT_COMPONENT_ID,
+                width,
+            );
+            cx.debug_bounds("a2ui-table-columns")
+                .expect("the table was laid out")
+                .size
+                .width
+        };
+        assert_eq!(columns_at(300., cx), px(6. * MIN_COLUMN_WIDTH));
+        assert_eq!(columns_at(800., cx), px(800.));
     }
 
     #[gpui::test]

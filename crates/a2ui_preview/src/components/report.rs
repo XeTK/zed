@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{AnyElement, App, Div, ElementId, Entity, FontWeight, Window, div, px};
+use gpui::{AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Window, div, px};
 use serde_json::{Map, Value};
 use ui::{Callout, CircularProgress, Disclosure, ProgressBar, Tooltip, prelude::*};
 
@@ -266,10 +266,9 @@ pub fn parse_key_value_list_props(
     })
 }
 
-/// A grid of up to four columns, so a group of one stat is not stretched across the report.
-fn stat_columns(count: usize) -> u16 {
-    u16::try_from(count.clamp(1, 4)).unwrap_or(1)
-}
+/// Stats share a row equally, and wrap onto another row rather than shrink below this.
+const STAT_MIN_WIDTH: f32 = 120.0;
+const CALLOUT_BACKGROUND_OPACITY: f32 = 0.08;
 
 fn stat_element(props: StatProps) -> Div {
     let tone = props.tone.color();
@@ -283,12 +282,13 @@ fn stat_element(props: StatProps) -> Div {
         .when_some(props.icon, |row, icon| {
             row.child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         })
-        .child(label);
+        .child(label.truncate());
     let element = div().flex().flex_col().gap_0p5().child(label_row).child(
         Label::new(props.value)
             .size(LabelSize::Large)
             .weight(FontWeight::BOLD)
-            .color(tone),
+            .color(tone)
+            .truncate(),
     );
     let element = if props.trend.is_some() || props.delta.is_some() {
         element.child(
@@ -300,7 +300,12 @@ fn stat_element(props: StatProps) -> Div {
                     row.child(Icon::new(trend.icon()).size(IconSize::XSmall).color(tone))
                 })
                 .when_some(props.delta, |row, delta| {
-                    row.child(Label::new(delta).size(LabelSize::Small).color(tone))
+                    row.child(
+                        Label::new(delta)
+                            .size(LabelSize::Small)
+                            .color(tone)
+                            .truncate(),
+                    )
                 }),
         )
     } else {
@@ -341,10 +346,17 @@ pub fn render_stat_group(
         Vec::new()
     });
     div()
-        .grid()
-        .grid_cols(stat_columns(stats.len()))
-        .gap_2()
-        .children(stats.into_iter().map(stat_element))
+        .flex()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_3()
+        .children(stats.into_iter().enumerate().map(|(index, stat)| {
+            stat_element(stat)
+                .flex_1()
+                .flex_basis(px(STAT_MIN_WIDTH))
+                .min_w_0()
+                .debug_selector(|| format!("a2ui-stat-{index}"))
+        }))
         .into_any_element()
 }
 
@@ -527,22 +539,55 @@ pub fn parse_skeleton_props(
     })
 }
 
+fn severity_color(severity: Severity, cx: &App) -> Hsla {
+    let status = cx.theme().status();
+    match severity {
+        Severity::Info => status.info,
+        Severity::Success => status.success,
+        Severity::Warning => status.warning,
+        Severity::Error => status.error,
+    }
+}
+
 /// <https://a2ui.open.bot/components/Callout>
 pub fn render_callout(
     spec: &ComponentSpec,
     context: &mut RenderContext,
     _: &mut Window,
-    _: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
     let props = parse_callout_props(spec, context).unwrap_or_else(|error| {
         context.report(error);
         CalloutProps::default()
     });
-    Callout::new()
-        .severity(props.severity)
-        .description(props.text)
-        .when_some(props.title, |callout, title| callout.title(title))
-        .when_some(props.icon, |callout, icon| callout.icon(icon))
+    let tone = severity_color(props.severity, cx);
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .p_3()
+        .rounded_sm()
+        .border_l_3()
+        .border_color(tone)
+        .bg(tone.opacity(CALLOUT_BACKGROUND_OPACITY))
+        .when_some(props.icon, |callout, icon| {
+            callout.child(
+                Icon::new(icon)
+                    .size(IconSize::Small)
+                    .color(Color::Custom(tone)),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap_1()
+                .when_some(props.title, |column, title| {
+                    column.child(Label::new(title).weight(FontWeight::SEMIBOLD))
+                })
+                .child(Label::new(props.text).size(LabelSize::Small)),
+        )
         .into_any_element()
 }
 
@@ -1311,12 +1356,16 @@ mod tests {
         assert!(message_of(&result).contains("items need `value`"));
     }
 
-    #[test]
-    fn stat_group_columns_are_between_one_and_four() {
-        assert_eq!(stat_columns(0), 1);
-        assert_eq!(stat_columns(2), 2);
-        assert_eq!(stat_columns(4), 4);
-        assert_eq!(stat_columns(9), 4);
+    #[gpui::test]
+    fn scenario_a_callout_is_padded_and_edged_in_its_tone_colour(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            let status = cx.theme().status().clone();
+            assert_eq!(severity_color(Severity::Info, cx), status.info);
+            assert_eq!(severity_color(Severity::Success, cx), status.success);
+            assert_eq!(severity_color(Severity::Warning, cx), status.warning);
+            assert_eq!(severity_color(Severity::Error, cx), status.error);
+        });
     }
 
     #[test]
