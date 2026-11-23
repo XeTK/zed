@@ -23,7 +23,7 @@ fn parse<T: for<'de> Deserialize<'de>>(params: Value, what: &str) -> Result<T> {
     serde_json::from_value(params).with_context(|| format!("{what} was given the wrong arguments"))
 }
 
-fn client_of(params: &Value) -> String {
+pub(super) fn client_of(params: &Value) -> String {
     params["_client"]
         .as_str()
         .unwrap_or("an MCP client")

@@ -8,7 +8,8 @@ use settings::{Settings as _, ThreadControlMode, ThreadControlPermission};
 use std::path::{Path, PathBuf};
 use workspace::MultiWorkspace;
 
-/// A thing that changes a thread. Each has its own permission setting.
+/// A thing another program may do through the control server. Each has its own
+/// permission setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
     ClaimThread,
@@ -17,19 +18,22 @@ pub enum Capability {
     CancelTurn,
     ArchiveThread,
     RenameThread,
+    OpenPreview,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 6] = [
+    pub const ALL: [Capability; 7] = [
         Capability::ClaimThread,
         Capability::SendMessage,
         Capability::CreateThread,
         Capability::CancelTurn,
         Capability::ArchiveThread,
         Capability::RenameThread,
+        Capability::OpenPreview,
     ];
 
-    /// The name used both for the setting and for the tool offered to MCP clients.
+    /// The name of the setting, which is also the name of the tool offered to MCP
+    /// clients, except for `open_preview`, whose tool is `open_a2ui_preview`.
     pub fn name(self) -> &'static str {
         match self {
             Capability::ClaimThread => "claim_thread",
@@ -38,6 +42,7 @@ impl Capability {
             Capability::CancelTurn => "cancel_turn",
             Capability::ArchiveThread => "archive_thread",
             Capability::RenameThread => "rename_thread",
+            Capability::OpenPreview => "open_preview",
         }
     }
 }
@@ -89,6 +94,7 @@ impl Policy {
             Capability::CancelTurn => self.permissions.cancel_turn,
             Capability::ArchiveThread => self.permissions.archive_thread,
             Capability::RenameThread => self.permissions.rename_thread,
+            Capability::OpenPreview => self.permissions.open_preview,
         }
     }
 
@@ -181,7 +187,10 @@ async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) 
             .update(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Warning,
-                    "Another program wants to change a Zed thread",
+                    match capability {
+                        Capability::OpenPreview => "Another program wants to show a report in Zed",
+                        _ => "Another program wants to change a Zed thread",
+                    },
                     Some(summary),
                     &["Allow", "Deny"],
                     cx,
@@ -262,6 +271,7 @@ mod tests {
                 ("cancel_turn", ThreadControlPermission::Ask),
                 ("archive_thread", ThreadControlPermission::Allow),
                 ("rename_thread", ThreadControlPermission::Deny),
+                ("open_preview", ThreadControlPermission::Allow),
             ]
         );
     }

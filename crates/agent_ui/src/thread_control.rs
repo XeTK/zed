@@ -16,6 +16,7 @@ pub(crate) mod actions;
 pub(crate) mod claims;
 mod handoff;
 mod policy;
+mod preview;
 
 use crate::AgentPanel;
 use crate::conversation_view::ConversationView;
@@ -266,6 +267,7 @@ pub(crate) async fn handle_request(
         "cancel_turn" => actions::cancel_turn(params, cx).await,
         "archive_thread" => actions::archive_thread(params, cx).await,
         "rename_thread" => actions::rename_thread(params, cx).await,
+        "open_a2ui_preview" => preview::open_a2ui_preview(params, cx).await,
         other => Err(anyhow!("unknown method {other:?}")),
     }
 }

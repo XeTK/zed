@@ -1,0 +1,383 @@
+//! Showing an A2UI report beside the editor, for a program that has just written one.
+
+use super::actions::client_of;
+use super::policy::{Capability, Policy, authorize, ensure_not_denied};
+use a2ui_preview::preview_view::FILE_SUFFIX;
+use anyhow::{Context as _, Result, anyhow, bail};
+use gpui::{App, AsyncApp, Entity, WindowHandle};
+use project::ProjectPath;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use workspace::{MultiWorkspace, Workspace};
+
+#[derive(Deserialize)]
+struct OpenPreviewParams {
+    path: String,
+}
+
+pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: OpenPreviewParams =
+        serde_json::from_value(raw.clone()).context("open_a2ui_preview needs a path")?;
+    ensure_not_denied(Capability::OpenPreview, cx).await?;
+    let requested = PathBuf::from(&params.path);
+    if !requested.is_absolute() {
+        bail!("{} is not an absolute path", params.path);
+    }
+    ensure_a2ui_file(&requested)?;
+
+    let candidates = cx.update(local_workspaces);
+    let (_, first) = candidates
+        .first()
+        .context("no local project is open in Zed")?;
+    let fs = cx.update(|cx| first.read(cx).project().read(cx).fs().clone());
+    // Symlinks and `..` are resolved first, so the checks below see where the file really is.
+    let path = fs
+        .canonicalize(&requested)
+        .await
+        .with_context(|| format!("{} does not exist", params.path))?;
+    ensure_a2ui_file(&path)?;
+    if !cx.update(|cx| Policy::current(cx).includes([path.as_path()])) {
+        bail!(
+            "{} is outside the projects thread control is limited to",
+            path.display()
+        );
+    }
+    let (window, workspace, project_path) = cx
+        .update(|cx| {
+            candidates.into_iter().find_map(|(window, workspace)| {
+                let (worktree, relative) = workspace
+                    .read(cx)
+                    .project()
+                    .read(cx)
+                    .find_worktree(&path, cx)
+                    .filter(|(worktree, _)| worktree.read(cx).is_visible())?;
+                let project_path = ProjectPath {
+                    worktree_id: worktree.read(cx).id(),
+                    path: relative,
+                };
+                Some((window, workspace, project_path))
+            })
+        })
+        .with_context(|| {
+            format!(
+                "{} is not inside a project that is open in Zed",
+                path.display()
+            )
+        })?;
+
+    authorize(
+        Capability::OpenPreview,
+        format!(
+            "Let {} show the preview of {} beside the editor",
+            client_of(&raw),
+            path.display()
+        ),
+        cx,
+    )
+    .await?;
+
+    let open = window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                a2ui_preview::open_preview_for_path(workspace, project_path, window, cx)
+            })
+        })
+        .map_err(|_| anyhow!("the window closed"))?;
+    let reused = open.await?;
+    Ok(json!({ "opened": true, "reused": reused, "path": path }))
+}
+
+fn ensure_a2ui_file(path: &Path) -> Result<()> {
+    let is_report = path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(FILE_SUFFIX));
+    if !is_report {
+        bail!(
+            "{} is not an A2UI report: only files ending in {FILE_SUFFIX} can be previewed",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Every workspace on this machine, with the window it is in. Remote projects are left
+/// out because their files cannot be checked on this machine's file system.
+fn local_workspaces(cx: &mut App) -> Vec<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
+    let mut found = Vec::new();
+    for window in cx.windows() {
+        let Some(window) = window.downcast::<MultiWorkspace>() else {
+            continue;
+        };
+        let Ok(multi_workspace) = window.read(cx) else {
+            continue;
+        };
+        for workspace in multi_workspace.workspaces() {
+            if workspace.read(cx).project().read(cx).is_local() {
+                found.push((window, workspace.clone()));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use a2ui_preview::preview_view::A2uiPreviewView;
+    use fs::FakeFs;
+    use gpui::{FocusHandle, TestAppContext, UpdateGlobal as _, VisualTestContext};
+    use project::Project;
+    use settings::{
+        SettingsStore, ThreadControlMode, ThreadControlPermission, ThreadControlPermissionsContent,
+    };
+    use util::rel_path::RelPath;
+
+    struct Setup {
+        cx: VisualTestContext,
+        workspace: Entity<Workspace>,
+        notes_focus: FocusHandle,
+    }
+
+    /// A project at /project with a report and a focused notes editor, and files outside it.
+    async fn setup(cx: &mut TestAppContext) -> Setup {
+        crate::test_support::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/project",
+            json!({ "report.a2ui.jsonl": "", "notes.md": "", "reports": {} }),
+        )
+        .await;
+        fs.insert_tree("/outside", json!({ "secret.a2ui.jsonl": "" }))
+            .await;
+        fs.insert_symlink(
+            "/project/link.a2ui.jsonl",
+            PathBuf::from("/outside/secret.a2ui.jsonl"),
+        )
+        .await;
+        fs.insert_symlink(
+            "/project/alias.a2ui.jsonl",
+            PathBuf::from("/project/notes.md"),
+        )
+        .await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window is open");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let open_notes = workspace.update_in(&mut cx, |workspace, window, cx| {
+            let worktree_id = workspace
+                .project()
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .expect("a worktree")
+                .read(cx)
+                .id();
+            let notes = RelPath::from_unix_str("notes.md")
+                .expect("a relative path")
+                .into_arc();
+            workspace.open_path((worktree_id, notes), None, true, window, cx)
+        });
+        let notes = open_notes.await.expect("the notes open");
+        let notes_focus = cx.update(|_, cx| notes.item_focus_handle(cx));
+        cx.run_until_parked();
+        Setup {
+            cx,
+            workspace,
+            notes_focus,
+        }
+    }
+
+    fn set_thread_control(
+        mode: ThreadControlMode,
+        open_preview: Option<ThreadControlPermission>,
+        projects: &[&str],
+        cx: &mut VisualTestContext,
+    ) {
+        let projects: Vec<String> = projects.iter().map(|project| project.to_string()).collect();
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let agent = content.agent.get_or_insert_default();
+                    agent.thread_control = Some(mode);
+                    agent.thread_control_permissions =
+                        open_preview.map(|permission| ThreadControlPermissionsContent {
+                            open_preview: Some(permission),
+                            ..Default::default()
+                        });
+                    agent.thread_control_projects = Some(projects);
+                });
+            });
+        });
+    }
+
+    fn start_open(path: &str, cx: &mut VisualTestContext) -> gpui::Task<Result<Value>> {
+        let params = json!({ "path": path, "_client": "Claude" });
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                crate::thread_control::handle_request("open_a2ui_preview", params, &mut cx.clone())
+                    .await
+            })
+        })
+    }
+
+    async fn open(path: &str, cx: &mut VisualTestContext) -> Result<Value> {
+        let task = start_open(path, cx);
+        cx.run_until_parked();
+        task.await
+    }
+
+    fn preview_count(setup: &mut Setup) -> usize {
+        let workspace = setup.workspace.clone();
+        setup.cx.update(|_, cx| {
+            workspace
+                .read(cx)
+                .panes()
+                .iter()
+                .map(|pane| pane.read(cx).items_of_type::<A2uiPreviewView>().count())
+                .sum()
+        })
+    }
+
+    fn notes_focused(setup: &mut Setup) -> bool {
+        let focus = setup.notes_focus.clone();
+        setup.cx.update(|window, _| focus.is_focused(window))
+    }
+
+    #[gpui::test]
+    async fn test_open_preview_is_allowed_by_default_only_under_read_write(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        let permission = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Policy::current(cx).permission(Capability::OpenPreview))
+        };
+
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        assert_eq!(permission(&mut setup.cx), ThreadControlPermission::Allow);
+        let described = setup.cx.update(|_, cx| Policy::current(cx).describe());
+        assert_eq!(described["permissions"]["open_preview"], "allow");
+        assert_eq!(
+            described["permissions"]["send_message"], "ask",
+            "the other permissions keep their own default"
+        );
+
+        for mode in [ThreadControlMode::Off, ThreadControlMode::ReadOnly] {
+            set_thread_control(mode, None, &[], &mut setup.cx);
+            assert_eq!(permission(&mut setup.cx), ThreadControlPermission::Deny);
+            let error = open("/project/report.a2ui.jsonl", &mut setup.cx)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("not allowed"), "{error}");
+        }
+        assert_eq!(preview_count(&mut setup), 0);
+    }
+
+    #[gpui::test]
+    async fn test_open_preview_follows_its_permission(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        let report = "/project/report.a2ui.jsonl";
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            Some(ThreadControlPermission::Deny),
+            &[],
+            &mut setup.cx,
+        );
+        let error = open(report, &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error}");
+        assert!(!setup.cx.has_pending_prompt(), "deny never asks");
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            Some(ThreadControlPermission::Ask),
+            &[],
+            &mut setup.cx,
+        );
+        let task = start_open(report, &mut setup.cx);
+        setup.cx.run_until_parked();
+        assert!(setup.cx.has_pending_prompt(), "ask shows a prompt in Zed");
+        setup.cx.simulate_prompt_answer("Deny");
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("you denied"), "{error}");
+        assert_eq!(preview_count(&mut setup), 0);
+
+        let task = start_open(report, &mut setup.cx);
+        setup.cx.run_until_parked();
+        setup.cx.simulate_prompt_answer("Allow");
+        assert_eq!(task.await.unwrap()["opened"], true);
+        assert_eq!(preview_count(&mut setup), 1);
+    }
+
+    #[gpui::test]
+    async fn test_open_preview_opens_beside_the_editor_once_without_taking_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        assert!(notes_focused(&mut setup));
+        let pane_count = |setup: &mut Setup| {
+            let workspace = setup.workspace.clone();
+            setup.cx.update(|_, cx| workspace.read(cx).panes().len())
+        };
+
+        let result = open("/project/report.a2ui.jsonl", &mut setup.cx)
+            .await
+            .unwrap();
+        assert_eq!(result["opened"], true);
+        assert_eq!(result["reused"], false);
+        assert_eq!(result["path"], "/project/report.a2ui.jsonl");
+        assert_eq!(preview_count(&mut setup), 1);
+        assert_eq!(pane_count(&mut setup), 2, "the preview opens to the side");
+        assert!(notes_focused(&mut setup), "the editor keeps focus");
+
+        let result = open("/project/reports/../report.a2ui.jsonl", &mut setup.cx)
+            .await
+            .unwrap();
+        assert_eq!(result["reused"], true);
+        assert_eq!(preview_count(&mut setup), 1);
+        assert!(notes_focused(&mut setup));
+        assert!(!setup.cx.has_pending_prompt(), "allow never asks");
+    }
+
+    #[gpui::test]
+    async fn test_open_preview_refuses_paths_that_are_not_reports_in_an_open_project(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+
+        for (path, expected) in [
+            ("report.a2ui.jsonl", "not an absolute path"),
+            ("/project/notes.md", "not an A2UI report"),
+            ("/project/missing.a2ui.jsonl", "does not exist"),
+            ("/outside/secret.a2ui.jsonl", "not inside a project"),
+            (
+                "/project/../outside/secret.a2ui.jsonl",
+                "not inside a project",
+            ),
+            ("/project/link.a2ui.jsonl", "not inside a project"),
+            ("/project/alias.a2ui.jsonl", "not an A2UI report"),
+        ] {
+            let error = open(path, &mut setup.cx).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{path}: {error}");
+        }
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            None,
+            &["/elsewhere"],
+            &mut setup.cx,
+        );
+        let error = open("/project/report.a2ui.jsonl", &mut setup.cx)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("outside the projects"),
+            "{error}"
+        );
+        assert_eq!(preview_count(&mut setup), 0);
+    }
+}

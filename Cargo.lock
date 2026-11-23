@@ -487,6 +487,7 @@ dependencies = [
 name = "agent_ui"
 version = "0.1.0"
 dependencies = [
+ "a2ui_preview",
  "acp_thread",
  "action_log",
  "agent",
