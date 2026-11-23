@@ -6976,7 +6976,7 @@ async fn test_sidebar_flags_already_sent_thread_with_unsent_draft(cx: &mut TestA
     cx.update(|_, cx| {
         agent_ui::draft_prompt_store::write(
             thread_id,
-            &[acp::ContentBlock::Text(acp::TextContent::new(
+            &[acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
                 "an unsent follow-up",
             ))],
             cx,
