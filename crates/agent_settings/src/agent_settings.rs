@@ -182,6 +182,7 @@ pub struct ThreadControlPermissions {
     pub cancel_turn: ThreadControlPermission,
     pub archive_thread: ThreadControlPermission,
     pub rename_thread: ThreadControlPermission,
+    pub open_preview: ThreadControlPermission,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -872,6 +873,9 @@ impl Settings for AgentSettings {
                     cancel_turn: permissions.cancel_turn.unwrap_or_default(),
                     archive_thread: permissions.archive_thread.unwrap_or_default(),
                     rename_thread: permissions.rename_thread.unwrap_or_default(),
+                    open_preview: permissions
+                        .open_preview
+                        .unwrap_or(ThreadControlPermission::Allow),
                 }
             },
             thread_control_projects: agent.thread_control_projects.unwrap_or_default(),

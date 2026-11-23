@@ -11437,6 +11437,7 @@ mod tests {
                         cancel_turn: Some(permission),
                         archive_thread: Some(permission),
                         rename_thread: Some(permission),
+                        open_preview: Some(permission),
                     });
                     agent.thread_control_projects = Some(projects);
                 });

@@ -245,6 +245,7 @@ mod tests {
                 cancel_turn: ThreadControlPermission::Ask,
                 archive_thread: ThreadControlPermission::Allow,
                 rename_thread: ThreadControlPermission::Deny,
+                open_preview: ThreadControlPermission::Allow,
             },
             Vec::new(),
         );
