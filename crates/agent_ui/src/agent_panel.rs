@@ -12643,7 +12643,7 @@ mod tests {
                         .iter()
                         .filter_map(|entry| match entry {
                             acp_thread::AgentThreadEntry::UserMessage(message) => {
-                                Some(message.content.to_markdown(cx).to_string())
+                                Some(message.content.to_markdown(cx))
                             }
                             _ => None,
                         })
@@ -13305,7 +13305,7 @@ mod tests {
                 .iter()
                 .find_map(|entry| match entry {
                     acp_thread::AgentThreadEntry::UserMessage(message) => {
-                        Some(message.content.to_markdown(cx).to_string())
+                        Some(message.content.to_markdown(cx))
                     }
                     _ => None,
                 })
@@ -13385,7 +13385,7 @@ mod tests {
                     .iter()
                     .find_map(|entry| match entry {
                         acp_thread::AgentThreadEntry::UserMessage(message) => {
-                            Some(message.content.to_markdown(cx).to_string())
+                            Some(message.content.to_markdown(cx))
                         }
                         _ => None,
                     })
