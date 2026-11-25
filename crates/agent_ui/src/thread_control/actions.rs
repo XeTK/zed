@@ -7,7 +7,7 @@ use super::{find_thread_metadata, live_conversation_views, truncate_for_prompt};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;
-use agent_client_protocol::schema::v2 as acp;
+use agent_client_protocol::schema::v2 as acp_v2;
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{AsyncApp, Entity, Task, WindowHandle};
 use project::AgentId;
@@ -114,7 +114,7 @@ pub async fn send_message(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
                 if view.thread.read(cx).status() != ThreadStatus::Idle {
                     bail!("the thread is busy; wait for it to finish or cancel it first");
                 }
-                let contents = vec![acp::ContentBlock::from(text.as_str())];
+                let contents = vec![acp_v2::ContentBlock::from(text.as_str())];
                 view.send_content(
                     Task::ready(Ok(Some((contents, Vec::new())))),
                     false,
@@ -277,7 +277,7 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
             else {
                 continue;
             };
-            let blocks = vec![acp::ContentBlock::from(text.as_str())];
+            let blocks = vec![acp_v2::ContentBlock::from(text.as_str())];
             return window.update(cx, |_, window, cx| {
                 panel.update(cx, |panel, cx| {
                     panel.start_thread_with_content(
