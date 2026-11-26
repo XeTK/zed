@@ -22,6 +22,7 @@ base64.workspace = true
 clap.workspace = true
 hex.workspace = true
 ring.workspace = true
+# The workspace serde no longer enables `derive` (https://github.com/zed-industries/zed/issues/65176), so this crate must request it itself.
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
