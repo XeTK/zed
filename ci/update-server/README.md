@@ -15,7 +15,7 @@ The signed update feed, builds and landing page for the xetk fork of Zed.
 2. It attaches both to a Gitea release (the archive).
 3. `publish.sh <channel> <os>-<arch> <build file> latest.json` rsyncs the build and its alias first and the feed last, as the
    `zed-publish` account, which can only write inside `/mnt/shared/zed-updates`
-   on LXC 100 (an rrsync forced command, so it cannot run anything else). The
+   on publish-lxc (LXC 112, 10.0.5.12) (an rrsync forced command, so it cannot run anything else). The
    server's SSH host key is pinned in the workflow.
 4. A final step downloads what clients will fetch and verifies it again.
 

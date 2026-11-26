@@ -48,8 +48,10 @@ env:
   CARGO_INCREMENTAL: "0"
   ZED_UPDATE_FEED_URL: https://zed.xetk.co.uk
   ZED_UPDATE_PUBLIC_KEY: WABHotBi7Ov3Wz2nZvNqFKw8zcaHngvg6/pkKStrpKQ=
-  # LXC 100's SSH host key, pinned so the publish step never trusts on first use.
-  ZED_PUBLISH_HOST_KEY: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbgc3sOwHj6TT6j1Rca+ZNTh9cisv6GqgiaYE/hMCTT"
+  # publish-lxc (LXC 112) serves zed.xetk.co.uk. Its SSH host key is pinned so
+  # the publish step never trusts on first use.
+  ZED_PUBLISH_HOST: 10.0.5.12
+  ZED_PUBLISH_HOST_KEY: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHD5q4pUhRXvFIqXNnucPzjXiMHYRai7DTFpvtPIlGCw"
 
 jobs:
   build:

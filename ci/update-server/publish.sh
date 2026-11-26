@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pushes a signed build to the update host (zed.xetk.co.uk) over rsync, as the
 # rrsync-restricted `zed-publish` account: that account can only write inside
-# /mnt/shared/zed-updates on LXC 100, whatever it is asked to run.
+# /mnt/shared/zed-updates on publish-lxc (LXC 112), whatever it is asked to run.
 #
 #   publish.sh <nightly|stable> <os>-<arch> <build file> <latest.json>
 #
@@ -13,7 +13,7 @@
 #   ZED_PUBLISH_SSH_KEY   private key for the account (required)
 #   ZED_PUBLISH_HOST_KEY  the server's pinned host key, "ssh-ed25519 AAAA..."
 #                         (required; no trust-on-first-use)
-#   ZED_PUBLISH_HOST      default 10.0.5.2
+#   ZED_PUBLISH_HOST      default 10.0.5.12 (publish-lxc)
 #   ZED_PUBLISH_USER      default zed-publish
 #
 # The build goes up before the feed that points at it, so a client never sees
@@ -43,7 +43,7 @@ esac
 
 : "${ZED_PUBLISH_SSH_KEY:?set ZED_PUBLISH_SSH_KEY}"
 : "${ZED_PUBLISH_HOST_KEY:?set ZED_PUBLISH_HOST_KEY}"
-host="${ZED_PUBLISH_HOST:-10.0.5.2}"
+host="${ZED_PUBLISH_HOST:-10.0.5.12}"
 user="${ZED_PUBLISH_USER:-zed-publish}"
 
 # act_runner runs jobs with a restricted PATH, so rsync and ssh are invoked by
