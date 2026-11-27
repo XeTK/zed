@@ -329,8 +329,8 @@ pub async fn cancel_turn(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         .await?;
     }
 
-    let cancelled = thread.update(cx, |thread, cx| thread.cancel(cx));
-    cancelled.await;
+    let cancel_task = thread.update(cx, |thread, cx| thread.cancel(cx));
+    cancel_task.await.context("the agent did not stop")?;
     Ok(json!({ "cancelled": true, "id": params.id }))
 }
 

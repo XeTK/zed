@@ -17507,7 +17507,10 @@ mod tests {
         run_until_first_tool_call(&thread, cx).await;
         assert!(tool_call_timing(&thread, cx).0, "the call is running");
 
-        thread.update(cx, |thread, cx| thread.cancel(cx)).await;
+        thread
+            .update(cx, |thread, cx| thread.cancel(cx))
+            .await
+            .expect("cancellation succeeds");
 
         let (running, total) = tool_call_timing(&thread, cx);
         assert!(!running);
