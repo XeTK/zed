@@ -5897,6 +5897,7 @@ mod tests {
             assert_eq!(actions_without_namespace, Vec::<&str>::new());
 
             let expected_namespaces = vec![
+                "a2ui",
                 "action",
                 "activity_indicator",
                 "agent",
