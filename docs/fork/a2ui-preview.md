@@ -37,7 +37,8 @@ decides when the preview opens by itself:
 
 - The first preview opens in a pane beside the editor. Later ones, from auto-open or from an
   agent, open as tabs in a pane that already shows a preview, so several reports do not split
-  the window into narrow panes.
+  the window into narrow panes. If no file is open in the editor pane, the preview opens in it
+  instead of beside it.
 - Each file auto-opens at most once per session. If you close its preview, it stays closed
   until the file is deleted and created again.
 - A burst of new reports, such as twenty written at once, opens three previews. The rest are
