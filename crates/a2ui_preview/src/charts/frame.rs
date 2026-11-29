@@ -45,6 +45,8 @@ const UNIT_PLOT: PlotArea = PlotArea {
     height: 1.0,
 };
 const LABEL_CHARACTER_WIDTH: f64 = 6.5;
+const LABEL_GAP: f64 = 4.0;
+const LABEL_HEIGHT: f64 = 16.0;
 const MAX_CATEGORY_MARGIN: f64 = 200.0;
 const HOVER_RADIUS: f64 = 12.0;
 const LINE_WIDTH: f32 = 2.0;
@@ -121,6 +123,43 @@ pub(crate) fn category_slot(index: usize, count: usize) -> (f32, f32) {
     (index as f32 * width, width)
 }
 
+/// How far each shown label may extend, in slots: up to the next shown label, or the end.
+fn label_spans(shown: &[usize], count: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    shown.iter().enumerate().map(move |(position, &index)| {
+        let next = shown.get(position + 1).copied().unwrap_or(count);
+        (index, next.saturating_sub(index))
+    })
+}
+
+/// Which category labels to show when each gets `slot` pixels along the axis and `widths` says
+/// how much room each label needs. It shows every n-th label for the smallest n where every
+/// shown label fits the room up to the next one, and the last label too when that still fits.
+/// Only when not even a single label fits does it return just the first, to be truncated.
+pub(crate) fn visible_labels(slot: f64, widths: &[f64]) -> Vec<usize> {
+    let count = widths.len();
+    let fits = |shown: &[usize]| {
+        label_spans(shown, count).all(|(index, span)| {
+            widths
+                .get(index)
+                .is_some_and(|width| width + LABEL_GAP <= span as f64 * slot)
+        })
+    };
+    for stride in 1..=count {
+        let shown: Vec<usize> = (0..count).step_by(stride).collect();
+        if shown.last().is_some_and(|&last| last + 1 < count) {
+            let mut with_last = shown.clone();
+            with_last.push(count - 1);
+            if fits(&with_last) {
+                return with_last;
+            }
+        }
+        if fits(&shown) {
+            return shown;
+        }
+    }
+    (0..count.min(1)).collect()
+}
+
 /// Everything derived from the data. Geometry is in plot units, where each axis runs from 0 to 1
 /// with the top left at (0, 0), so it does not depend on the width the chart is given. Paint maps
 /// it to pixels, using the bounds it is painted into.
@@ -142,6 +181,9 @@ struct ChartGeometry {
     /// Whether the last paint was too narrow to draw. Render reads it to show a note instead
     /// of the axes, because only paint knows the width.
     too_narrow: Cell<bool>,
+    /// The category labels the last paint found room for, or `None` before the first paint.
+    /// Render reads it for the same reason it reads `too_narrow`.
+    shown_labels: RefCell<Option<Vec<usize>>>,
 }
 
 /// The paths, bar rectangles and hover points in window coordinates, built for the bounds they
@@ -237,6 +279,7 @@ impl ChartGeometry {
             y_ticks,
             marks: RefCell::new(None),
             too_narrow: Cell::new(false),
+            shown_labels: RefCell::new(None),
         })
     }
 
@@ -257,6 +300,7 @@ impl ChartGeometry {
             y_ticks: Vec::new(),
             marks: RefCell::new(None),
             too_narrow: Cell::new(false),
+            shown_labels: RefCell::new(None),
         }
     }
 
@@ -291,6 +335,29 @@ impl ChartGeometry {
         self.options.annotated && plot.width < needed as f64
     }
 
+    /// Category labels run along the x axis of vertical bars and down the y axis of horizontal
+    /// ones. Widths are estimated from the character count, as for the left margin.
+    fn update_shown_labels(&self, plot: PlotArea, view: EntityId, cx: &mut App) {
+        let (slot, widths): (f64, Vec<f64>) = match self.options.bar {
+            Some(Orientation::Vertical) => (
+                plot.width / self.x_ticks.len().max(1) as f64,
+                self.x_ticks
+                    .iter()
+                    .map(|tick| tick.label.chars().count() as f64 * LABEL_CHARACTER_WIDTH)
+                    .collect(),
+            ),
+            Some(Orientation::Horizontal) => (
+                plot.height / self.y_ticks.len().max(1) as f64,
+                vec![LABEL_HEIGHT; self.y_ticks.len()],
+            ),
+            None => return,
+        };
+        let shown = Some(visible_labels(slot, &widths));
+        if self.shown_labels.replace(shown.clone()) != shown {
+            cx.notify(view);
+        }
+    }
+
     fn paint(&self, bounds: Bounds<Pixels>, view: EntityId, window: &mut Window, cx: &mut App) {
         let plot = self.plot_for(bounds);
         let too_narrow = self.is_too_narrow(plot);
@@ -300,6 +367,7 @@ impl ChartGeometry {
         if too_narrow {
             return;
         }
+        self.update_shown_labels(plot, view, cx);
         if self.options.annotated {
             self.paint_grid(bounds, plot, window, cx);
         }
@@ -564,12 +632,16 @@ impl Render for ChartFrame {
         let vertical_bars = geometry.options.bar == Some(Orientation::Vertical);
         let x_labels: Vec<AnyElement> = if vertical_bars {
             let count = geometry.x_ticks.len();
-            geometry
-                .x_ticks
-                .iter()
-                .enumerate()
-                .map(|(index, tick)| {
-                    let (left, width) = category_slot(index, count);
+            let shown = geometry.shown_labels.borrow().clone();
+            let all: Vec<usize> = (0..count).collect();
+            let spans: Vec<(usize, usize)> =
+                label_spans(shown.as_deref().unwrap_or(&all), count).collect();
+            spans
+                .into_iter()
+                .filter_map(|(index, span)| Some((index, span, geometry.x_ticks.get(index)?)))
+                .map(|(index, span, tick)| {
+                    let (left, slot_width) = category_slot(index, count);
+                    let width = slot_width * span as f32;
                     div()
                         .id(ElementId::from(format!("a2ui-category/{index}")))
                         .absolute()
@@ -612,18 +684,32 @@ impl Render for ChartFrame {
             .left(px(geometry.margins.left as f32))
             .right(px(geometry.margins.right as f32))
             .children(x_labels);
-        let y_labels = geometry.y_ticks.iter().map(|tick| {
-            let y = plot.top + tick.position * plot.height;
-            div()
-                .absolute()
-                .left(px(4.))
-                .top(px((y - 8.0) as f32))
-                .child(
-                    Label::new(tick.label.clone())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-        });
+        let shown_rows = if geometry.options.bar == Some(Orientation::Horizontal) {
+            geometry.shown_labels.borrow().clone()
+        } else {
+            None
+        };
+        let y_labels = geometry
+            .y_ticks
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                shown_rows
+                    .as_ref()
+                    .is_none_or(|shown| shown.contains(index))
+            })
+            .map(|(_, tick)| {
+                let y = plot.top + tick.position * plot.height;
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .top(px((y - 8.0) as f32))
+                    .child(
+                        Label::new(tick.label.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+            });
         let too_narrow = geometry.too_narrow.get();
         let view = cx.entity_id();
         let chart = div()
@@ -1035,5 +1121,45 @@ mod tests {
         assert_eq!(category_slot(0, 4), (0.0, 0.25));
         assert_eq!(category_slot(3, 4), (0.75, 0.25));
         assert_eq!(category_slot(0, 0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn labels_that_all_fit_are_all_shown() {
+        assert_eq!(visible_labels(40.0, &[30.0; 4]), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn labels_too_wide_for_their_slot_show_every_second_one() {
+        assert_eq!(visible_labels(20.0, &[30.0; 6]), vec![0, 2, 4]);
+    }
+
+    #[test]
+    fn labels_show_every_third_one_and_the_last_when_it_fits() {
+        let mut widths = vec![50.0; 6];
+        widths.push(10.0);
+        assert_eq!(visible_labels(20.0, &widths), vec![0, 3, 6]);
+    }
+
+    #[test]
+    fn a_last_label_that_would_collide_is_dropped() {
+        assert_eq!(visible_labels(20.0, &[30.0; 4]), vec![0, 2]);
+    }
+
+    #[test]
+    fn a_single_label_that_does_not_fit_is_kept_for_truncation() {
+        assert_eq!(visible_labels(10.0, &[500.0; 3]), vec![0]);
+        assert_eq!(visible_labels(10.0, &[]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn scenario_a_bar_chart_thins_out_labels_that_do_not_fit() {
+        let widths: Vec<f64> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            .iter()
+            .map(|day| day.chars().count() as f64 * LABEL_CHARACTER_WIDTH)
+            .collect();
+        let shown = visible_labels(96.0 / 7.0, &widths);
+        assert_eq!(shown.first(), Some(&0));
+        assert!(shown.len() < 7);
+        assert_eq!(visible_labels(60.0, &widths), (0..7).collect::<Vec<_>>());
     }
 }

@@ -112,3 +112,9 @@ Feature: Basic charts
     Given a bar chart with seven categories
     When it is 120 pixels wide
     Then it draws seven bars, each at least one pixel wide
+
+  Scenario: A bar chart thins out labels that do not fit
+    Given a bar chart with seven day names and 96 pixels of plot
+    When the labels are chosen
+    Then the first label is shown and some of the others are left out
+    And with room for every label, all seven are shown
