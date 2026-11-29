@@ -656,6 +656,35 @@ mod tests {
         assert_eq!(preview_count(cx, window), 2);
     }
 
+    #[gpui::test]
+    async fn scenario_a_preview_opens_in_an_empty_editor_pane(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::Off);
+        create_report(cx, &app_state, REPORT).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let pane = multi_workspace.workspace().read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    let item_ids: Vec<EntityId> = pane.items().map(|item| item.item_id()).collect();
+                    for item_id in item_ids {
+                        pane.remove_item(item_id, false, false, window, cx);
+                    }
+                });
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+
+        open_by_path(cx, window, REPORT).await.expect("it opens");
+
+        let pane_count = window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().read(cx).panes().len()
+            })
+            .expect("the window is open");
+        assert_eq!(pane_count, 1, "the empty pane takes the preview");
+        assert_eq!(preview_count(cx, window), 1);
+    }
+
     #[test]
     fn split_burst_opens_every_report_under_the_cap() {
         let (to_open, over_cap) = split_burst(vec!["a", "b"], 3);

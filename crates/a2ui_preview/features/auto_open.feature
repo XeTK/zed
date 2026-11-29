@@ -64,6 +64,12 @@ Feature: Opening the preview of an agent's report by itself
     Then it opens as a tab in the same pane as the first preview
     And no new pane is split off
 
+  Scenario: A preview opens in an empty editor pane
+    Given a project open with no files open in the editor pane
+    When a report's preview is opened by its path
+    Then the preview opens in that pane
+    And no new pane is split off
+
   Scenario: Changing the setting applies without a restart
     Given a project open with auto_open set to "off"
     When the setting is changed to "on_create" and a report is created
