@@ -635,7 +635,7 @@ impl TitleBar {
                 ("Dev Container", IconName::Box)
             }
             RemoteConnectionOptions::LocalProcess(_) => {
-                (None, "Project in its own process", IconName::Blocks)
+                ("Project in its own process", IconName::Blocks)
             }
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionOptions::Mock(_) => ("Mock Remote Project", IconName::Server),

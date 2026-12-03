@@ -682,7 +682,7 @@ async fn load_external_thread(
         .update(|cx| -> Result<_> {
             for workspace in workspaces(cx) {
                 if workspace.read(cx).project().read(cx).remote_connection_options(cx)
-                    != metadata.remote_connection
+                    != metadata.remote_connection.as_ref()
                 {
                     continue;
                 }
