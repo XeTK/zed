@@ -2750,7 +2750,7 @@ impl Sidebar {
                     .w_full()
                     .gap_1()
                     .child(label)
-                    .child(self.render_project_type_icon(ix, host.as_ref()))
+                    .child(self.render_project_type_icon(ix, host))
                     .when(is_collapsed, |this| {
                         this.when(has_running_threads, |this| {
                             this.child(
