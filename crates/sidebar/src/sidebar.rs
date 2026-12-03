@@ -7104,16 +7104,17 @@ impl Sidebar {
 
                             #[cfg(unix)]
                             if !thread_workspace.read(cx).project().read(cx).is_remote() {
-                                menu = menu.entry("Switch to Separate Process", None, {
-                                    let thread_workspace = thread_workspace.clone();
+                                menu = menu.entry(
+                                    "Switch to Separate Process",
+                                    None,
                                     move |window, cx| {
                                         open_project_in_separate_process(
                                             &thread_workspace,
                                             window,
                                             cx,
                                         );
-                                    }
-                                });
+                                    },
+                                );
                             }
                         }
 
