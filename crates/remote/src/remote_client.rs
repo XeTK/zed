@@ -1400,6 +1400,7 @@ impl RemoteConnectionOptions {
                 "docker:{}@{}:{}",
                 options.remote_user, options.name, options.container_id
             ),
+            Self::LocalProcess(options) => format!("local_process:{}", options.id),
             #[cfg(any(test, feature = "test-support"))]
             Self::Mock(options) => format!("mock:{}", options.id),
         }
