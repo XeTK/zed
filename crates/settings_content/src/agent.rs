@@ -502,7 +502,7 @@ pub struct AgentSettingsContent {
     pub terminal_init_command: Option<String>,
     /// How thinking blocks should be displayed by default in the agent panel.
     ///
-    /// Default: automatic
+    /// Default: auto
     pub thinking_display: Option<ThinkingBlockDisplay>,
     /// When to show the time each message was sent in the agent panel.
     ///
@@ -602,6 +602,16 @@ impl AgentSettingsContent {
 
     pub fn set_inline_assistant_model(&mut self, provider: String, model: String) {
         self.inline_assistant_model = Some(LanguageModelSelection {
+            provider: provider.into(),
+            model,
+            enable_thinking: false,
+            effort: None,
+            speed: None,
+        });
+    }
+
+    pub fn set_commit_message_model(&mut self, provider: String, model: String) {
+        self.commit_message_model = Some(LanguageModelSelection {
             provider: provider.into(),
             model,
             enable_thinking: false,
@@ -1295,7 +1305,9 @@ pub enum ToolPermissionMode {
     Allow,
     /// Auto-reject with an error.
     Deny,
-    /// Always prompt for confirmation (default behavior).
+    /// Prompt for confirmation (default behavior).
+    /// The `edit_file` and `write_file` tools don't prompt for files inside
+    /// the project unless an `always_confirm` pattern matches.
     #[default]
     Confirm,
 }

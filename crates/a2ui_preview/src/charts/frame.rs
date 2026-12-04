@@ -190,8 +190,8 @@ struct ChartGeometry {
 /// were painted into. A repaint with the same bounds reuses them.
 struct CachedMarks {
     bounds: Bounds<Pixels>,
-    fills: Vec<(usize, Path<Pixels>)>,
-    lines: Vec<(usize, Path<Pixels>)>,
+    fills: Vec<(usize, Path)>,
+    lines: Vec<(usize, Path)>,
     bars: Vec<(usize, Bounds<Pixels>)>,
     /// The hover points in chart-local pixels, in the same order as `positions`.
     points: Vec<Vec<(f64, f64)>>,
@@ -495,7 +495,7 @@ impl ChartGeometry {
     }
 }
 
-fn line_path(points: &[Point<Pixels>], curve: Curve) -> Option<Path<Pixels>> {
+fn line_path(points: &[Point<Pixels>], curve: Curve) -> Option<Path> {
     match curve {
         Curve::Linear => polyline_path(points, px(LINE_WIDTH)),
         Curve::Smooth => smooth_line_path(points, px(LINE_WIDTH)),
