@@ -15041,6 +15041,7 @@ mod tests {
                 Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
             let mut assistant_message = |chunks: &[(bool, &str)]| {
                 AgentThreadEntry::AssistantMessage(AssistantMessage {
+                    created_at: None,
                     chunks: chunks
                         .iter()
                         .map(|&(is_thought, text)| {
@@ -15078,6 +15079,7 @@ mod tests {
             let next_turn_thought = assistant_message(&[(true, "next turn private thought")]);
             let next_turn_last = assistant_message(&[(false, "next turn response")]);
             let user = AgentThreadEntry::UserMessage(acp_thread::UserMessage {
+                created_at: None,
                 identity: acp_thread::MessageIdentity::Legacy(None),
                 meta: None,
                 client_id: None,
