@@ -1899,7 +1899,9 @@ impl ToolCall {
                     self.finished_at.get_or_insert(now);
                 }
             }
-            ToolCallStatus::Pending | ToolCallStatus::WaitingForConfirmation => {}
+            ToolCallStatus::Pending
+            | ToolCallStatus::WaitingForConfirmation
+            | ToolCallStatus::Paused => {}
         }
     }
 
