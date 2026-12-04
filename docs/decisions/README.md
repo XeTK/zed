@@ -11,3 +11,4 @@
 | 0005 | [No pre-commit, coverage gate, secrets scan or Gherkin yet](0005-no-pre-commit-hooks-or-standards-gates-yet.md) | proposed | 2026-10-25 | ci, testing, gap |  |
 | 0006 | [Dev shell, direnv and some CI tooling are outside the standards](0006-dev-shell-and-pinned-tooling-outside-standards.md) | proposed | 2026-10-25 | nix, tooling, gap |  |
 | 0008 | [Gherkin scenarios as name-matched Rust tests, not a cucumber runner](0008-gherkin-as-name-matched-tests.md) | accepted | 2026-11-22 | testing, gherkin, fork |  |
+| 0009 | [Zed handles A2UI actions itself on surfaces it generates](0009-zed-local-a2ui-actions.md) | proposed | 2026-12-04 | a2ui, agents, fork |  |
