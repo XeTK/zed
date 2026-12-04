@@ -195,7 +195,7 @@ jobs:
         env:
           GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          api="https://gitea.xetk.co.uk/api/v1/repos/xetk/zed"
+          api="${{ github.server_url }}/api/v1/repos/${{ github.repository }}"
           auth="Authorization: token ${GITEA_TOKEN}"
           channel="${{ steps.release.outputs.channel }}"
           sha=$(git rev-parse HEAD)
