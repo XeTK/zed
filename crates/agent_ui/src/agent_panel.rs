@@ -12371,6 +12371,8 @@ mod tests {
             ui_scroll_position: None,
             sandboxed_terminal_temp_dir: None,
             sandbox_grants: Default::default(),
+            thread_only: false,
+            profile_downgraded_for_restricted_workspace: false,
         };
         let session_id = acp_v2::SessionId::new("saved-zed-thread");
         let thread_store = cx.update(|_, cx| ThreadStore::global(cx));
