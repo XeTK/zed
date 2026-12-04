@@ -8,6 +8,7 @@ pub mod layout;
 pub mod media;
 pub mod report;
 pub mod text;
+pub mod workflow_graph;
 
 use crate::catalog::Catalog;
 

@@ -1,0 +1,38 @@
+Feature: WorkflowGraph
+  A fork extension that draws a tree of agent threads: one row per depth, a
+  line from each parent to its children, and each node coloured by status.
+
+  Scenario: A workflow graph places each thread one row below its parent
+    Given nodes "root", "child" under "root" and "grandchild" under "child"
+    Then they sit in rows 0, 1 and 2, joined by two lines
+
+  Scenario: Sibling threads keep the order they are given
+    Given three children of one root, listed as "b", "a", "c"
+    Then they take columns 0, 1 and 2 in that order
+
+  Scenario: A parent is centred over its children
+    Given a root with two children and a second root
+    Then the first root sits halfway between its children
+    And the second root takes the next free column
+
+  Scenario: A node whose parent is missing is drawn as a root with a warning
+    Given a node whose "parentId" names no node, and a node that is its own parent
+    Then both are drawn as roots
+    And the preview reports one warning for each
+
+  Scenario: A parent cycle is broken with a warning instead of hanging
+    Given "a" under "b" and "b" under "a"
+    Then "a" is drawn as a root with "b" under it
+    And the preview reports the cycle
+
+  Scenario: Unknown statuses look idle
+    Given nodes with the statuses running, needs_approval, done, failed, paused and none
+    Then the last two are idle
+
+  Scenario: A node keeps its action for the pane to handle
+    Given a node with an "action"
+    Then the parsed node holds that action as written
+
+  Scenario: Workflow nodes can be bound to the data model
+    Given "nodes" is {"@path": "/workflow/nodes"}
+    Then the nodes are read from the data model
