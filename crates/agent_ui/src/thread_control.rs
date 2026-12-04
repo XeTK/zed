@@ -485,36 +485,50 @@ fn get_workflow(params: Value, cx: &App) -> Result<Value> {
     let params: GetWorkflowParams =
         serde_json::from_value(params).context("get_workflow needs an id")?;
     let metadata = find_thread_metadata(&params.id, cx)?;
-    Ok(workflow(metadata.thread_id, cx))
+    let policy = Policy::current(cx);
+    let include = |metadata: &ThreadMetadata| {
+        policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
+    };
+    Ok(workflow(metadata.thread_id, &include, cx))
 }
 
-/// The workflow containing `thread_id`: its root and every thread below it.
-/// A parent that is gone or hidden by the policy ends the walk up, so its
-/// child becomes the root.
-pub(crate) fn workflow(thread_id: ThreadId, cx: &App) -> Value {
-    let policy = Policy::current(cx);
+/// The root of the workflow containing `thread_id`. A parent that is gone or
+/// not included ends the walk up.
+pub(crate) fn workflow_root(
+    thread_id: ThreadId,
+    include: &dyn Fn(&ThreadMetadata) -> bool,
+    cx: &App,
+) -> ThreadId {
     let store = ThreadMetadataStore::global(cx).read(cx);
-    let visible = |id: ThreadId| {
-        store.entry(id).filter(|metadata| {
-            policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
-        })
+    let Some(lineage) = ThreadLineage::try_global(cx) else {
+        return thread_id;
     };
-    let lineage = ThreadLineage::try_global(cx);
-    let parent_of = |id: ThreadId| {
-        lineage
-            .as_ref()
-            .and_then(|lineage| lineage.read(cx).parent(id))
-            .filter(|parent| visible(*parent).is_some())
-    };
-
+    let lineage = lineage.read(cx);
     let mut root = thread_id;
     let mut seen = HashSet::from([root]);
-    while let Some(parent) = parent_of(root) {
+    while let Some(parent) = lineage.parent(root).filter(|parent| {
+        store
+            .entry(*parent)
+            .is_some_and(|metadata| include(metadata))
+    }) {
         if !seen.insert(parent) {
             break;
         }
         root = parent;
     }
+    root
+}
+
+/// The workflow containing `thread_id`: its root and every thread below it.
+pub(crate) fn workflow(
+    thread_id: ThreadId,
+    include: &dyn Fn(&ThreadMetadata) -> bool,
+    cx: &App,
+) -> Value {
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    let visible = |id: ThreadId| store.entry(id).filter(|metadata| include(metadata));
+    let lineage = ThreadLineage::try_global(cx);
+    let root = workflow_root(thread_id, include, cx);
 
     let statuses = live_statuses(cx);
     let live_threads = live_threads(cx);

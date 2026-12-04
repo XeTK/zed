@@ -1,0 +1,47 @@
+# Multi-agent workflows
+
+Fork-only. Tracking issue: https://gitea.xetk.co.uk/xetk-forks/zed/issues/220
+
+A **workflow** is a tree of agent threads. When an agent starts another thread
+with the `create_thread` tool, Zed records the calling thread as the new
+thread's parent. A thread with no recorded parent is the root of its workflow.
+
+## Show Workflow Graph
+
+Run **agent: show workflow graph** from the command palette, or pick **Show
+Workflow Graph** from the thread's menu in the agent panel. Zed opens the
+workflow of the active thread in the A2UI preview pane:
+
+- one node per thread, one row per level, with lines from each parent to its
+  children;
+- the node's colour shows its status: running (pulsing), needs approval, done,
+  failed or idle;
+- `spawn_agent` subagents of threads that are open in Zed appear under their
+  parent, labelled "subagent";
+- clicking a node opens that thread in the agent panel (a subagent opens its
+  parent), switching to the project that holds it if needed.
+
+The tab refreshes about once a second while it is open. Running the command
+again for any thread in the same workflow brings that tab back.
+
+## Over MCP (thread control)
+
+With `agent.thread_control` on, the `zed-threads` MCP server offers:
+
+- `list_threads`: each thread now has `parent_thread_id`.
+- `get_workflow { id }`: the whole tree for any thread in it, as
+  `{ root, nodes: [{ id, parent_thread_id, kind, title, agent, status, open }] }`.
+  `kind` is `thread` or `subagent`. It is read-only and follows
+  `agent.thread_control_projects` like the other read tools.
+
+## Limits
+
+- Only threads started with `create_thread` are linked. Threads started by
+  hand, and subagents started inside external agents (for example Claude
+  Code's own subagents), are separate roots.
+- A thread started by a `spawn_agent` subagent has no recorded parent, because
+  subagents have no sidebar entry.
+- Saved threads report `idle`; live status needs the thread open in Zed.
+- Lineage is stored in its own database table (`ThreadLineageDb`), apart from
+  upstream's thread metadata. Deleting a thread leaves its children in place;
+  they become roots.
