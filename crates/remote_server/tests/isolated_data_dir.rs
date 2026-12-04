@@ -17,7 +17,7 @@ struct Proxy {
 
 impl Proxy {
     fn start(data_dir: &Path, identifier: &str) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_remote_server"))
+        let child = Command::new(env!("CARGO_BIN_EXE_remote-server"))
             .env(paths::REMOTE_SERVER_DATA_DIR_ENV_VAR, data_dir)
             // The server loads the login shell's environment on startup, which
             // can take many seconds with a heavy shell profile.

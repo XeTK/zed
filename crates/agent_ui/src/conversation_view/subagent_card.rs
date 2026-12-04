@@ -2,7 +2,7 @@ use acp_thread::{
     AcpThread, AgentThreadEntry, MessageIdentity, SessionMessage, SessionMessageSide, ToolCall,
     ToolCallContent, ToolCallStatus,
 };
-use agent_client_protocol::schema::v2 as acp_v2;
+use agent_client_protocol::v2::schema as acp_v2;
 use gpui::{App, Entity, SharedString};
 use std::{fmt, ops::Range};
 
@@ -162,6 +162,7 @@ impl SubagentStatus {
         match tool_call.status() {
             ToolCallStatus::Pending
             | ToolCallStatus::InProgress
+            | ToolCallStatus::Paused
             | ToolCallStatus::WaitingForConfirmation => Self::Running,
             _ if has_user_canceled_output(tool_call, cx) => Self::Canceled,
             ToolCallStatus::Canceled => Self::Canceled,
@@ -217,6 +218,38 @@ impl SubagentCardState {
                     start: info.message_start_index,
                     end: info.message_end_index,
                 }),
+        }
+    }
+
+    /// Builds the card for a subagent tool call. Once the call has finished, a subagent that
+    /// recorded an outcome for the call's run (as native subagents do) shows that outcome.
+    /// Calls saved before outcomes were recorded, and subagents of agents that don't report
+    /// state, show the tool call's status.
+    pub(crate) fn for_subagent_tool_call(
+        tool_call: &ToolCall,
+        subagent: Option<&AcpThread>,
+        cx: &App,
+    ) -> Self {
+        let card = Self::from_tool_call(tool_call, cx);
+        let Some(SubagentEntries {
+            start,
+            end: Some(_),
+        }) = card.entries
+        else {
+            return card;
+        };
+        let Some(outcome) = subagent
+            .filter(|subagent| subagent.subagent_association().is_some())
+            .and_then(|subagent| subagent.subagent_outcome_after(start))
+        else {
+            return card;
+        };
+        let (status, error) = SubagentStatus::from_reported_state(Some(outcome));
+        Self {
+            status,
+            error,
+            can_stop: false,
+            ..card
         }
     }
 

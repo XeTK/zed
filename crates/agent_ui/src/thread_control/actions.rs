@@ -7,7 +7,7 @@ use super::{find_thread_metadata, live_conversation_views, truncate_for_prompt};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;
-use agent_client_protocol::schema::v2 as acp_v2;
+use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{AsyncApp, Entity, Task, WindowHandle};
 use project::AgentId;
