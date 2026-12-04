@@ -5,6 +5,7 @@ name: features-check
 
 on:
   pull_request:
+    branches: [main]
     paths:
       - "ci/update-server/**"
       - "assets/settings/default.json"
