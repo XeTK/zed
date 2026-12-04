@@ -365,6 +365,7 @@ mod tests {
     const MINIMAL: &str = include_str!("../fixtures/minimal.a2ui.jsonl");
     const FLAKE_REPORT: &str = include_str!("../fixtures/flake-report.a2ui.jsonl");
     const ERRORS: &str = include_str!("../fixtures/errors.a2ui.jsonl");
+    const WORKFLOW: &str = include_str!("../fixtures/workflow.a2ui.jsonl");
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
@@ -476,7 +477,9 @@ mod tests {
     #[gpui::test]
     async fn scenario_rendering_each_fixture_does_not_panic(cx: &mut TestAppContext) {
         init_test(cx);
-        for (text, expected_surfaces) in [(MINIMAL, 1), (FLAKE_REPORT, 1), (ERRORS, 1)] {
+        for (text, expected_surfaces) in
+            [(MINIMAL, 1), (FLAKE_REPORT, 1), (ERRORS, 1), (WORKFLOW, 1)]
+        {
             let buffer = cx.new(|cx| Buffer::local(text, cx));
             let preview = cx.update(|cx| A2uiPreviewView::new(buffer, cx));
             assert_eq!(surface_count(&preview, cx), expected_surfaces);

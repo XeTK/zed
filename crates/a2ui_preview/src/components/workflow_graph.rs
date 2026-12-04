@@ -2,14 +2,31 @@
 //! drawn as boxes, one row per depth, with a line from each parent to its children.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, ElementId, Window, canvas, div, point,
+    pulsating_between, px,
+};
 use serde_json::Value;
+use ui::{Tooltip, prelude::*};
 
 use super::layout::invalid;
 use super::report::{item_object, item_required, literal_text};
+use crate::catalog::Catalog;
+use crate::charts::paint::paint_polyline;
 use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::ComponentSpec;
 use crate::render_context::RenderContext;
+
+const NODE_WIDTH: f32 = 168.;
+const NODE_HEIGHT: f32 = 48.;
+const COLUMN_GAP: f32 = 16.;
+const ROW_GAP: f32 = 32.;
+
+pub fn register(catalog: &mut Catalog) {
+    catalog.register("WorkflowGraph", render_workflow_graph);
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WorkflowStatus {
@@ -227,6 +244,158 @@ fn warning(spec: &ComponentSpec, message: String) -> ProtocolError {
     )
 }
 
+impl WorkflowStatus {
+    fn color(self) -> Color {
+        match self {
+            Self::Running => Color::Info,
+            Self::NeedsApproval => Color::Warning,
+            Self::Done => Color::Success,
+            Self::Failed => Color::Error,
+            Self::Idle => Color::Muted,
+        }
+    }
+}
+
+fn node_origin(position: NodePosition) -> (f32, f32) {
+    (
+        position.column * (NODE_WIDTH + COLUMN_GAP),
+        position.depth as f32 * (NODE_HEIGHT + ROW_GAP),
+    )
+}
+
+fn node_element(
+    graph_id: &str,
+    node: WorkflowNode,
+    position: NodePosition,
+    cx: &App,
+) -> AnyElement {
+    let (left, top) = node_origin(position);
+    let status_color = node.status.color().color(cx);
+    let dot = div()
+        .size(px(8.))
+        .flex_none()
+        .rounded_full()
+        .bg(status_color);
+    let dot = if node.status == WorkflowStatus::Running {
+        dot.with_animation(
+            ElementId::from(format!("{graph_id}/{}/pulse", node.id)),
+            Animation::new(Duration::from_secs(2))
+                .repeat()
+                .with_easing(pulsating_between(0.4, 1.0)),
+            |dot, delta| dot.opacity(delta),
+        )
+        .into_any_element()
+    } else {
+        dot.into_any_element()
+    };
+    let node_id = node.id.clone();
+    div()
+        .id(ElementId::from(format!("{graph_id}/{}", node.id)))
+        .debug_selector(move || format!("a2ui-workflow-node-{node_id}"))
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(NODE_WIDTH))
+        .h(px(NODE_HEIGHT))
+        .px_2()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(status_color)
+        .bg(cx.theme().colors().elevated_surface_background)
+        .tooltip(Tooltip::text(node.status.name()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(dot)
+                .child(Label::new(node.label).truncate()),
+        )
+        .when_some(node.sublabel, |element, sublabel| {
+            element.child(
+                Label::new(sublabel)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .truncate(),
+            )
+        })
+        .into_any_element()
+}
+
+/// A graph wider than the pane scrolls sideways rather than squeezing its nodes.
+pub fn render_workflow_graph(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let nodes = parse_workflow_graph_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        Vec::new()
+    });
+    let mut layout = layout_workflow(spec, &nodes);
+    for warning in layout.warnings.drain(..) {
+        context.report(warning);
+    }
+    let width = layout.columns as f32 * (NODE_WIDTH + COLUMN_GAP) - COLUMN_GAP;
+    let height = layout.rows as f32 * (NODE_HEIGHT + ROW_GAP) - ROW_GAP;
+    let edge_lines: Vec<[(f32, f32); 4]> = layout
+        .edges
+        .iter()
+        .filter_map(|&(parent, child)| {
+            let (parent_left, parent_top) = node_origin(*layout.positions.get(parent)?);
+            let (child_left, child_top) = node_origin(*layout.positions.get(child)?);
+            let parent_x = parent_left + NODE_WIDTH / 2.;
+            let child_x = child_left + NODE_WIDTH / 2.;
+            let parent_bottom = parent_top + NODE_HEIGHT;
+            let middle = parent_bottom + ROW_GAP / 2.;
+            Some([
+                (parent_x, parent_bottom),
+                (parent_x, middle),
+                (child_x, middle),
+                (child_x, child_top),
+            ])
+        })
+        .collect();
+    let edge_color = cx.theme().colors().border;
+    let edges = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            for line in &edge_lines {
+                let points: Vec<_> = line
+                    .iter()
+                    .map(|&(x, y)| point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
+                    .collect();
+                paint_polyline(window, &points, px(1.), edge_color);
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+    let graph_id = spec.id.clone();
+    let node_elements: Vec<AnyElement> = nodes
+        .into_iter()
+        .zip(layout.positions)
+        .map(|(node, position)| node_element(&graph_id, node, position, cx))
+        .collect();
+    div()
+        .id(ElementId::from(format!("{graph_id}/scroll")))
+        .w_full()
+        .overflow_x_scroll()
+        .child(
+            div()
+                .relative()
+                .w(px(width.max(0.)))
+                .h(px(height.max(0.)))
+                .child(edges)
+                .children(node_elements),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -386,7 +555,7 @@ mod tests {
 
     #[test]
     fn scenario_a_node_keeps_its_action_for_the_pane_to_handle() {
-        let action = json!({"event": {"name": "open_thread", "context": {"thread_id": "t1"}}});
+        let action = json!({"name": "open_thread", "context": {"thread_id": "t1"}});
         let (result, errors) = parse(
             json!([{"id": "a", "label": "A", "sublabel": "Zed Agent", "action": action}]),
             json!({}),
@@ -434,5 +603,53 @@ mod tests {
         let mut context = RenderContext::new(&surface, &catalog);
         let result = parse_workflow_graph_props(&spec, &mut context);
         assert!(message_of(&result).contains("prop `nodes`: is required"));
+    }
+
+    #[gpui::test]
+    fn scenario_the_workflow_fixture_renders_children_below_their_parent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::render_context::test_view::{render_at_width, render_in_view};
+        use crate::surface::{ROOT_COMPONENT_ID, SurfaceStore};
+
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let mut store = SurfaceStore::default();
+        assert!(
+            store
+                .apply_jsonl(include_str!("../../fixtures/workflow.a2ui.jsonl"))
+                .is_empty()
+        );
+        let surface = store
+            .surface("workflow")
+            .expect("the fixture creates its surface")
+            .clone();
+        let errors = render_in_view(
+            cx,
+            surface.clone(),
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
+        );
+        assert_eq!(errors, Vec::new());
+
+        let cx = render_at_width(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            ROOT_COMPONENT_ID,
+            300.,
+        );
+        let bounds = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector).expect("the node was laid out")
+        };
+        let root = bounds(cx, "a2ui-workflow-node-root");
+        let edit = bounds(cx, "a2ui-workflow-node-edit");
+        let tests = bounds(cx, "a2ui-workflow-node-tests");
+        assert!(edit.top() >= root.bottom());
+        assert!(tests.top() >= edit.bottom());
+        assert_eq!(edit.left(), tests.left());
     }
 }

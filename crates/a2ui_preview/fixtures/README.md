@@ -39,3 +39,6 @@ are described here.
   6. valid, but renders `UNKNOWN_COMPONENT` (`Mystery`) once `root` exists
   7. `UNSUPPORTED_MESSAGE` (`callRendererFunction`)
   8. `INTEGRITY_ERROR` (`deleteSurface` for a surface that does not exist)
+- `workflow.a2ui.jsonl`: one surface, `workflow`, with a `WorkflowGraph` bound to `/nodes`: a
+  root with three children and one grandchild, one node in each status, and one node with an
+  `action`. It renders with no errors.

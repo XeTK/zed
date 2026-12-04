@@ -36,3 +36,9 @@ Feature: WorkflowGraph
   Scenario: Workflow nodes can be bound to the data model
     Given "nodes" is {"@path": "/workflow/nodes"}
     Then the nodes are read from the data model
+
+  Scenario: The workflow fixture renders children below their parent
+    Given "fixtures/workflow.a2ui.jsonl", a graph bound to the data model
+    When it is rendered in a pane narrower than the graph
+    Then it reports no errors
+    And each child is drawn below its parent, and an only child straight below it
