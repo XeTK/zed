@@ -1,7 +1,7 @@
 ---
 id: "0009"
 title: "Zed handles A2UI actions itself on surfaces it generates"
-status: proposed
+status: accepted
 date: 2026-12-04
 deciders: [owner]
 consulted: []
