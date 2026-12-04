@@ -3912,9 +3912,13 @@ impl ThreadEnvironment for NativeThreadEnvironment {
 
     fn create_sibling_thread(
         &self,
-        request: SiblingThreadRequest,
+        mut request: SiblingThreadRequest,
         cx: &mut AsyncApp,
     ) -> Task<Result<SiblingThreadInfo>> {
+        request.parent_session_id = self
+            .acp_thread
+            .read_with(cx, |thread, _| thread.session_id().clone())
+            .ok();
         let host = match self
             .agent
             .read_with(cx, |agent, _| agent.sibling_thread_host())

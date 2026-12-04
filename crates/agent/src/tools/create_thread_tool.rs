@@ -182,6 +182,7 @@ impl AgentTool for CreateThreadTool {
                 use_new_worktree: input.use_new_worktree,
                 worktree_name: input.worktree_name,
                 base_ref: input.base_ref,
+                parent_session_id: None,
             };
 
             let task = self.environment.create_sibling_thread(request, cx);
