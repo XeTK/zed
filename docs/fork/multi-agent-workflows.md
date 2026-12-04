@@ -14,6 +14,9 @@ workflow of the active thread in the A2UI preview pane:
 
 - one node per thread, one row per level, with lines from each parent to its
   children;
+- each node shows its agent and, for threads open in Zed, the model it runs
+  (for example "Zed Agent · Claude Opus 5.5"), so the orchestrator and the
+  workers' models are visible at a glance;
 - the node's colour shows its status: running (pulsing), needs approval, done,
   failed or idle;
 - `spawn_agent` subagents of threads that are open in Zed appear under their
@@ -30,7 +33,7 @@ With `agent.thread_control` on, the `zed-threads` MCP server offers:
 
 - `list_threads`: each thread now has `parent_thread_id`.
 - `get_workflow { id }`: the whole tree for any thread in it, as
-  `{ root, nodes: [{ id, parent_thread_id, kind, title, agent, status, open }] }`.
+  `{ root, nodes: [{ id, parent_thread_id, kind, title, agent, model, status, open }] }`.
   `kind` is `thread` or `subagent`. It is read-only and follows
   `agent.thread_control_projects` like the other read tools.
 
@@ -41,7 +44,9 @@ With `agent.thread_control` on, the `zed-threads` MCP server offers:
   Code's own subagents), are separate roots.
 - A thread started by a `spawn_agent` subagent has no recorded parent, because
   subagents have no sidebar entry.
-- Saved threads report `idle`; live status needs the thread open in Zed.
+- Saved threads report `idle` and no model; live status and model need the
+  thread open in Zed. Subagents show no model. External agents that choose
+  their own model show only the agent name.
 - Lineage is stored in its own database table (`ThreadLineageDb`), apart from
   upstream's thread metadata. Deleting a thread leaves its children in place;
   they become roots.

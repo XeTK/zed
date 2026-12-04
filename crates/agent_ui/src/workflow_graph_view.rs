@@ -141,7 +141,7 @@ fn surface_jsonl(workflow: &Value) -> String {
                 "id": node["id"],
                 "parentId": node["parent_thread_id"],
                 "label": node["title"],
-                "sublabel": if is_subagent { json!("subagent") } else { node["agent"].clone() },
+                "sublabel": sublabel(node, is_subagent),
                 "status": graph_status(node["status"].as_str().unwrap_or_default()),
                 "action": { "name": "open_thread", "context": { "thread_id": thread_to_open } },
             })
@@ -160,6 +160,23 @@ fn surface_jsonl(workflow: &Value) -> String {
         },
     });
     format!("{create}\n")
+}
+
+/// "Zed Agent · Claude Opus 5.5", or just the agent when the model is unknown
+/// (a saved thread, or an agent that picks its own model).
+fn sublabel(node: &Value, is_subagent: bool) -> String {
+    let agent = if is_subagent {
+        "subagent"
+    } else {
+        match node["agent"].as_str().unwrap_or_default() {
+            id if id == agent::ZED_AGENT_ID.as_ref() => "Zed Agent",
+            id => id,
+        }
+    };
+    match node["model"].as_str() {
+        Some(model) => format!("{agent} · {model}"),
+        None => agent.to_string(),
+    }
 }
 
 fn graph_status(status: &str) -> &'static str {
@@ -248,7 +265,8 @@ mod tests {
             "root": "r",
             "nodes": [
                 { "id": "r", "parent_thread_id": null, "kind": "thread", "title": "Root",
-                  "agent": "zed-agent", "status": "running" },
+                  "agent": agent::ZED_AGENT_ID.to_string(), "model": "Claude Opus 5.5",
+                  "status": "running" },
                 { "id": "c", "parent_thread_id": "r", "kind": "thread", "title": "Child",
                   "agent": "claude-code", "status": "waiting_for_confirmation" },
                 { "id": "s", "parent_thread_id": "c", "kind": "subagent", "title": "Research",
@@ -282,7 +300,7 @@ mod tests {
         assert_eq!(
             summary,
             [
-                ("Root", None, "zed-agent", "running"),
+                ("Root", None, "Zed Agent · Claude Opus 5.5", "running"),
                 ("Child", Some("r"), "claude-code", "needs_approval"),
                 ("Research", Some("c"), "subagent", "failed"),
             ]

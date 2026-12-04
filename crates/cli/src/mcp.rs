@@ -211,7 +211,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "get_workflow",
-            "description": "The multi-agent workflow a Zed agent thread belongs to: every thread started from the same root with create_thread, plus spawn_agent subagents of threads open in Zed, each with its parent_thread_id and status (idle, running, waiting_for_confirmation, done or failed).",
+            "description": "The multi-agent workflow a Zed agent thread belongs to: every thread started from the same root with create_thread, plus spawn_agent subagents of threads open in Zed, each with its parent_thread_id, model (for threads open in Zed, when the agent lets Zed pick one) and status (idle, running, waiting_for_confirmation, done or failed).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

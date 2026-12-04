@@ -6,7 +6,7 @@ Feature: Showing a multi-agent workflow as a graph
   Scenario: The graph shows every thread with its parent and status
     Given a workflow with a running root, a child waiting for approval and a failed subagent
     When the workflow surface is built
-    Then each node has its parent, its agent (or "subagent") and the graph's status name
+    Then each node has its parent, its agent and model (or "subagent") and the graph's status name
 
   Scenario: Clicking a subagent opens its parent thread
     Given a subagent node under thread "c"

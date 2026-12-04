@@ -28,7 +28,7 @@ use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
 use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
-use gpui::{App, AsyncApp, Entity, Global, Task};
+use gpui::{App, AsyncApp, Entity, Global, SharedString, Task};
 use net::async_net::{UnixListener, UnixStream};
 use policy::Policy;
 use serde::Deserialize;
@@ -531,6 +531,7 @@ pub(crate) fn workflow(
     let root = workflow_root(thread_id, include, cx);
 
     let statuses = live_statuses(cx);
+    let models = live_models(cx);
     let live_threads = live_threads(cx);
     let mut nodes = Vec::new();
     let mut queue = VecDeque::from([(root, None)]);
@@ -548,6 +549,7 @@ pub(crate) fn workflow(
             "kind": "thread",
             "title": metadata.display_title(),
             "agent": metadata.agent_id.to_string(),
+            "model": models.get(&id),
             "status": statuses.get(&id).copied().unwrap_or("idle"),
             "open": statuses.contains_key(&id),
         }));
@@ -580,6 +582,29 @@ fn live_threads(cx: &App) -> HashMap<ThreadId, Entity<AcpThread>> {
     threads
 }
 
+/// The model each open thread is using, for agents that let Zed pick one.
+fn live_models(cx: &App) -> HashMap<ThreadId, SharedString> {
+    let mut models = HashMap::new();
+    for workspace in workspaces(cx) {
+        let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+            continue;
+        };
+        for view in panel.read(cx).conversation_views() {
+            let view = view.read(cx);
+            let Some(selector) = view
+                .root_thread_view()
+                .and_then(|thread_view| thread_view.read(cx).model_selector.clone())
+            else {
+                continue;
+            };
+            if let Some(model) = selector.read(cx).active_model(cx) {
+                models.insert(view.thread_id, model.name.clone());
+            }
+        }
+    }
+    models
+}
+
 /// `spawn_agent` subagents have no sidebar metadata; they are read from the
 /// parent's tool calls, so only threads open in a panel show them.
 fn subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
@@ -604,6 +629,7 @@ fn subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
                 "kind": "subagent",
                 "title": label,
                 "agent": agent::ZED_AGENT_ID.to_string(),
+                "model": Value::Null,
                 "status": tool_call_status(call.status()),
                 "open": false,
             }))
