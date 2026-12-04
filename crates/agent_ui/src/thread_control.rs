@@ -20,8 +20,9 @@ mod preview;
 
 use crate::AgentPanel;
 use crate::conversation_view::ConversationView;
-use crate::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
-use acp_thread::{AcpThread, ThreadStatus};
+use crate::thread_lineage::ThreadLineage;
+use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
+use acp_thread::{AcpThread, AgentThreadEntry, ThreadStatus, ToolCallStatus};
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
@@ -33,7 +34,10 @@ use policy::Policy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::{Settings as _, ThreadControlMode};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+};
 use workspace::{MultiWorkspace, Workspace};
 
 const DEFAULT_THREAD_LIMIT: usize = 50;
@@ -259,6 +263,7 @@ pub(crate) async fn handle_request(
         "list_threads" => cx.update(|cx| list_threads(params, cx)),
         "get_thread" => get_thread(params, cx).await,
         "get_handoff" => get_handoff(params, cx).await,
+        "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
         "claim_thread" => actions::claim_thread(params, cx).await,
         "release_thread" => actions::release_thread(params, cx).await,
@@ -390,21 +395,11 @@ struct ListThreadsParams {
     limit: Option<usize>,
 }
 
-fn live_statuses(cx: &App) -> HashMap<crate::thread_metadata_store::ThreadId, &'static str> {
-    let mut statuses = HashMap::new();
-    for workspace in workspaces(cx) {
-        let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
-            continue;
-        };
-        for view in panel.read(cx).conversation_views() {
-            let view = view.read(cx);
-            let Some(thread) = view.root_thread(cx) else {
-                continue;
-            };
-            statuses.insert(view.thread_id, thread_status(thread.read(cx)));
-        }
-    }
-    statuses
+fn live_statuses(cx: &App) -> HashMap<ThreadId, &'static str> {
+    live_threads(cx)
+        .into_iter()
+        .map(|(thread_id, thread)| (thread_id, thread_status(thread.read(cx))))
+        .collect()
 }
 
 fn thread_status(thread: &AcpThread) -> &'static str {
@@ -424,6 +419,7 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
         .unwrap_or(DEFAULT_THREAD_LIMIT)
         .min(MAX_THREAD_LIMIT);
     let statuses = live_statuses(cx);
+    let lineage = ThreadLineage::try_global(cx);
     let policy = Policy::current(cx);
     let store = ThreadMetadataStore::global(cx).read(cx);
 
@@ -458,6 +454,10 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
                 "agent": metadata.agent_id.to_string(),
                 "status": statuses.get(&metadata.thread_id).copied().unwrap_or("idle"),
                 "open": statuses.contains_key(&metadata.thread_id),
+                "parent_thread_id": lineage
+                    .as_ref()
+                    .and_then(|lineage| lineage.read(cx).parent(metadata.thread_id))
+                    .map(|parent| parent.to_key_string()),
                 "draft": metadata.is_draft(),
                 "archived": metadata.archived,
                 "claimed_by": claims::holder(metadata.thread_id, cx),
@@ -474,6 +474,136 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
         })
         .collect();
     Ok(json!({ "total": total, "threads": threads }))
+}
+
+#[derive(Deserialize)]
+struct GetWorkflowParams {
+    id: String,
+}
+
+fn get_workflow(params: Value, cx: &App) -> Result<Value> {
+    let params: GetWorkflowParams =
+        serde_json::from_value(params).context("get_workflow needs an id")?;
+    let metadata = find_thread_metadata(&params.id, cx)?;
+    Ok(workflow(metadata.thread_id, cx))
+}
+
+/// The workflow containing `thread_id`: its root and every thread below it.
+/// A parent that is gone or hidden by the policy ends the walk up, so its
+/// child becomes the root.
+pub(crate) fn workflow(thread_id: ThreadId, cx: &App) -> Value {
+    let policy = Policy::current(cx);
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    let visible = |id: ThreadId| {
+        store.entry(id).filter(|metadata| {
+            policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
+        })
+    };
+    let lineage = ThreadLineage::try_global(cx);
+    let parent_of = |id: ThreadId| {
+        lineage
+            .as_ref()
+            .and_then(|lineage| lineage.read(cx).parent(id))
+            .filter(|parent| visible(*parent).is_some())
+    };
+
+    let mut root = thread_id;
+    let mut seen = HashSet::from([root]);
+    while let Some(parent) = parent_of(root) {
+        if !seen.insert(parent) {
+            break;
+        }
+        root = parent;
+    }
+
+    let statuses = live_statuses(cx);
+    let live_threads = live_threads(cx);
+    let mut nodes = Vec::new();
+    let mut queue = VecDeque::from([(root, None)]);
+    let mut visited = HashSet::new();
+    while let Some((id, parent)) = queue.pop_front() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(metadata) = visible(id) else {
+            continue;
+        };
+        nodes.push(json!({
+            "id": id.to_key_string(),
+            "parent_thread_id": parent.map(|parent: ThreadId| parent.to_key_string()),
+            "kind": "thread",
+            "title": metadata.display_title(),
+            "agent": metadata.agent_id.to_string(),
+            "status": statuses.get(&id).copied().unwrap_or("idle"),
+            "open": statuses.contains_key(&id),
+        }));
+        if let Some(thread) = live_threads.get(&id) {
+            nodes.extend(subagent_nodes(id, thread.read(cx)));
+        }
+        let mut children = lineage
+            .as_ref()
+            .map(|lineage| lineage.read(cx).children(id))
+            .unwrap_or_default();
+        children.sort_by_key(|child| store.entry(*child).and_then(|metadata| metadata.created_at));
+        queue.extend(children.into_iter().map(|child| (child, Some(id))));
+    }
+    json!({ "root": root.to_key_string(), "nodes": nodes })
+}
+
+fn live_threads(cx: &App) -> HashMap<ThreadId, Entity<AcpThread>> {
+    let mut threads = HashMap::new();
+    for workspace in workspaces(cx) {
+        let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+            continue;
+        };
+        for view in panel.read(cx).conversation_views() {
+            let view = view.read(cx);
+            if let Some(thread) = view.root_thread(cx) {
+                threads.insert(view.thread_id, thread);
+            }
+        }
+    }
+    threads
+}
+
+/// `spawn_agent` subagents have no sidebar metadata; they are read from the
+/// parent's tool calls, so only threads open in a panel show them.
+fn subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
+    thread
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            AgentThreadEntry::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .filter_map(|call| {
+            let info = call.subagent_session_info.as_ref()?;
+            let label = call
+                .raw_input
+                .as_ref()
+                .and_then(|input| input.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("Subagent");
+            Some(json!({
+                "id": info.session_id.to_string(),
+                "parent_thread_id": parent.to_key_string(),
+                "kind": "subagent",
+                "title": label,
+                "agent": agent::ZED_AGENT_ID.to_string(),
+                "status": tool_call_status(call.status()),
+                "open": false,
+            }))
+        })
+        .collect()
+}
+
+fn tool_call_status(status: ToolCallStatus) -> &'static str {
+    match status {
+        ToolCallStatus::Pending | ToolCallStatus::InProgress | ToolCallStatus::Paused => "running",
+        ToolCallStatus::WaitingForConfirmation => "waiting_for_confirmation",
+        ToolCallStatus::Completed => "done",
+        ToolCallStatus::Failed | ToolCallStatus::Rejected | ToolCallStatus::Canceled => "failed",
+    }
 }
 
 #[derive(Deserialize)]
@@ -783,14 +913,15 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn save_thread(title: &str, folder: &str, archived: bool, cx: &mut TestAppContext) {
+    fn save_thread(title: &str, folder: &str, archived: bool, cx: &mut TestAppContext) -> ThreadId {
+        let thread_id = ThreadId::new();
         cx.update(|cx| {
             let paths = PathList::new(&[std::path::Path::new(folder)]);
             let now = Utc::now();
             ThreadMetadataStore::global(cx).update(cx, |store, cx| {
                 store.save(
                     ThreadMetadata {
-                        thread_id: crate::thread_metadata_store::ThreadId::new(),
+                        thread_id,
                         session_id: Some(acp::SessionId::new(title)),
                         agent_id: agent::ZED_AGENT_ID.clone(),
                         title: Some(title.to_string().into()),
@@ -807,6 +938,124 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        thread_id
+    }
+
+    fn set_parent(child: ThreadId, parent: ThreadId, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::thread_lineage::init(cx);
+            if let Some(lineage) = ThreadLineage::try_global(cx) {
+                lineage.update(cx, |lineage, cx| lineage.set_parent(child, parent, cx));
+            }
+        });
+    }
+
+    fn workflow_parents(workflow: &Value) -> Vec<(String, Option<String>)> {
+        workflow["nodes"]
+            .as_array()
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .map(|node| {
+                        (
+                            node["title"].as_str().unwrap_or_default().to_string(),
+                            node["parent_thread_id"].as_str().map(str::to_string),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[gpui::test]
+    async fn scenario_the_whole_workflow_is_returned_from_any_thread_in_it(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let root = save_thread("root", "/work/app", false, cx);
+        let first = save_thread("first", "/work/app", false, cx);
+        let second = save_thread("second", "/work/app", false, cx);
+        let grandchild = save_thread("grandchild", "/work/app", false, cx);
+        save_thread("unrelated", "/work/app", false, cx);
+        set_parent(first, root, cx);
+        set_parent(second, root, cx);
+        set_parent(grandchild, first, cx);
+
+        let workflow = handle_request_in_test(
+            "get_workflow",
+            json!({ "id": grandchild.to_key_string() }),
+            cx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(workflow["root"], root.to_key_string());
+        let mut parents = workflow_parents(&workflow);
+        assert_eq!(parents[0], ("root".to_string(), None));
+        parents.sort();
+        assert_eq!(
+            parents,
+            [
+                ("first".to_string(), Some(root.to_key_string())),
+                ("grandchild".to_string(), Some(first.to_key_string())),
+                ("root".to_string(), None),
+                ("second".to_string(), Some(root.to_key_string())),
+            ]
+        );
+        assert!(
+            workflow["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|node| node["kind"] == "thread" && node["status"] == "idle")
+        );
+    }
+
+    #[gpui::test]
+    async fn scenario_a_thread_whose_parent_is_gone_is_the_root(cx: &mut TestAppContext) {
+        init_test(cx);
+        let child = save_thread("child", "/work/app", false, cx);
+        set_parent(child, ThreadId::new(), cx);
+
+        let workflow = cx
+            .update(|cx| get_workflow(json!({ "id": child.to_key_string() }), cx))
+            .unwrap();
+        assert_eq!(workflow["root"], child.to_key_string());
+        assert_eq!(workflow_parents(&workflow), [("child".to_string(), None)]);
+    }
+
+    #[gpui::test]
+    async fn scenario_list_threads_shows_each_thread_s_parent(cx: &mut TestAppContext) {
+        init_test(cx);
+        let parent = save_thread("parent", "/work/app", false, cx);
+        let child = save_thread("child", "/work/app", false, cx);
+        set_parent(child, parent, cx);
+
+        let result = cx.update(|cx| list_threads(json!({}), cx)).unwrap();
+        let parent_of = |title: &str| {
+            result["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|thread| thread["title"] == title)
+                .map(|thread| thread["parent_thread_id"].clone())
+        };
+        assert_eq!(parent_of("child"), Some(json!(parent.to_key_string())));
+        assert_eq!(parent_of("parent"), Some(Value::Null));
+    }
+
+    #[test]
+    fn test_subagent_tool_call_statuses_map_to_workflow_statuses() {
+        assert_eq!(tool_call_status(ToolCallStatus::Pending), "running");
+        assert_eq!(tool_call_status(ToolCallStatus::InProgress), "running");
+        assert_eq!(tool_call_status(ToolCallStatus::Paused), "running");
+        assert_eq!(
+            tool_call_status(ToolCallStatus::WaitingForConfirmation),
+            "waiting_for_confirmation"
+        );
+        assert_eq!(tool_call_status(ToolCallStatus::Completed), "done");
+        assert_eq!(tool_call_status(ToolCallStatus::Failed), "failed");
+        assert_eq!(tool_call_status(ToolCallStatus::Rejected), "failed");
+        assert_eq!(tool_call_status(ToolCallStatus::Canceled), "failed");
     }
 
     #[gpui::test]

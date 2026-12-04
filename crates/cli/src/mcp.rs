@@ -171,7 +171,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "list_threads",
-            "description": "List Zed agent threads, newest first, with their id, title, agent, status (idle, running or waiting_for_confirmation), and folders.",
+            "description": "List Zed agent threads, newest first, with their id, title, agent, status (idle, running or waiting_for_confirmation), parent_thread_id (the thread that started it with create_thread, if any), and folders.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -204,6 +204,18 @@ fn all_tools() -> Vec<Value> {
                 "properties": {
                     "id": { "type": "string", "description": "A thread id from list_threads." },
                     "recent": { "type": "integer", "description": "How many of the latest messages to include. Default 6, at most 20." },
+                },
+                "required": ["id"],
+            },
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "get_workflow",
+            "description": "The multi-agent workflow a Zed agent thread belongs to: every thread started from the same root with create_thread, plus spawn_agent subagents of threads open in Zed, each with its parent_thread_id and status (idle, running, waiting_for_confirmation, done or failed).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Any thread id in the workflow, from list_threads." },
                 },
                 "required": ["id"],
             },
@@ -434,7 +446,13 @@ mod tests {
             .collect()
     }
 
-    const READ_TOOLS: [&str; 4] = ["list_projects", "list_threads", "get_thread", "get_handoff"];
+    const READ_TOOLS: [&str; 5] = [
+        "list_projects",
+        "list_threads",
+        "get_thread",
+        "get_handoff",
+        "get_workflow",
+    ];
 
     #[test]
     fn test_only_read_tools_are_offered_unless_zed_allows_changes() {
@@ -461,6 +479,7 @@ mod tests {
                 "list_threads",
                 "get_thread",
                 "get_handoff",
+                "get_workflow",
                 "send_message",
                 "cancel_turn"
             ]
@@ -479,6 +498,7 @@ mod tests {
                 "list_threads",
                 "get_thread",
                 "get_handoff",
+                "get_workflow",
                 "claim_thread",
                 "release_thread"
             ]
@@ -516,7 +536,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
