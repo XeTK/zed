@@ -26,7 +26,7 @@ pub use catalog::{Catalog, RenderFn};
 pub use data_model::DataModel;
 pub use error::{ErrorCode, ProtocolError};
 pub use protocol::{ComponentSpec, Envelope, ServerMessage, parse_envelope, parse_jsonl};
-pub use render_context::RenderContext;
+pub use render_context::{ActionEvent, ActionHandler, RenderContext};
 pub use surface::{Surface, SurfaceStore};
 
 actions!(
