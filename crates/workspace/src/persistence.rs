@@ -2840,6 +2840,12 @@ fn remote_identity_columns(
             Some(remote_user.to_string()),
             None,
         ),
+        Some(RemoteConnectionIdentity::LocalProcess { id }) => (
+            Some(RemoteConnectionKind::LocalProcess.serialize()),
+            Some(id.clone()),
+            None,
+            None,
+        ),
         #[cfg(any(test, feature = "test-support"))]
         Some(RemoteConnectionIdentity::Mock { id }) => {
             (Some("mock"), Some(id.to_string()), None, None)
@@ -2876,6 +2882,9 @@ fn remote_identity_from_columns(
         RemoteConnectionKind::Docker => RemoteConnectionIdentity::Docker {
             container_id: host,
             remote_user: user?,
+        },
+        RemoteConnectionKind::LocalProcess => RemoteConnectionIdentity::LocalProcess {
+            id: host.into_owned(),
         },
     };
     Some(Some(identity))
