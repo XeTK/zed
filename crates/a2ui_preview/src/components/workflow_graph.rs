@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ElementId, Window, canvas, div, point,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, ElementId, Window, canvas, div, point,
     pulsating_between, px,
 };
 use serde_json::Value;
@@ -69,7 +69,7 @@ pub struct WorkflowNode {
     pub label: String,
     pub sublabel: Option<String>,
     pub status: WorkflowStatus,
-    /// Kept as written for the pane's action handler; the graph itself does not act on it.
+    /// Clicking the node sends this to the pane's action handler, when it has one.
     pub action: Option<Value>,
 }
 
@@ -263,10 +263,13 @@ fn node_origin(position: NodePosition) -> (f32, f32) {
     )
 }
 
+type NodeClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 fn node_element(
     graph_id: &str,
     node: WorkflowNode,
     position: NodePosition,
+    on_click: Option<NodeClickListener>,
     cx: &App,
 ) -> AnyElement {
     let (left, top) = node_origin(position);
@@ -306,6 +309,12 @@ fn node_element(
         .border_color(status_color)
         .bg(cx.theme().colors().elevated_surface_background)
         .tooltip(Tooltip::text(node.status.name()))
+        .when_some(on_click, |element, on_click| {
+            element
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().colors().element_hover))
+                .on_click(on_click)
+        })
         .child(
             div()
                 .flex()
@@ -379,7 +388,14 @@ pub fn render_workflow_graph(
     let node_elements: Vec<AnyElement> = nodes
         .into_iter()
         .zip(layout.positions)
-        .map(|(node, position)| node_element(&graph_id, node, position, cx))
+        .map(|(node, position)| {
+            let on_click = node
+                .action
+                .as_ref()
+                .and_then(|action| context.action_listener(spec, action))
+                .map(|listener| Box::new(listener) as NodeClickListener);
+            node_element(&graph_id, node, position, on_click, cx)
+        })
         .collect();
     div()
         .id(ElementId::from(format!("{graph_id}/scroll")))
@@ -651,5 +667,58 @@ mod tests {
         assert!(edit.top() >= root.bottom());
         assert!(tests.top() >= edit.bottom());
         assert_eq!(edit.left(), tests.left());
+    }
+
+    #[gpui::test]
+    fn scenario_clicking_a_node_sends_its_action_to_the_handler(cx: &mut gpui::TestAppContext) {
+        use crate::render_context::{ActionEvent, ActionHandler, test_view::TestView};
+        use crate::surface::ROOT_COMPONENT_ID;
+        use gpui::Modifiers;
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let mut surface = Surface::new("workflow");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": ROOT_COMPONENT_ID,
+                "component": "WorkflowGraph",
+                "nodes": [{
+                    "id": "a",
+                    "label": "A",
+                    "action": {"name": "open_thread", "context": {"thread_id": "t1"}}
+                }]
+            }))
+            .expect("valid component"),
+        );
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let handler: ActionHandler = Rc::new({
+            let events = events.clone();
+            move |event: &ActionEvent, _: &mut Window, _: &mut App| {
+                events.borrow_mut().push(event.clone())
+            }
+        });
+        let (_, cx) = cx.add_window_view(|_, _| TestView {
+            surface,
+            catalog: Catalog::with_all_components(),
+            roots: vec![ROOT_COMPONENT_ID.to_string()],
+            errors: Vec::new(),
+            rendered: false,
+            width: None,
+            action_handler: Some(handler),
+        });
+        cx.run_until_parked();
+        let node = cx
+            .debug_bounds("a2ui-workflow-node-a")
+            .expect("the node was laid out");
+        cx.simulate_click(node.center(), Modifiers::none());
+
+        let events = events.borrow();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name, "open_thread");
+        assert_eq!(events[0].context.get("thread_id"), Some(&json!("t1")));
     }
 }

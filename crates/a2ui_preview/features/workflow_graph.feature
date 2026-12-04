@@ -42,3 +42,8 @@ Feature: WorkflowGraph
     When it is rendered in a pane narrower than the graph
     Then it reports no errors
     And each child is drawn below its parent, and an only child straight below it
+
+  Scenario: Clicking a node sends its action to the handler
+    Given a pane with an action handler showing a node whose action is "open_thread"
+    When the node is clicked
+    Then the handler receives "open_thread" with the node's context
