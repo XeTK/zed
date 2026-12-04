@@ -29,6 +29,7 @@ pub mod terminal_thread_metadata_store;
 pub mod test_support;
 mod thread_control;
 mod thread_import;
+pub mod thread_lineage;
 pub mod thread_metadata_store;
 pub mod thread_worktree_archive;
 
@@ -699,6 +700,7 @@ pub fn init(
     workspace::register_serializable_item::<ConversationView>(cx);
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
+    thread_lineage::init(cx);
     thread_control::init(cx);
     terminal_thread_metadata_store::init(cx);
 

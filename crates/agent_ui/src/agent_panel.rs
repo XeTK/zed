@@ -5108,12 +5108,19 @@ impl agent::SiblingThreadHost for AgentPanelSiblingHost {
             // just introduce a race for no benefit.
             let resolved_agent_id = target_window.update(cx, |_root, window, cx| {
                 target_panel.update(cx, |panel, cx| {
-                    panel.create_thread_with_options(
+                    let thread_id = panel.create_thread_with_options(
                         options,
                         AgentThreadSource::AgentPanel,
                         window,
                         cx,
                     );
+                    if let Some(parent_session_id) = request.parent_session_id.as_ref() {
+                        crate::thread_lineage::record_parent_session(
+                            thread_id,
+                            parent_session_id,
+                            cx,
+                        );
+                    }
                     let resolved_agent = agent_choice
                         .clone()
                         .unwrap_or_else(|| panel.selected_agent.clone());
