@@ -310,6 +310,7 @@ pub fn init(cx: &mut App) {
                     workspace.project().clone(),
                     workspace.app_state().fs.clone(),
                 ),
+                workspace::OpenPathPromptMode::SelectPath,
                 window,
                 cx,
             );
@@ -317,7 +318,9 @@ pub fn init(cx: &mut App) {
             let app_state = workspace.app_state().clone();
             let window_handle = window.window_handle().downcast::<MultiWorkspace>();
             cx.spawn_in(window, async move |_, cx| {
-                let Some(paths) = paths.await.log_err().flatten() else {
+                let Some(workspace::OpenPathPromptResult { paths, .. }) =
+                    paths.await.log_err().flatten()
+                else {
                     return;
                 };
                 let connection_options = RemoteConnectionOptions::LocalProcess(
