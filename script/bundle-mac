@@ -375,8 +375,9 @@ fi
 
 cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
 cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
-# Projects that run in their own process start this bundled server.
-cp target/${target_triple}/${target_dir}/remote_server "${app_path}/Contents/MacOS/remote_server"
+# Projects that run in their own process start this bundled server. Cargo
+# builds it as `remote-server`; the local transport looks for `remote_server`.
+cp target/${target_triple}/${target_dir}/remote-server "${app_path}/Contents/MacOS/remote_server"
 sign_app_binaries
 
 sign_binary "target/$target_triple/release/remote-server"
