@@ -87,7 +87,7 @@ fn set_tangent(tangents: &mut [f32], index: usize, value: f32) {
 }
 
 /// A stroked line through `points`. Fewer than two points have no line.
-pub fn polyline_path(points: &[Point<Pixels>], width: Pixels) -> Option<Path<Pixels>> {
+pub fn polyline_path(points: &[Point<Pixels>], width: Pixels) -> Option<Path> {
     let (first, rest) = points.split_first()?;
     if rest.is_empty() {
         return None;
@@ -101,7 +101,7 @@ pub fn polyline_path(points: &[Point<Pixels>], width: Pixels) -> Option<Path<Pix
 }
 
 /// A stroked monotone cubic through `points`. Fewer than two points have no line.
-pub fn smooth_line_path(points: &[Point<Pixels>], width: Pixels) -> Option<Path<Pixels>> {
+pub fn smooth_line_path(points: &[Point<Pixels>], width: Pixels) -> Option<Path> {
     let (first, rest) = points.split_first()?;
     if rest.is_empty() {
         return None;
@@ -124,7 +124,7 @@ pub fn smooth_line_path(points: &[Point<Pixels>], width: Pixels) -> Option<Path<
 }
 
 /// The filled region between `points` and `baseline`. Fewer than two points have no area.
-pub fn area_path(points: &[Point<Pixels>], baseline: Pixels) -> Option<Path<Pixels>> {
+pub fn area_path(points: &[Point<Pixels>], baseline: Pixels) -> Option<Path> {
     let (first, rest) = points.split_first()?;
     let last = rest.last()?;
     let mut builder = PathBuilder::fill();
@@ -147,7 +147,7 @@ pub fn arc_path(
     start_radians: f32,
     sweep_radians: f32,
     width: Pixels,
-) -> Option<Path<Pixels>> {
+) -> Option<Path> {
     if radius <= px(0.) || !start_radians.is_finite() || !sweep_radians.is_finite() {
         return None;
     }
@@ -180,7 +180,7 @@ fn point_on_circle(center: Point<Pixels>, radius: Pixels, angle: f32) -> Point<P
     )
 }
 
-fn finish(builder: PathBuilder) -> Option<Path<Pixels>> {
+fn finish(builder: PathBuilder) -> Option<Path> {
     match builder.build() {
         Ok(path) => Some(path),
         Err(error) => {
