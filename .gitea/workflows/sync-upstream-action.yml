@@ -4,7 +4,7 @@
 # so it cannot fight the daily sync's PR.
 #
 # Clean merge: no model. Conflict: headless Claude (through the lab LiteLLM gateway, key
-# LITELLM_KEY from the xetk user secrets) resolves it; publish only accepts a resolution confined
+# LITELLM_KEY, a xetk-forks org secret) resolves it; publish only accepts a resolution confined
 # to the conflicted files, otherwise it opens the "sync blocked" issue.
 #
 # ci-kit is private and this repo's jobs cannot fetch it as an action, so the job clones it with
@@ -65,6 +65,9 @@ jobs:
       - name: Rework (gateway key only; runs only on a conflict)
         env:
           SYNC_LLM_KEY: ${{ secrets.LITELLM_KEY }}
+          # GLM 5.3 via OpenRouter: the Anthropic account behind claude-sonnet/haiku is out of credit (#212).
+          SYNC_MODEL: glm
+          SYNC_SMALL_MODEL: glm
           SYNC_PROMPT: ${{ github.workspace }}/.ci-kit/upstream-sync/prompt.md
           SYNC_NOTES: |
             Keep the fork-only behaviour: MCP thread control in crates/agent_ui and crates/cli,
