@@ -34,7 +34,7 @@ impl Digest {
             match entry {
                 AgentThreadEntry::UserMessage(message) => digest
                     .messages
-                    .push(("user", message.content.to_markdown(cx).to_string())),
+                    .push(("user", message.content.to_markdown(cx))),
                 AgentThreadEntry::AssistantMessage(message) => {
                     digest.messages.push(("assistant", message.to_markdown(cx)))
                 }
