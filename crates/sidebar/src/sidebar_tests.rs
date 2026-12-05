@@ -1722,14 +1722,13 @@ async fn test_threads_sidebar_sort_modes(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let assert_order = |sort, expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        // Goes through the settings store so the sidebar's observer re-sorts.
         cx.update(|_, cx| {
-            AgentSettings::override_global(
-                AgentSettings {
-                    threads_sidebar_sort: sort,
-                    ..AgentSettings::get_global(cx).clone()
-                },
-                cx,
-            );
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.agent.get_or_insert_default().threads_sidebar_sort = Some(sort);
+                });
+            });
         });
         cx.run_until_parked();
         assert_eq!(
