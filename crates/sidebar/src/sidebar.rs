@@ -2165,19 +2165,10 @@ impl Sidebar {
                     }
                 }
 
-                let sort = AgentSettings::get_global(cx).threads_sidebar_sort;
                 threads.sort_by(|a, b| {
-                    let unread_order = if sort == ThreadsSidebarSort::UnreadFirst {
-                        let is_unread =
-                            |thread: &ThreadEntry| notified_threads.contains(&thread.metadata.thread_id);
-                        is_unread(b).cmp(&is_unread(a))
-                    } else {
-                        std::cmp::Ordering::Equal
-                    };
-                    unread_order.then_with(|| {
-                        Self::thread_sort_time(&b.metadata, sort)
-                            .cmp(&Self::thread_sort_time(&a.metadata, sort))
-                    })
+                    let a_time = Self::thread_display_time(&a.metadata);
+                    let b_time = Self::thread_display_time(&b.metadata);
+                    b_time.cmp(&a_time)
                 });
             } else {
                 for info in live_infos {
@@ -2321,6 +2312,8 @@ impl Sidebar {
                     &mut entries,
                     matched_terminals,
                     matched_threads,
+                    AgentSettings::get_global(cx).threads_sidebar_sort,
+                    &notified_threads,
                     None,
                     |_| true,
                     &mut current_session_ids,
@@ -2382,6 +2375,8 @@ impl Sidebar {
                     &mut entries,
                     terminals,
                     threads,
+                    AgentSettings::get_global(cx).threads_sidebar_sort,
+                    notified_threads,
                     visible_limit.filter(|_| !is_expanded),
                     |entry| {
                         Self::entry_needs_to_stay_visible(entry, active_entry, notified_threads)
@@ -6358,34 +6353,44 @@ impl Sidebar {
         }
     }
 
-    /// Pushes a project's rows newest first. With a `visible_limit`, rows past
+    /// Pushes a project's rows newest first, or unread first under
+    /// [`ThreadsSidebarSort::UnreadFirst`]. With a `visible_limit`, rows past
     /// it are left out unless `stays_visible` says otherwise; returns how many
     /// were left out.
     fn push_entries_by_display_time(
         entries: &mut Vec<ListEntry>,
         terminals: Vec<TerminalEntry>,
         threads: Vec<Arc<ThreadEntry>>,
+        sort: ThreadsSidebarSort,
+        notified_threads: &HashSet<agent_ui::ThreadId>,
         visible_limit: Option<usize>,
         stays_visible: impl Fn(&ListEntry) -> bool,
         current_session_ids: &mut HashSet<acp::SessionId>,
         current_thread_ids: &mut HashSet<agent_ui::ThreadId>,
     ) -> usize {
-        fn display_time(entry: &ListEntry) -> DateTime<Utc> {
+        let sort_key = |entry: &ListEntry| -> (bool, DateTime<Utc>) {
             match entry {
                 ListEntry::Thread(thread) if thread.draft == Some(DraftKind::Empty) => {
-                    DateTime::<Utc>::MAX_UTC
+                    (true, DateTime::<Utc>::MAX_UTC)
                 }
-                ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
-                ListEntry::Terminal(terminal) => terminal.metadata.created_at,
+                ListEntry::Thread(thread) => (
+                    sort == ThreadsSidebarSort::UnreadFirst
+                        && notified_threads.contains(&thread.metadata.thread_id),
+                    Sidebar::thread_sort_time(&thread.metadata, sort),
+                ),
+                ListEntry::Terminal(terminal) => (
+                    sort == ThreadsSidebarSort::UnreadFirst && terminal.has_notification,
+                    terminal.metadata.created_at,
+                ),
                 ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => unreachable!(),
             }
-        }
+        };
 
         let row_entries = terminals
             .into_iter()
             .map(ListEntry::Terminal)
             .chain(threads.into_iter().map(ListEntry::Thread))
-            .sorted_by_key(|right| std::cmp::Reverse(display_time(right)));
+            .sorted_by_key(|right| std::cmp::Reverse(sort_key(right)));
 
         let mut hidden_count = 0;
         for (row_ix, entry) in row_entries.enumerate() {
