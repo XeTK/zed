@@ -14,6 +14,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
+    branches: [main]
 
 concurrency:
   group: test-mac-${{ github.ref }}
