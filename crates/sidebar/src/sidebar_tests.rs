@@ -1683,6 +1683,93 @@ async fn test_threads_needing_attention_stay_visible_past_the_limit(cx: &mut Tes
     );
 }
 
+#[gpui::test]
+async fn test_threads_sidebar_sort_modes(cx: &mut TestAppContext) {
+    let project = init_test_project("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+
+    let at = |second| chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, 0, 0, second).unwrap();
+    // "Agent Active" was last used first, but the agent has written to it since.
+    for (session, title, updated_at, interacted_at) in [
+        ("agent-active", "Agent Active", at(10), at(1)),
+        ("user-active", "User Active", at(5), at(5)),
+        ("unread", "Unread", at(3), at(3)),
+    ] {
+        save_thread_metadata(
+            acp::SessionId::new(Arc::from(session)),
+            Some(title.into()),
+            updated_at,
+            None,
+            Some(interacted_at),
+            &project,
+            cx,
+        );
+    }
+    cx.run_until_parked();
+    let unread_thread_id = sidebar.read_with(cx, |_, cx| {
+        ThreadMetadataStore::global(cx)
+            .read(cx)
+            .entry_by_session(&acp::SessionId::new(Arc::from("unread")))
+            .map(|metadata| metadata.thread_id)
+            .expect("unread thread should be saved")
+    });
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.contents.notified_threads.insert(unread_thread_id);
+        sidebar.update_entries(cx);
+    });
+    cx.run_until_parked();
+
+    let assert_order = |sort, expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            AgentSettings::override_global(
+                AgentSettings {
+                    threads_sidebar_sort: sort,
+                    ..AgentSettings::get_global(cx).clone()
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            visible_entries_as_strings(&sidebar, cx),
+            expected,
+            "sort {sort:?}"
+        );
+    };
+    assert_order(
+        settings::ThreadsSidebarSort::LastInteraction,
+        &[
+            "v [my-project]",
+            "  User Active",
+            "  Unread (!)",
+            "  Agent Active",
+        ],
+        cx,
+    );
+    assert_order(
+        settings::ThreadsSidebarSort::MostRecent,
+        &[
+            "v [my-project]",
+            "  Agent Active",
+            "  User Active",
+            "  Unread (!)",
+        ],
+        cx,
+    );
+    assert_order(
+        settings::ThreadsSidebarSort::UnreadFirst,
+        &[
+            "v [my-project]",
+            "  Unread (!)",
+            "  User Active",
+            "  Agent Active",
+        ],
+        cx,
+    );
+}
+
 fn set_archive_after_days(days: u32, cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| {
         AgentSettings::override_global(

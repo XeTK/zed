@@ -1221,6 +1221,12 @@
     // waiting for you, unread, active, or hold an unsent draft are always
     // shown. 0 shows every thread.
     "threads_sidebar_visible_threads": 5,
+    // How threads are ordered within each project in the Threads Sidebar:
+    // "last_interaction" (newest first by when you last used the thread),
+    // "most_recent" (newest first by the latest activity from you or the
+    // agent) or "unread_first" (unread threads first, then by last
+    // interaction).
+    "threads_sidebar_sort": "last_interaction",
     // Move threads to the archive once they have not been updated for this
     // many days. Threads that are running, waiting for you, open, or hold an
     // unsent draft are never archived. 0 never archives automatically.

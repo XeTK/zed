@@ -217,6 +217,28 @@ Open the Settings Editor and search for “Threads Sidebar Auto Open”. Or add 
 }
 ```
 
+### Threads Sidebar Sort {#agent-threads-sidebar-sort}
+
+- Description: How threads are ordered within each project in the [Threads Sidebar](../ai/parallel-agents.md#threads-sidebar).
+- Setting: `agent.threads_sidebar_sort`
+- Default: `"last_interaction"`
+
+**Options**
+
+- `"last_interaction"`: newest first by when you last sent a message in or opened the thread, so rows don't move while agents work.
+- `"most_recent"`: newest first by the latest activity from you or the agent.
+- `"unread_first"`: unread threads first, then by last interaction.
+
+Open the Settings Editor and search for “Threads Sidebar Sort”. Or add this to your `settings.json`:
+
+```json [settings]
+{
+  "agent": {
+    "threads_sidebar_sort": "most_recent"
+  }
+}
+```
+
 ## Agent UI Font Family {#agent-ui-font-family}
 
 - Description: Font family for agent responses in the Agent Panel.

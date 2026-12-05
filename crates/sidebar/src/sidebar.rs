@@ -46,7 +46,7 @@ use remote::RemoteConnectionOptions;
 use ui::utils::platform_title_bar_height;
 
 use serde::{Deserialize, Serialize};
-use settings::{Settings as _, SettingsStore};
+use settings::{Settings as _, SettingsStore, ThreadsSidebarSort};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -1098,12 +1098,19 @@ impl Sidebar {
 
         let mut previous_default_width =
             AgentSettings::get_global(cx).threads_sidebar.default_width;
+        let mut previous_sort = AgentSettings::get_global(cx).threads_sidebar_sort;
         cx.observe_global::<SettingsStore>(move |this, cx| {
-            let width = AgentSettings::get_global(cx).threads_sidebar.default_width;
+            let settings = AgentSettings::get_global(cx);
+            let width = settings.threads_sidebar.default_width;
+            let sort = settings.threads_sidebar_sort;
             if previous_default_width != width {
                 previous_default_width = width;
                 this.set_width(None, cx);
                 this.serialize(cx);
+            }
+            if previous_sort != sort {
+                previous_sort = sort;
+                this.update_entries(cx);
             }
         })
         .detach();
@@ -2158,10 +2165,19 @@ impl Sidebar {
                     }
                 }
 
+                let sort = AgentSettings::get_global(cx).threads_sidebar_sort;
                 threads.sort_by(|a, b| {
-                    let a_time = Self::thread_display_time(&a.metadata);
-                    let b_time = Self::thread_display_time(&b.metadata);
-                    b_time.cmp(&a_time)
+                    let unread_order = if sort == ThreadsSidebarSort::UnreadFirst {
+                        let is_unread =
+                            |thread: &ThreadEntry| notified_threads.contains(&thread.metadata.thread_id);
+                        is_unread(b).cmp(&is_unread(a))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    };
+                    unread_order.then_with(|| {
+                        Self::thread_sort_time(&b.metadata, sort)
+                            .cmp(&Self::thread_sort_time(&a.metadata, sort))
+                    })
                 });
             } else {
                 for info in live_infos {
@@ -6294,6 +6310,19 @@ impl Sidebar {
 
     fn thread_display_time(metadata: &ThreadMetadata) -> DateTime<Utc> {
         metadata.interacted_at.unwrap_or(metadata.updated_at)
+    }
+
+    fn thread_sort_time(metadata: &ThreadMetadata, sort: ThreadsSidebarSort) -> DateTime<Utc> {
+        match sort {
+            ThreadsSidebarSort::MostRecent => metadata
+                .interacted_at
+                .map_or(metadata.updated_at, |interacted_at| {
+                    interacted_at.max(metadata.updated_at)
+                }),
+            ThreadsSidebarSort::LastInteraction | ThreadsSidebarSort::UnreadFirst => {
+                Self::thread_display_time(metadata)
+            }
+        }
     }
 
     /// Rows that must not be hidden behind Show more: anything running,
