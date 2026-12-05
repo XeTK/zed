@@ -47,7 +47,7 @@ use remote::RemoteConnectionOptions;
 use ui::utils::platform_title_bar_height;
 
 use serde::{Deserialize, Serialize};
-use settings::{Settings as _, SettingsStore};
+use settings::{Settings as _, SettingsStore, ThreadsSidebarSort};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -1157,12 +1157,19 @@ impl Sidebar {
 
         let mut previous_default_width =
             AgentSettings::get_global(cx).threads_sidebar.default_width;
+        let mut previous_sort = AgentSettings::get_global(cx).threads_sidebar_sort;
         cx.observe_global::<SettingsStore>(move |this, cx| {
-            let width = AgentSettings::get_global(cx).threads_sidebar.default_width;
+            let settings = AgentSettings::get_global(cx);
+            let width = settings.threads_sidebar.default_width;
+            let sort = settings.threads_sidebar_sort;
             if previous_default_width != width {
                 previous_default_width = width;
                 this.set_width(None, cx);
                 this.serialize(cx);
+            }
+            if previous_sort != sort {
+                previous_sort = sort;
+                this.update_entries(cx);
             }
         })
         .detach();
@@ -2364,6 +2371,8 @@ impl Sidebar {
                     &mut entries,
                     matched_terminals,
                     matched_threads,
+                    AgentSettings::get_global(cx).threads_sidebar_sort,
+                    &notified_threads,
                     None,
                     |_| true,
                     &mut current_session_ids,
@@ -2425,6 +2434,8 @@ impl Sidebar {
                     &mut entries,
                     terminals,
                     threads,
+                    AgentSettings::get_global(cx).threads_sidebar_sort,
+                    notified_threads,
                     visible_limit.filter(|_| !is_expanded),
                     |entry| {
                         Self::entry_needs_to_stay_visible(entry, active_entry, notified_threads)
@@ -6388,6 +6399,19 @@ impl Sidebar {
         metadata.interacted_at.unwrap_or(metadata.updated_at)
     }
 
+    fn thread_sort_time(metadata: &ThreadMetadata, sort: ThreadsSidebarSort) -> DateTime<Utc> {
+        match sort {
+            ThreadsSidebarSort::MostRecent => metadata
+                .interacted_at
+                .map_or(metadata.updated_at, |interacted_at| {
+                    interacted_at.max(metadata.updated_at)
+                }),
+            ThreadsSidebarSort::LastInteraction | ThreadsSidebarSort::UnreadFirst => {
+                Self::thread_display_time(metadata)
+            }
+        }
+    }
+
     /// Rows that must not be hidden behind Show more: anything running,
     /// waiting for the user, unread, active, or holding a draft.
     fn entry_needs_to_stay_visible(
@@ -6421,34 +6445,44 @@ impl Sidebar {
         }
     }
 
-    /// Pushes a project's rows newest first. With a `visible_limit`, rows past
+    /// Pushes a project's rows newest first, or unread first under
+    /// [`ThreadsSidebarSort::UnreadFirst`]. With a `visible_limit`, rows past
     /// it are left out unless `stays_visible` says otherwise; returns how many
     /// were left out.
     fn push_entries_by_display_time(
         entries: &mut Vec<ListEntry>,
         terminals: Vec<TerminalEntry>,
         threads: Vec<Arc<ThreadEntry>>,
+        sort: ThreadsSidebarSort,
+        notified_threads: &HashSet<agent_ui::ThreadId>,
         visible_limit: Option<usize>,
         stays_visible: impl Fn(&ListEntry) -> bool,
         current_session_ids: &mut HashSet<acp::SessionId>,
         current_thread_ids: &mut HashSet<agent_ui::ThreadId>,
     ) -> usize {
-        fn display_time(entry: &ListEntry) -> DateTime<Utc> {
+        let sort_key = |entry: &ListEntry| -> (bool, DateTime<Utc>) {
             match entry {
                 ListEntry::Thread(thread) if thread.draft == Some(DraftKind::Empty) => {
-                    DateTime::<Utc>::MAX_UTC
+                    (true, DateTime::<Utc>::MAX_UTC)
                 }
-                ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
-                ListEntry::Terminal(terminal) => terminal.metadata.created_at,
+                ListEntry::Thread(thread) => (
+                    sort == ThreadsSidebarSort::UnreadFirst
+                        && notified_threads.contains(&thread.metadata.thread_id),
+                    Sidebar::thread_sort_time(&thread.metadata, sort),
+                ),
+                ListEntry::Terminal(terminal) => (
+                    sort == ThreadsSidebarSort::UnreadFirst && terminal.has_notification,
+                    terminal.metadata.created_at,
+                ),
                 ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => unreachable!(),
             }
-        }
+        };
 
         let row_entries = terminals
             .into_iter()
             .map(ListEntry::Terminal)
             .chain(threads.into_iter().map(ListEntry::Thread))
-            .sorted_by_key(|right| std::cmp::Reverse(display_time(right)));
+            .sorted_by_key(|right| std::cmp::Reverse(sort_key(right)));
 
         let mut hidden_count = 0;
         for (row_ix, entry) in row_entries.enumerate() {

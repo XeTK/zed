@@ -374,6 +374,10 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 5
     pub threads_sidebar_visible_threads: Option<usize>,
+    /// How threads are ordered within each project in the Threads Sidebar.
+    ///
+    /// Default: last_interaction
+    pub threads_sidebar_sort: Option<ThreadsSidebarSort>,
     /// Move threads to the archive once they have not been updated for this
     /// many days. Threads that are running, waiting for you, open, or hold an
     /// unsent draft are never archived. 0 never archives automatically.
@@ -823,6 +827,31 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
         "properties": properties,
         "additionalProperties": false
     })
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Default,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadsSidebarSort {
+    /// Newest first by when you last sent a message or opened the thread, so
+    /// rows don't move while agents work.
+    #[default]
+    LastInteraction,
+    /// Newest first by the latest activity from you or the agent.
+    MostRecent,
+    /// Unread threads first, then by last interaction.
+    UnreadFirst,
 }
 
 #[derive(

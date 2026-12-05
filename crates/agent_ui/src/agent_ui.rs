@@ -1230,6 +1230,7 @@ mod tests {
                 position: settings::SidebarDockPosition::Left,
             },
             threads_sidebar_visible_threads: 5,
+            threads_sidebar_sort: settings::ThreadsSidebarSort::LastInteraction,
             threads_sidebar_archive_after_days: 0,
             thinking_display: Default::default(),
             message_timestamps: Default::default(),
