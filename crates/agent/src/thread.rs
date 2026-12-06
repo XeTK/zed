@@ -878,6 +878,9 @@ pub struct SiblingThreadRequest {
     /// Git ref (branch, tag, or commit) to base the new worktree on.
     /// Only relevant when `use_new_worktree` is true.
     pub base_ref: Option<String>,
+    /// Session of the thread that asked for this one. Filled in by the
+    /// thread environment, not by the model.
+    pub parent_session_id: Option<acp_v2::SessionId>,
 }
 
 /// Information returned when a sibling thread is successfully created.
