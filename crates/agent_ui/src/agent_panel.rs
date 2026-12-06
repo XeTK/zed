@@ -53,8 +53,8 @@ use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, NewThreadInTab, OpenActiveThreadAsMarkdown, OpenAgentDiff,
     OpenThreadInNewTab, RenameSelectedThread, ResetFastModeWarnings, ResetTrialEndUpsell,
-    ResetTrialUpsell, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleNewThreadMenu,
-    ToggleOptionsMenu,
+    ResetTrialUpsell, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ShowWorkflowGraph,
+    ToggleNewThreadMenu, ToggleOptionsMenu,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -5933,7 +5933,8 @@ impl AgentPanel {
 
                                 menu = menu
                                     .action("Move Thread to New Tab", Box::new(OpenThreadInNewTab))
-                                    .action("New Thread in Tab", Box::new(NewThreadInTab));
+                                    .action("New Thread in Tab", Box::new(NewThreadInTab))
+                                    .action("Show Workflow Graph", Box::new(ShowWorkflowGraph));
 
                                 menu = menu.separator();
                             }
@@ -12755,6 +12756,46 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("is not open in Zed"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_show_workflow_graph_opens_one_live_tab_per_workflow(cx: &mut TestAppContext) {
+        let (panel, mut cx, _) = setup_panel_with_thread(cx).await;
+        let (workspace, thread_id) = panel.read_with(&cx, |panel, cx| {
+            (
+                panel.workspace.upgrade().expect("workspace is alive"),
+                panel.active_thread_id(cx).expect("a thread is open"),
+            )
+        });
+        for _ in 0..2 {
+            workspace
+                .update_in(&mut cx, |workspace, window, cx| {
+                    crate::workflow_graph_view::show_workflow_graph(workspace, window, cx)
+                })
+                .expect("the graph opens");
+            cx.run_until_parked();
+        }
+        let previews = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .items_of_type::<a2ui_preview::preview_view::A2uiPreviewView>(cx)
+                .count()
+        });
+        assert_eq!(
+            previews, 1,
+            "showing the same workflow again reuses its tab"
+        );
+
+        cx.update(|_, cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.set_title_override(thread_id, "Renamed root".into(), cx)
+            })
+        });
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        let text = cx
+            .update(|_, cx| crate::workflow_graph_view::open_graph_text(thread_id, cx))
+            .expect("the graph is open");
+        assert!(text.contains("Renamed root"), "the graph refreshes: {text}");
     }
 
     #[gpui::test]

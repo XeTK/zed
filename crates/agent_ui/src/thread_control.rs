@@ -28,7 +28,7 @@ use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
 use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
-use gpui::{App, AsyncApp, Entity, Global, Task};
+use gpui::{App, AsyncApp, Entity, Global, SharedString, Task};
 use net::async_net::{UnixListener, UnixStream};
 use policy::Policy;
 use serde::Deserialize;
@@ -485,38 +485,53 @@ fn get_workflow(params: Value, cx: &App) -> Result<Value> {
     let params: GetWorkflowParams =
         serde_json::from_value(params).context("get_workflow needs an id")?;
     let metadata = find_thread_metadata(&params.id, cx)?;
-    Ok(workflow(metadata.thread_id, cx))
+    let policy = Policy::current(cx);
+    let include = |metadata: &ThreadMetadata| {
+        policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
+    };
+    Ok(workflow(metadata.thread_id, &include, cx))
 }
 
-/// The workflow containing `thread_id`: its root and every thread below it.
-/// A parent that is gone or hidden by the policy ends the walk up, so its
-/// child becomes the root.
-pub(crate) fn workflow(thread_id: ThreadId, cx: &App) -> Value {
-    let policy = Policy::current(cx);
+/// The root of the workflow containing `thread_id`. A parent that is gone or
+/// not included ends the walk up.
+pub(crate) fn workflow_root(
+    thread_id: ThreadId,
+    include: &dyn Fn(&ThreadMetadata) -> bool,
+    cx: &App,
+) -> ThreadId {
     let store = ThreadMetadataStore::global(cx).read(cx);
-    let visible = |id: ThreadId| {
-        store.entry(id).filter(|metadata| {
-            policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
-        })
+    let Some(lineage) = ThreadLineage::try_global(cx) else {
+        return thread_id;
     };
-    let lineage = ThreadLineage::try_global(cx);
-    let parent_of = |id: ThreadId| {
-        lineage
-            .as_ref()
-            .and_then(|lineage| lineage.read(cx).parent(id))
-            .filter(|parent| visible(*parent).is_some())
-    };
-
+    let lineage = lineage.read(cx);
     let mut root = thread_id;
     let mut seen = HashSet::from([root]);
-    while let Some(parent) = parent_of(root) {
+    while let Some(parent) = lineage.parent(root).filter(|parent| {
+        store
+            .entry(*parent)
+            .is_some_and(|metadata| include(metadata))
+    }) {
         if !seen.insert(parent) {
             break;
         }
         root = parent;
     }
+    root
+}
+
+/// The workflow containing `thread_id`: its root and every thread below it.
+pub(crate) fn workflow(
+    thread_id: ThreadId,
+    include: &dyn Fn(&ThreadMetadata) -> bool,
+    cx: &App,
+) -> Value {
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    let visible = |id: ThreadId| store.entry(id).filter(|metadata| include(metadata));
+    let lineage = ThreadLineage::try_global(cx);
+    let root = workflow_root(thread_id, include, cx);
 
     let statuses = live_statuses(cx);
+    let models = live_models(cx);
     let live_threads = live_threads(cx);
     let mut nodes = Vec::new();
     let mut queue = VecDeque::from([(root, None)]);
@@ -534,6 +549,7 @@ pub(crate) fn workflow(thread_id: ThreadId, cx: &App) -> Value {
             "kind": "thread",
             "title": metadata.display_title(),
             "agent": metadata.agent_id.to_string(),
+            "model": models.get(&id),
             "status": statuses.get(&id).copied().unwrap_or("idle"),
             "open": statuses.contains_key(&id),
         }));
@@ -566,6 +582,29 @@ fn live_threads(cx: &App) -> HashMap<ThreadId, Entity<AcpThread>> {
     threads
 }
 
+/// The model each open thread is using, for agents that let Zed pick one.
+fn live_models(cx: &App) -> HashMap<ThreadId, SharedString> {
+    let mut models = HashMap::new();
+    for workspace in workspaces(cx) {
+        let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+            continue;
+        };
+        for view in panel.read(cx).conversation_views() {
+            let view = view.read(cx);
+            let Some(selector) = view
+                .root_thread_view()
+                .and_then(|thread_view| thread_view.read(cx).model_selector.clone())
+            else {
+                continue;
+            };
+            if let Some(model) = selector.read(cx).active_model(cx) {
+                models.insert(view.thread_id, model.name.clone());
+            }
+        }
+    }
+    models
+}
+
 /// `spawn_agent` subagents have no sidebar metadata; they are read from the
 /// parent's tool calls, so only threads open in a panel show them.
 fn subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
@@ -590,6 +629,7 @@ fn subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
                 "kind": "subagent",
                 "title": label,
                 "agent": agent::ZED_AGENT_ID.to_string(),
+                "model": Value::Null,
                 "status": tool_call_status(call.status()),
                 "open": false,
             }))

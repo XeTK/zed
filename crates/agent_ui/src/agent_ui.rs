@@ -37,6 +37,7 @@ pub mod thread_worktree_archive;
 pub mod threads_archive_view;
 mod ui;
 mod unicode_confusables;
+mod workflow_graph_view;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -323,6 +324,8 @@ actions!(
         OpenThreadInNewTab,
         /// Starts a new thread in a tab in the current pane.
         NewThreadInTab,
+        /// Shows the multi-agent workflow the active thread belongs to as a live graph.
+        ShowWorkflowGraph,
         /// Copies the current thread to the clipboard as JSON for debugging.
         CopyThreadToClipboard,
         /// Loads a thread from the clipboard JSON for debugging.
@@ -690,6 +693,7 @@ pub fn init(
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     thread_lineage::init(cx);
+    workflow_graph_view::init(cx);
     thread_control::init(cx);
     terminal_thread_metadata_store::init(cx);
 
