@@ -11,7 +11,7 @@ use std::{cell::RefCell, path::Path};
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
     SandboxAuthorizationDetails, SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason,
-    SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState, ToolCallLocation,
+    SessionCost, SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState, ToolCallLocation,
     decode_path_escapes,
 };
 use agent::{
@@ -83,6 +83,13 @@ fn message_timestamp_text(
             time_format::TimestampFormat::EnhancedAbsolute,
         ),
     ))
+}
+
+fn format_message_cost(cost: &SessionCost) -> String {
+    match cost.currency.as_ref() {
+        "USD" => format!("${:.4}", cost.amount),
+        currency => format!("{:.4} {currency}", cost.amount),
+    }
 }
 
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
@@ -7775,6 +7782,7 @@ impl ThreadView {
         &self,
         entry_ix: usize,
         created_at: chrono::DateTime<chrono::Utc>,
+        cost: Option<&SessionCost>,
         message: AnyElement,
         cx: &App,
     ) -> AnyElement {
@@ -7784,6 +7792,10 @@ impl ThreadView {
             return message;
         };
 
+        let label = match cost {
+            Some(cost) => format!("{label} · {}", format_message_cost(cost)),
+            None => label,
+        };
         let timestamp = h_flex()
             .id(("message_timestamp", entry_ix))
             .child(
@@ -8019,6 +8031,7 @@ impl ThreadView {
                 indented: _,
                 is_subagent_output: _,
                 created_at: _,
+                cost: _,
             }) => {
                 let mut is_blank = true;
 
@@ -8169,15 +8182,17 @@ impl ThreadView {
             }
         };
 
-        let message_created_at = match entry {
-            AgentThreadEntry::UserMessage(message) => message.created_at,
+        let (message_created_at, message_cost) = match entry {
+            AgentThreadEntry::UserMessage(message) => (message.created_at, None),
             AgentThreadEntry::AssistantMessage(message) if !assistant_message_is_blank => {
-                message.created_at
+                (message.created_at, message.cost.as_ref())
             }
-            _ => None,
+            _ => (None, None),
         };
         let primary = match message_created_at {
-            Some(created_at) => self.with_message_timestamp(entry_ix, created_at, primary, cx),
+            Some(created_at) => {
+                self.with_message_timestamp(entry_ix, created_at, message_cost, primary, cx)
+            }
             None => primary,
         };
 
@@ -15405,6 +15420,7 @@ mod tests {
                         .collect(),
                     indented: false,
                     is_subagent_output: false,
+                    cost: None,
                 })
             };
             let thought = assistant_message(&[(true, "private thought")]);
