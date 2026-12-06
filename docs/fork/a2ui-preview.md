@@ -191,7 +191,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Sparkline` | `values`* (list of numbers), `label`, `value`, `delta`, `tone` [default] (default, positive, negative) | https://a2ui.open.bot/components/Sparkline |
 | `Heatmap` | `data`* (list of `x`, `y`, `value`), `title`, `subtitle`, `height`, `format` [number], `unit` | https://a2ui.open.bot/components/Heatmap |
 | `Gauge` | `value`*, `max`* (must be greater than `min`), `min` [0], `title`, `label`, `format` [number], `thresholds`. **Fork extension** ([#153](https://gitea.xetk.co.uk/xetk/zed/issues/153)): the page lists no `thresholds`. Either a list of `{value, tone}`, where tone is `default`, `positive`, `warning` or `error`, or the shorthand `warning` and `error` numbers. The fill takes the tone of the highest threshold reached, and each threshold draws a tick on the arc. | https://a2ui.open.bot/components/Gauge |
-| `Button` | `label`, `child`, `action`, `variant`. Interactive: a chip, and its `label` shows under it. | https://a2ui.open.bot/components/Button |
+| `Button` | `label`, `child`, `action`, `variant`. Interactive: a chip, and its `label` shows under it. In views Zed generates itself (such as the workflow graph), a `Button` with an `action` is a real button that Zed handles; file previews never act on it. | https://a2ui.open.bot/components/Button |
 | `ButtonGroup` | `options`*, `label`, `value`. Interactive: a chip. | https://a2ui.open.bot/components/ButtonGroup |
 | `TextField` | `label`, `placeholder`, `value`, `variant`. Interactive: a chip, and its `placeholder` shows under it. | https://a2ui.open.bot/components/TextField |
 | `CheckBox` | `label`, `value`. Interactive: a chip. | https://a2ui.open.bot/components/CheckBox |

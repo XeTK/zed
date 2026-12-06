@@ -12,7 +12,7 @@ use workspace::item::Item;
 use workspace::{Pane, Workspace};
 
 use crate::error::{ErrorCode, ProtocolError};
-use crate::render_context::{RenderContext, placeholder};
+use crate::render_context::{ActionHandler, RenderContext, placeholder};
 use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore};
 
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -28,6 +28,7 @@ pub struct A2uiPreviewView {
     errors: Vec<ProtocolError>,
     errors_expanded: bool,
     warned_codes: HashSet<ErrorCode>,
+    action_handler: Option<ActionHandler>,
     _reparse: Task<()>,
     _buffer_subscription: Subscription,
 }
@@ -55,12 +56,24 @@ impl A2uiPreviewView {
                 errors: Vec::new(),
                 errors_expanded: false,
                 warned_codes: HashSet::new(),
+                action_handler: None,
                 _reparse: Task::ready(()),
                 _buffer_subscription: buffer_subscription,
             };
             this.reparse(cx);
             this
         })
+    }
+
+    /// Makes components with an `action` clickable. Only for surfaces Zed generates itself,
+    /// never for file previews (decision 0009).
+    pub fn set_action_handler(
+        &mut self,
+        action_handler: Option<ActionHandler>,
+        cx: &mut Context<Self>,
+    ) {
+        self.action_handler = action_handler;
+        cx.notify();
     }
 
     /// Replacing the task drops the previous one, so only the last edit in a burst reparses.
@@ -288,7 +301,8 @@ impl Render for A2uiPreviewView {
         let mut errors = self.errors.clone();
         for surface in self.store.surfaces() {
             if surface.has_root() {
-                let mut render_context = RenderContext::new(surface, &self.catalog);
+                let mut render_context = RenderContext::new(surface, &self.catalog)
+                    .with_action_handler(self.action_handler.clone());
                 surfaces.push(render_context.render_root(window, cx));
                 errors.extend(render_context.take_errors());
             } else {

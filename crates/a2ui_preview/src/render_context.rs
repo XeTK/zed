@@ -1,4 +1,6 @@
-use gpui::{AnyElement, App, IntoElement, Window, div};
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, ClickEvent, IntoElement, Window, div};
 use serde_json::{Map, Value};
 use ui::prelude::*;
 
@@ -8,6 +10,19 @@ use crate::error::{ErrorCode, ProtocolError};
 use crate::protocol::ComponentSpec;
 use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
+/// A click on a component's `action`. See decision 0009.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionEvent {
+    pub surface_id: String,
+    pub component_id: String,
+    pub name: String,
+    /// The action's `context`, with bindings resolved when the component rendered.
+    pub context: Map<String, Value>,
+}
+
+/// Set only by code that generates the surface itself, never for files (decision 0009).
+pub type ActionHandler = Rc<dyn Fn(&ActionEvent, &mut Window, &mut App)>;
+
 /// Everything a `RenderFn` needs: prop resolution, child rendering and error reporting.
 pub struct RenderContext<'a> {
     surface: &'a Surface,
@@ -16,6 +31,7 @@ pub struct RenderContext<'a> {
     errors: Vec<ProtocolError>,
     /// The list item being rendered: its pointer (for example `/guests/0`) and index.
     item: Option<(String, usize)>,
+    action_handler: Option<ActionHandler>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -26,7 +42,55 @@ impl<'a> RenderContext<'a> {
             ancestors: Vec::new(),
             errors: Vec::new(),
             item: None,
+            action_handler: None,
         }
+    }
+
+    pub fn with_action_handler(mut self, action_handler: Option<ActionHandler>) -> Self {
+        self.action_handler = action_handler;
+        self
+    }
+
+    /// A click listener for `action` (an A2UI action object: `name` and an optional
+    /// `context`), or `None` when the view has no action handler, so components stay inert
+    /// and nothing is reported. Data-driven components pass the action of an item; `Button`
+    /// passes its `action` prop.
+    pub fn action_listener(
+        &mut self,
+        spec: &ComponentSpec,
+        action: &Value,
+    ) -> Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static> {
+        let handler = self.action_handler.clone()?;
+        let Some(Value::String(name)) = action.get("name") else {
+            self.report_prop(spec, "action", ErrorCode::ParseError, "needs a `name`");
+            return None;
+        };
+        let context = match action.get("context") {
+            None => Map::new(),
+            Some(raw) => match binding::resolve(raw, &self.scope()) {
+                Ok(Value::Object(context)) => context,
+                Ok(_) => {
+                    self.report_prop(
+                        spec,
+                        "action",
+                        ErrorCode::ParseError,
+                        "`context` must be an object",
+                    );
+                    return None;
+                }
+                Err(error) => {
+                    self.report_prop(spec, "action", error.code, &error.message);
+                    return None;
+                }
+            },
+        };
+        let event = ActionEvent {
+            surface_id: self.surface.id.clone(),
+            component_id: spec.id.clone(),
+            name: name.clone(),
+            context,
+        };
+        Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| handler(&event, window, cx))
     }
 
     fn scope(&self) -> Scope<'a> {
@@ -592,7 +656,7 @@ pub(crate) mod test_view {
         VisualTestContext, Window, div, px,
     };
 
-    use super::RenderContext;
+    use super::{ActionHandler, RenderContext};
     use crate::catalog::Catalog;
     use crate::error::ProtocolError;
     use crate::surface::Surface;
@@ -604,11 +668,13 @@ pub(crate) mod test_view {
         pub errors: Vec<ProtocolError>,
         pub rendered: bool,
         pub width: Option<f32>,
+        pub action_handler: Option<ActionHandler>,
     }
 
     impl Render for TestView {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let mut context = RenderContext::new(&self.surface, &self.catalog);
+            let mut context = RenderContext::new(&self.surface, &self.catalog)
+                .with_action_handler(self.action_handler.clone());
             let mut children = Vec::new();
             for root in &self.roots {
                 children.push(context.render_component(root, window, cx));
@@ -636,6 +702,7 @@ pub(crate) mod test_view {
             errors: Vec::new(),
             rendered: false,
             width: None,
+            action_handler: None,
         });
         cx.run_until_parked();
         view.update(cx, |view, _| {
@@ -661,6 +728,7 @@ pub(crate) mod test_view {
             errors: Vec::new(),
             rendered: false,
             width: Some(width),
+            action_handler: None,
         });
         cx.run_until_parked();
         cx

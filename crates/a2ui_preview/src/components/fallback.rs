@@ -1,7 +1,8 @@
 //! Fallbacks for components the preview does not render yet. `Video`, `HtmlView` and `Map`
 //! show a card with what they would show and a way out. The interactive components show a
 //! chip. `Tabs` and `Modal` still render their children, so that content is not lost. The
-//! chips are placeholders until #157.
+//! chips are placeholders until #157. A `Button` with an `action` is a real button when the
+//! view has an action handler (decision 0009).
 
 use gpui::{AnyElement, App, FontWeight, Window, div};
 use serde_json::Value;
@@ -274,6 +275,21 @@ pub fn render_interactive(
     cx: &mut App,
 ) -> AnyElement {
     let name = spec.component.clone();
+    if name == "Button"
+        && let Some(action) = spec.prop("action")
+        && let Some(listener) = context.action_listener(spec, action)
+    {
+        let label = context
+            .string(spec, "label")
+            .unwrap_or_else(|| spec.id.clone());
+        return Button::new(
+            SharedString::from(format!("a2ui-button-{}", spec.id)),
+            label,
+        )
+        .style(ButtonStyle::Filled)
+        .on_click(listener)
+        .into_any_element();
+    }
     let hint = if name == "TextField" {
         context.string(spec, "placeholder")
     } else {
@@ -305,7 +321,13 @@ mod tests {
 
     use crate::data_model::DataModel;
     use crate::error::{ErrorCode, ProtocolError};
-    use crate::render_context::test_view::render_in_view;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Modifiers, point, px};
+
+    use crate::render_context::test_view::{TestView, render_in_view};
+    use crate::render_context::{ActionEvent, ActionHandler};
     use crate::surface::{ROOT_COMPONENT_ID, Surface, SurfaceStore};
 
     fn parse_with<T>(
@@ -528,5 +550,91 @@ mod tests {
             &["tabs", "modal"],
         );
         assert_eq!(errors, Vec::new());
+    }
+
+    fn recording_handler() -> (ActionHandler, Rc<RefCell<Vec<ActionEvent>>>) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let handler: ActionHandler = Rc::new({
+            let events = events.clone();
+            move |event: &ActionEvent, _: &mut Window, _: &mut App| {
+                events.borrow_mut().push(event.clone())
+            }
+        });
+        (handler, events)
+    }
+
+    #[test]
+    fn scenario_without_a_handler_an_action_does_nothing() {
+        let surface = Surface::new("test");
+        let catalog = Catalog::new();
+        let spec = ComponentSpec::from_value(json!({"id": "b", "component": "Button"}))
+            .expect("valid component");
+        let mut context = RenderContext::new(&surface, &catalog);
+        assert!(context.action_listener(&spec, &json!({})).is_none());
+        assert!(
+            context
+                .action_listener(&spec, &json!({"name": "rerun"}))
+                .is_none()
+        );
+        assert_eq!(context.take_errors(), Vec::new());
+    }
+
+    #[test]
+    fn scenario_an_action_without_a_name_is_reported() {
+        let surface = Surface::new("test");
+        let catalog = Catalog::new();
+        let spec = ComponentSpec::from_value(json!({"id": "b", "component": "Button"}))
+            .expect("valid component");
+        let (handler, _) = recording_handler();
+        let mut context = RenderContext::new(&surface, &catalog).with_action_handler(Some(handler));
+        assert!(
+            context
+                .action_listener(&spec, &json!({"context": {}}))
+                .is_none()
+        );
+        let errors = context.take_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, ErrorCode::ParseError);
+    }
+
+    #[gpui::test]
+    fn scenario_clicking_a_button_sends_its_action_to_the_handler(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        surface.data_model = DataModel::new(json!({"form": {"scope": "flaky"}}));
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": ROOT_COMPONENT_ID,
+                "component": "Button",
+                "label": "Re-run",
+                "action": {"name": "rerun", "context": {"scope": {"@path": "/form/scope"}, "all": false}}
+            }))
+            .expect("valid component"),
+        );
+        let (handler, events) = recording_handler();
+        let (_, cx) = cx.add_window_view(|_, _| TestView {
+            surface,
+            catalog: Catalog::with_all_components(),
+            roots: vec![ROOT_COMPONENT_ID.to_string()],
+            errors: Vec::new(),
+            rendered: false,
+            width: None,
+            action_handler: Some(handler),
+        });
+        cx.run_until_parked();
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::none());
+
+        let mut expected_context = serde_json::Map::new();
+        expected_context.insert("scope".into(), json!("flaky"));
+        expected_context.insert("all".into(), json!(false));
+        assert_eq!(
+            *events.borrow(),
+            vec![ActionEvent {
+                surface_id: "test".into(),
+                component_id: ROOT_COMPONENT_ID.into(),
+                name: "rerun".into(),
+                context: expected_context,
+            }]
+        );
     }
 }
