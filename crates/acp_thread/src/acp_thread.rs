@@ -440,6 +440,9 @@ pub struct AssistantMessage {
     /// When the first chunk of this message arrived. `None` for messages
     /// restored from history that was saved without a timestamp.
     pub created_at: Option<DateTime<Utc>>,
+    /// What this message cost, derived from the growth of the session's
+    /// cumulative cost while it was the latest message.
+    pub cost: Option<SessionCost>,
 }
 
 impl AssistantMessage {
@@ -3745,7 +3748,7 @@ pub struct TokenUsage {
     pub max_output_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionCost {
     pub amount: f64,
     pub currency: SharedString,
@@ -5742,6 +5745,7 @@ impl AcpThread {
                             indented: false,
                             is_subagent_output: false,
                             created_at,
+                            cost: None,
                         }));
                     Ok(MessageLocation::Assistant {
                         entry_index,
@@ -5962,6 +5966,7 @@ impl AcpThread {
                 indented: existing_indented,
                 is_subagent_output: _,
                 created_at: _,
+                cost: _,
             }) = last_entry
             && *existing_indented == indented
         {
@@ -6032,6 +6037,7 @@ impl AcpThread {
                     indented,
                     is_subagent_output: false,
                     created_at,
+                    cost: None,
                 }),
                 cx,
             );
@@ -6431,6 +6437,25 @@ impl AcpThread {
             MaybeUndefined::Undefined => {}
             MaybeUndefined::Null => self.cost = None,
             MaybeUndefined::Value(cost) => {
+                let previous_amount = self
+                    .cost
+                    .as_ref()
+                    .filter(|previous| previous.currency.as_ref() == cost.currency.as_str())
+                    .map_or(0.0, |previous| previous.amount);
+                let delta = cost.amount - previous_amount;
+                if delta > 0.0
+                    && let Some(AgentThreadEntry::AssistantMessage(message)) =
+                        self.entries.iter_mut().rev().find(|entry| {
+                            matches!(entry, AgentThreadEntry::AssistantMessage(_))
+                        })
+                {
+                    let accumulated = message.cost.as_ref().map_or(0.0, |cost| cost.amount);
+                    message.cost = Some(SessionCost {
+                        amount: accumulated + delta,
+                        currency: cost.currency.clone().into(),
+                        meta: None,
+                    });
+                }
                 self.cost = Some(SessionCost {
                     amount: cost.amount,
                     currency: cost.currency.into(),
