@@ -186,7 +186,7 @@ pub fn parse_stat_props(
 }
 
 /// Reads a text field of a list item. Numbers and booleans become text.
-fn literal_text(object: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn literal_text(object: &Map<String, Value>, key: &str) -> Option<String> {
     match object.get(key)? {
         Value::String(text) => Some(text.clone()),
         Value::Number(number) => Some(number.to_string()),
@@ -195,7 +195,7 @@ fn literal_text(object: &Map<String, Value>, key: &str) -> Option<String> {
     }
 }
 
-fn item_object<'a>(
+pub(crate) fn item_object<'a>(
     spec: &ComponentSpec,
     prop: &str,
     item: &'a Value,
@@ -204,7 +204,7 @@ fn item_object<'a>(
         .ok_or_else(|| invalid(spec, prop, "every item must be an object".to_string()))
 }
 
-fn item_required(
+pub(crate) fn item_required(
     spec: &ComponentSpec,
     prop: &str,
     object: &Map<String, Value>,

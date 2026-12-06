@@ -204,8 +204,9 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Video` | `url`* (http or https link only), `title`, `posterUrl`. Fallback card with an "Open in browser" link; the video is not played. | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
 | `HtmlView` | `html`*, `title`, `url` (fallback only; the page does not list it). With a `url` it shows a link card, otherwise the HTML as code, cut to 40 lines. `height` and `width` are ignored. | https://a2ui.open.bot/components/HtmlView |
 | `Map` | `center` (`lat`, `lng`), `markers` (list of `label`, `lat`, `lng`), `selected`. Fallback card with an OpenStreetMap link; no map is drawn. Top-level `lat` and `lng` are not read. | https://a2ui.open.bot/components/Map |
+| `WorkflowGraph` | `nodes`* (list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status` (running, needs_approval, done, failed, idle; any other word is idle), `action`). **Fork extension** ([#223](https://gitea.xetk.co.uk/xetk-forks/zed/issues/223)): a tree of agent threads, one row per depth, each parent centred over its children. A node whose parent is missing, or that sits in a parent cycle, is drawn as a root with a warning. Running nodes pulse. A graph wider than the pane scrolls sideways. `action` is kept but nodes are not clickable yet. | None. No A2UI catalog has a graph, so the fork defines this one. |
 
-That is 42 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
+That is 43 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
 registered component is missing from this table.
 
 ### Row width and gaps

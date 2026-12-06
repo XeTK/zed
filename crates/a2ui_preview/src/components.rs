@@ -8,6 +8,7 @@ pub mod layout;
 pub mod media;
 pub mod report;
 pub mod text;
+pub mod workflow_graph;
 
 use crate::catalog::Catalog;
 
@@ -20,6 +21,7 @@ pub fn register_all(catalog: &mut Catalog) {
     report::register(catalog);
     data_table::register(catalog);
     fallback::register(catalog);
+    workflow_graph::register(catalog);
     crate::charts::basic::register(catalog);
     crate::charts::heat_gauge::register(catalog);
 }
