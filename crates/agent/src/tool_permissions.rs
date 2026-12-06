@@ -644,6 +644,7 @@ mod tests {
             thread_control: Default::default(),
             thread_control_permissions: Default::default(),
             thread_control_projects: Default::default(),
+            terminal_output_limit_bytes: agent_settings::DEFAULT_TERMINAL_OUTPUT_LIMIT_BYTES,
         }
     }
 
