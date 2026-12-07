@@ -98,12 +98,12 @@ impl FeatureFlagStore {
 
     /// Whether feature flag overrides from settings should be honored.
     ///
-    /// Overrides are a staff-only affordance, so non-staff users in release
-    /// builds can't flip flags through `settings.json` or the settings UI.
-    /// Debug builds are always treated as staff, and `ZED_DISABLE_STAFF`
-    /// forces the user to be treated as non-staff for testing.
+    /// Upstream limits overrides to staff and debug builds. This fork honours
+    /// them in every build, so its users can turn on staff-only tools such as
+    /// `create-thread-tool` (xetk-forks/zed#251). `ZED_DISABLE_STAFF` still
+    /// turns them off for testing.
     pub fn overrides_enabled(&self) -> bool {
-        (cfg!(debug_assertions) || self.staff) && !*ZED_DISABLE_STAFF
+        !*ZED_DISABLE_STAFF
     }
 
     pub fn server_flags_received(&self) -> bool {
@@ -290,6 +290,13 @@ mod tests {
         fn enabled_for_all() -> bool {
             true
         }
+    }
+
+    #[test]
+    fn overrides_apply_for_non_staff_users() {
+        let store = FeatureFlagStore::default();
+        assert!(!store.is_staff());
+        assert!(store.overrides_enabled());
     }
 
     fn init_settings_store(cx: &mut App) {
