@@ -27,6 +27,17 @@ workflow of the active thread in the A2UI preview pane:
 The tab refreshes about once a second while it is open. Running the command
 again for any thread in the same workflow brings that tab back.
 
+## Show Agents Overview
+
+Run **agent: show agents overview** from the command palette, or pick **Show
+Agents Overview** from the thread's menu. Zed opens one tab with every
+workflow that has a thread used in the last 24 hours (archived threads left
+out), grouped under a heading per project (the folder names of each
+workflow's root thread). Each project gets the same graph as **Show Workflow
+Graph**, with one tree per workflow, most recently used first. The tab
+refreshes about once a second, clicking a node opens that thread, and running
+the command again brings the tab back.
+
 ## Over MCP (thread control)
 
 With `agent.thread_control` on, the `zed-threads` MCP server offers:
