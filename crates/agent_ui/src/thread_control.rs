@@ -27,6 +27,7 @@ use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
+use chrono::{DateTime, Utc};
 use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
 use gpui::{App, AsyncApp, Entity, Global, SharedString, Task};
 use net::async_net::{UnixListener, UnixStream};
@@ -566,6 +567,58 @@ pub(crate) fn workflow(
     json!({ "root": root.to_key_string(), "nodes": nodes })
 }
 
+/// Every workflow with a thread used since `since`, most recently used first,
+/// grouped by the project of the workflow's root: `(project name, nodes)`.
+pub(crate) fn recent_workflows(
+    since: DateTime<Utc>,
+    include: &dyn Fn(&ThreadMetadata) -> bool,
+    cx: &App,
+) -> Vec<(String, Vec<Value>)> {
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    let last_used =
+        |metadata: &ThreadMetadata| metadata.interacted_at.unwrap_or(metadata.updated_at);
+    let mut recent: Vec<&ThreadMetadata> = store
+        .entries()
+        .filter(|metadata| !metadata.archived && !metadata.is_draft() && include(metadata))
+        .filter(|metadata| last_used(metadata) >= since)
+        .collect();
+    recent.sort_by_key(|metadata| std::cmp::Reverse(last_used(metadata)));
+
+    let mut roots = HashSet::new();
+    let mut projects: Vec<(String, Vec<Value>)> = Vec::new();
+    for metadata in recent {
+        let root = workflow_root(metadata.thread_id, include, cx);
+        if !roots.insert(root) {
+            continue;
+        }
+        let project = store.entry(root).map(project_name).unwrap_or_default();
+        let nodes = match workflow(root, include, cx)["nodes"].take() {
+            Value::Array(nodes) => nodes,
+            _ => Vec::new(),
+        };
+        match projects.iter_mut().find(|(name, _)| *name == project) {
+            Some((_, project_nodes)) => project_nodes.extend(nodes),
+            None => projects.push((project, nodes)),
+        }
+    }
+    projects
+}
+
+fn project_name(metadata: &ThreadMetadata) -> String {
+    let names: Vec<String> = metadata
+        .folder_paths()
+        .paths()
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    if names.is_empty() {
+        "No project".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
 fn live_threads(cx: &App) -> HashMap<ThreadId, Entity<AcpThread>> {
     let mut threads = HashMap::new();
     for workspace in workspaces(cx) {
@@ -1061,6 +1114,55 @@ mod tests {
             .unwrap();
         assert_eq!(workflow["root"], child.to_key_string());
         assert_eq!(workflow_parents(&workflow), [("child".to_string(), None)]);
+    }
+
+    fn set_last_used(thread_id: ThreadId, hours_ago: i64, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                let mut metadata = store.entry(thread_id).cloned().expect("the thread exists");
+                metadata.interacted_at = Some(Utc::now() - chrono::Duration::hours(hours_ago));
+                store.save(metadata, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn scenario_the_overview_groups_recent_workflows_by_project(cx: &mut TestAppContext) {
+        init_test(cx);
+        let planner = save_thread("planner", "/work/app", false, cx);
+        let worker = save_thread("worker", "/work/other", false, cx);
+        set_parent(worker, planner, cx);
+        let notes = save_thread("notes", "/work/docs", false, cx);
+        let old = save_thread("old", "/work/app", false, cx);
+        save_thread("archived", "/work/app", true, cx);
+        set_last_used(worker, 0, cx);
+        set_last_used(planner, 1, cx);
+        set_last_used(notes, 2, cx);
+        set_last_used(old, 48, cx);
+
+        let since = Utc::now() - chrono::Duration::hours(24);
+        let projects = cx.update(|cx| recent_workflows(since, &|_| true, cx));
+        let summary: Vec<(String, Vec<String>)> = projects
+            .iter()
+            .map(|(project, nodes)| {
+                let titles = nodes
+                    .iter()
+                    .map(|node| node["title"].as_str().unwrap_or_default().to_string())
+                    .collect();
+                (project.clone(), titles)
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "app".to_string(),
+                    vec!["planner".to_string(), "worker".to_string()]
+                ),
+                ("docs".to_string(), vec!["notes".to_string()]),
+            ]
+        );
     }
 
     #[gpui::test]

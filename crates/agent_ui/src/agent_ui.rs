@@ -326,6 +326,8 @@ actions!(
         NewThreadInTab,
         /// Shows the multi-agent workflow the active thread belongs to as a live graph.
         ShowWorkflowGraph,
+        /// Shows every multi-agent workflow used in the last 24 hours, by project, as live graphs.
+        ShowAgentsOverview,
         /// Copies the current thread to the clipboard as JSON for debugging.
         CopyThreadToClipboard,
         /// Loads a thread from the clipboard JSON for debugging.

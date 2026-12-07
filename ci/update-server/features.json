@@ -232,6 +232,7 @@
       "details": [
         "When an agent starts another thread with `create_thread`, Zed remembers which thread started it.",
         "Thread menu in the panel, or the command palette: **Show Workflow Graph** opens the active thread's workflow in the A2UI preview pane. Each node shows a thread, its agent and model, and its status (running, needs approval, done, failed or idle), and the graph refreshes while the tab is open. Click a node to open that thread.",
+        "**Show Agents Overview** opens one tab with every workflow used in the last 24 hours, one graph per project.",
         "With thread control on, `get_workflow` returns the same tree over MCP, and `list_threads` gives each thread's `parent_thread_id`. No setting."
       ]
     }
