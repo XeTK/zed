@@ -555,7 +555,12 @@ pub(crate) fn workflow(
             "open": statuses.contains_key(&id),
         }));
         if let Some(thread) = live_threads.get(&id) {
-            nodes.extend(subagent_nodes(id, thread.read(cx)));
+            nodes.extend(subagent_nodes(
+                id,
+                &metadata.agent_id.to_string(),
+                thread.read(cx),
+                cx,
+            ));
         }
         let mut children = lineage
             .as_ref()
@@ -658,9 +663,42 @@ fn live_models(cx: &App) -> HashMap<ThreadId, SharedString> {
     models
 }
 
-/// `spawn_agent` subagents have no sidebar metadata; they are read from the
-/// parent's tool calls, so only threads open in a panel show them.
-fn subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
+/// Subagents have no sidebar metadata, so only threads open in a panel show
+/// them: `spawn_agent` subagents from the parent's tool calls, then subagent
+/// sessions an external agent announced with `subagent_update` (for example
+/// Claude Code's own subagents).
+fn subagent_nodes(parent: ThreadId, agent: &str, thread: &AcpThread, cx: &App) -> Vec<Value> {
+    let mut nodes = tool_call_subagent_nodes(parent, thread);
+    let mut seen: HashSet<String> = nodes
+        .iter()
+        .filter_map(|node| node["id"].as_str().map(str::to_string))
+        .collect();
+    for subagent in thread.subagents() {
+        let subagent = subagent.read(cx);
+        let id = subagent.session_id().to_string();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let title = subagent
+            .subagent_association()
+            .and_then(|association| association.title.clone())
+            .or_else(|| subagent.title())
+            .unwrap_or_else(|| "Subagent".into());
+        nodes.push(json!({
+            "id": id,
+            "parent_thread_id": parent.to_key_string(),
+            "kind": "subagent",
+            "title": title,
+            "agent": agent,
+            "model": Value::Null,
+            "status": thread_status(subagent),
+            "open": false,
+        }));
+    }
+    nodes
+}
+
+fn tool_call_subagent_nodes(parent: ThreadId, thread: &AcpThread) -> Vec<Value> {
     thread
         .entries()
         .iter()

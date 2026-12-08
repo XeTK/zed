@@ -16,3 +16,8 @@ Feature: Reading a multi-agent workflow over thread control
     Given thread "parent" started "child"
     When the threads are listed
     Then "child" has parent_thread_id "parent" and "parent" has none
+
+  Scenario: An external agent's subagents show in its workflow
+    Given an open thread whose agent announced a subagent session labelled "Find the tests"
+    When the workflow is read
+    Then the subagent is a node under that thread with the label "Find the tests" and its session's status
