@@ -652,8 +652,29 @@ mod tests {
                 multi_workspace.workspace().read(cx).panes().len()
             })
             .expect("the window is open");
-        assert_eq!(pane_count, 2, "the editor's pane and one preview pane");
+        assert_eq!(pane_count, 1, "both previews share the editor's pane");
         assert_eq!(preview_count(cx, window), 2);
+    }
+
+    #[gpui::test]
+    async fn scenario_the_first_preview_does_not_split_the_editor_s_pane(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::Off);
+        create_report(cx, &app_state, REPORT).await;
+
+        // The only pane already holds notes.md, and no preview exists yet anywhere.
+        open_by_path(cx, window, REPORT).await.expect("it opens");
+
+        let pane_count = window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().read(cx).panes().len()
+            })
+            .expect("the window is open");
+        assert_eq!(
+            pane_count, 1,
+            "the preview joins the editor's pane instead of splitting it"
+        );
+        assert_eq!(preview_count(cx, window), 1);
     }
 
     #[gpui::test]

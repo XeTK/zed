@@ -28,17 +28,16 @@ decides when the preview opens by itself:
 | Value | When the preview opens by itself |
 | --- | --- |
 | `off` | Never. Use the actions above. |
-| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens to the side and the editor keeps focus. |
-| `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens to the side. |
+| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens as a tab and the editor keeps focus. |
+| `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens as a tab. |
 
 ```json
 { "a2ui_preview": { "auto_open": "on_create" } }
 ```
 
-- The first preview opens in a pane beside the editor. Later ones, from auto-open or from an
-  agent, open as tabs in a pane that already shows a preview, so several reports do not split
-  the window into narrow panes. If no file is open in the editor pane, the preview opens in it
-  instead of beside it.
+- Auto-open and an agent never split the window. A preview joins a pane that already shows
+  one; otherwise it opens as a tab in the editor's own pane, so several reports do not turn
+  into narrow side-by-side panes.
 - Each file auto-opens at most once per session. If you close its preview, it stays closed
   until the file is deleted and created again.
 - A burst of new reports, such as twenty written at once, opens three previews. The rest are
@@ -52,7 +51,7 @@ decides when the preview opens by itself:
 
 An agent connected through `zed --mcp` can choose when to show a report, for example once it
 has finished writing it, by calling the `open_a2ui_preview` tool with the report's absolute
-path. The preview opens beside the editor without taking focus. If it is already open, that
+path. The preview opens as a tab without taking focus. If it is already open, that
 tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool> }`.
 
 - It needs `agent.thread_control` set to `read_write`. Its permission,
