@@ -65,7 +65,7 @@ tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool
 { "agent": { "thread_control": "read_write", "thread_control_permissions": { "open_preview": "allow" } } }
 ```
 
-### Without writing a file
+### Without writing into the project
 
 The `show_a2ui_preview` tool takes `title` and `content` (the report as A2UI JSONL, at most
 2 MiB) and opens it as the active tab of the editor pane, so nothing is written into the project. Calling it again with
@@ -74,6 +74,14 @@ has no file behind it: it is gone when you close it or quit Zed, and it cannot b
 It uses the same permission, `open_preview`, as `open_a2ui_preview`, and opens in the active
 window's project, limited by `agent.thread_control_projects` when that is set. It returns
 `{ "opened": true, "reused": <bool>, "title": "<title>" }`.
+
+To keep a report as a file but outside the project, write it to Zed's scratch folder and pass
+its path to `open_a2ui_preview`. The folder is `a2ui` inside Zed's cache folder
+(`~/Library/Caches/Zed/a2ui` on macOS, `~/.cache/zed/a2ui` on Linux), and the tool's
+description gives the exact path. The project checks are skipped for that one folder only.
+Symlinks and `..` are resolved first, so a link out of the scratch folder is judged by where
+it points. The preview opens through a hidden worktree, so it still updates as the file
+changes.
 
 ## File format
 

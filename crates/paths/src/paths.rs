@@ -631,3 +631,9 @@ pub fn global_gitignore_path() -> Option<PathBuf> {
         .get_or_init(::ignore::gitignore::gitconfig_excludes_path)
         .clone()
 }
+
+/// The folder where a program can leave A2UI reports for Zed to preview without writing them
+/// into a project.
+pub fn a2ui_scratch_dir() -> PathBuf {
+    temp_dir().join("a2ui")
+}

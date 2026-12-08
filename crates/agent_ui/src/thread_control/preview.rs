@@ -37,34 +37,48 @@ pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         .await
         .with_context(|| format!("{} does not exist", params.path))?;
     ensure_a2ui_file(&path)?;
-    if !cx.update(|cx| Policy::current(cx).includes([path.as_path()])) {
+    // Only the scratch folder is exempt from the project checks, and only once symlinks and `..`
+    // are resolved, so a link out of it is judged by where it points.
+    let in_scratch = fs
+        .canonicalize(&paths::a2ui_scratch_dir())
+        .await
+        .is_ok_and(|scratch| path.starts_with(scratch));
+    if !in_scratch && !cx.update(|cx| Policy::current(cx).includes([path.as_path()])) {
         bail!(
             "{} is outside the projects thread control is limited to",
             path.display()
         );
     }
-    let (window, workspace, project_path) = cx
-        .update(|cx| {
-            candidates.into_iter().find_map(|(window, workspace)| {
-                let (worktree, relative) = workspace
-                    .read(cx)
-                    .project()
-                    .read(cx)
-                    .find_worktree(&path, cx)
-                    .filter(|(worktree, _)| worktree.read(cx).is_visible())?;
-                let project_path = ProjectPath {
-                    worktree_id: worktree.read(cx).id(),
-                    path: relative,
-                };
-                Some((window, workspace, project_path))
+    let (window, workspace, project_path) = if in_scratch {
+        let (window, workspace) = cx
+            .update(pick_workspace)
+            .context("no project that thread control may use is open in Zed")?;
+        (window, workspace, None)
+    } else {
+        let (window, workspace, project_path) = cx
+            .update(|cx| {
+                candidates.into_iter().find_map(|(window, workspace)| {
+                    let (worktree, relative) = workspace
+                        .read(cx)
+                        .project()
+                        .read(cx)
+                        .find_worktree(&path, cx)
+                        .filter(|(worktree, _)| worktree.read(cx).is_visible())?;
+                    let project_path = ProjectPath {
+                        worktree_id: worktree.read(cx).id(),
+                        path: relative,
+                    };
+                    Some((window, workspace, project_path))
+                })
             })
-        })
-        .with_context(|| {
-            format!(
-                "{} is not inside a project that is open in Zed",
-                path.display()
-            )
-        })?;
+            .with_context(|| {
+                format!(
+                    "{} is not inside a project that is open in Zed",
+                    path.display()
+                )
+            })?;
+        (window, workspace, Some(project_path))
+    };
 
     authorize(
         Capability::OpenPreview,
@@ -76,6 +90,28 @@ pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         cx,
     )
     .await?;
+
+    // An open file keeps a hidden worktree alive, but until the buffer exists only this handle does.
+    let (project_path, _hidden_worktree) = match project_path {
+        Some(project_path) => (project_path, None),
+        None => {
+            let find = window
+                .update(cx, |_, _, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.project().update(cx, |project, cx| {
+                            project.find_or_create_worktree(&path, false, cx)
+                        })
+                    })
+                })
+                .map_err(|_| anyhow!("the window closed"))?;
+            let (worktree, relative) = find.await?;
+            let project_path = ProjectPath {
+                worktree_id: cx.update(|cx| worktree.read(cx).id()),
+                path: relative,
+            };
+            (project_path, Some(worktree))
+        }
+    };
 
     let open = window
         .update(cx, |_, window, cx| {
@@ -100,25 +136,7 @@ pub async fn show_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         .context("show_a2ui_preview needs a title and content")?;
     ensure_not_denied(Capability::OpenPreview, cx).await?;
     let (window, workspace) = cx
-        .update(|cx| {
-            let active_window = cx.active_window();
-            let allowed: Vec<_> = local_workspaces(cx)
-                .into_iter()
-                .filter(|(_, workspace)| {
-                    let project = workspace.read(cx).project().read(cx);
-                    let folders: Vec<PathBuf> = project
-                        .visible_worktrees(cx)
-                        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
-                        .collect();
-                    Policy::current(cx).includes(folders.iter().map(PathBuf::as_path))
-                })
-                .collect();
-            let active = allowed
-                .iter()
-                .find(|(window, _)| Some((*window).into()) == active_window)
-                .cloned();
-            active.or_else(|| allowed.into_iter().next())
-        })
+        .update(pick_workspace)
         .context("no project that thread control may use is open in Zed")?;
 
     authorize(
@@ -159,6 +177,28 @@ fn ensure_a2ui_file(path: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The workspace a report with no project of its own is shown in: the active window's if
+/// thread control may use it, else the first that it may use.
+fn pick_workspace(cx: &mut App) -> Option<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
+    let active_window = cx.active_window();
+    let allowed: Vec<_> = local_workspaces(cx)
+        .into_iter()
+        .filter(|(_, workspace)| {
+            let project = workspace.read(cx).project().read(cx);
+            let folders: Vec<PathBuf> = project
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                .collect();
+            Policy::current(cx).includes(folders.iter().map(PathBuf::as_path))
+        })
+        .collect();
+    let active = allowed
+        .iter()
+        .find(|(window, _)| Some((*window).into()) == active_window)
+        .cloned();
+    active.or_else(|| allowed.into_iter().next())
 }
 
 /// Every workspace on this machine, with the window it is in. Remote projects are left
@@ -209,6 +249,19 @@ mod tests {
         .await;
         fs.insert_tree("/outside", json!({ "secret.a2ui.jsonl": "" }))
             .await;
+        let scratch = paths::a2ui_scratch_dir();
+        fs.insert_tree(&scratch, json!({ "private.a2ui.jsonl": "" }))
+            .await;
+        fs.insert_tree(
+            scratch.with_file_name("a2ui-neighbour"),
+            json!({ "report.a2ui.jsonl": "" }),
+        )
+        .await;
+        fs.insert_symlink(
+            scratch.join("link.a2ui.jsonl"),
+            PathBuf::from("/outside/secret.a2ui.jsonl"),
+        )
+        .await;
         fs.insert_symlink(
             "/project/link.a2ui.jsonl",
             PathBuf::from("/outside/secret.a2ui.jsonl"),
@@ -533,6 +586,57 @@ mod tests {
         setup.cx.simulate_prompt_answer("Deny");
         let error = task.await.unwrap_err();
         assert!(error.to_string().contains("you denied"), "{error}");
+        assert_eq!(preview_count(&mut setup), 0);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_report_in_the_scratch_folder_opens_though_no_project_holds_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let report = paths::a2ui_scratch_dir().join("private.a2ui.jsonl");
+        let report = report.to_str().expect("a UTF-8 path");
+
+        let result = open(report, &mut setup.cx).await.unwrap();
+        assert_eq!(result["opened"], true);
+        assert_eq!(result["reused"], false);
+        assert_eq!(preview_count(&mut setup), 1);
+        assert!(preview_is_active_tab(&mut setup));
+
+        let result = open(report, &mut setup.cx).await.unwrap();
+        assert_eq!(result["reused"], true);
+        assert_eq!(preview_count(&mut setup), 1);
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            None,
+            &["/elsewhere"],
+            &mut setup.cx,
+        );
+        let error = open(report, &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("no project"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_only_the_scratch_folder_itself_is_exempt_from_the_project_check(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let neighbour = paths::a2ui_scratch_dir()
+            .with_file_name("a2ui-neighbour")
+            .join("report.a2ui.jsonl");
+        let link = paths::a2ui_scratch_dir().join("link.a2ui.jsonl");
+
+        for path in [neighbour, link] {
+            let path = path.to_str().expect("a UTF-8 path");
+            let error = open(path, &mut setup.cx).await.unwrap_err();
+            assert!(
+                error.to_string().contains("not inside a project"),
+                "{path}: {error}"
+            );
+        }
         assert_eq!(preview_count(&mut setup), 0);
     }
 }
