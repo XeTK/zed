@@ -12760,6 +12760,80 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn scenario_an_external_agent_s_subagents_show_in_its_workflow(cx: &mut TestAppContext) {
+        let (panel, mut cx, _) = setup_panel_with_thread(cx).await;
+        let (thread_id, root) = panel.read_with(&cx, |panel, cx| {
+            let view = panel.active_conversation_view().expect("a thread is open");
+            (
+                panel.active_thread_id(cx).expect("a thread is open"),
+                view.read(cx).root_thread(cx).expect("the thread is loaded"),
+            )
+        });
+        cx.update(|_, cx| {
+            let (connection, project, parent_session_id) = {
+                let root = root.read(cx);
+                (
+                    root.connection().clone(),
+                    root.project().clone(),
+                    root.session_id().clone(),
+                )
+            };
+            let action_log = cx.new(|_| ActionLog::new(project.clone()));
+            let subagent = cx.new(|cx| {
+                acp_thread::AcpThread::new(
+                    Some(parent_session_id),
+                    Some("Explore".into()),
+                    None,
+                    connection,
+                    project,
+                    action_log,
+                    acp_v2::SessionId::new("claude-subagent"),
+                    watch::Receiver::constant(acp_v2::PromptCapabilities::new()),
+                    cx,
+                )
+            });
+            subagent.update(cx, |subagent, _| {
+                subagent.set_subagent_association(acp_thread::subagents::SubagentAssociation {
+                    title: Some("Find the tests".into()),
+                    ..Default::default()
+                })
+            });
+            root.update(cx, |root, cx| root.register_subagent(subagent, cx));
+        });
+
+        let workflow = control_call(
+            "get_workflow",
+            json!({ "id": thread_id.to_key_string() }),
+            &mut cx,
+        )
+        .await
+        .expect("get_workflow answers");
+        let subagents: Vec<serde_json::Value> = workflow["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|node| node["kind"] == "subagent")
+            .map(|node| {
+                json!([
+                    node["id"],
+                    node["parent_thread_id"],
+                    node["title"],
+                    node["status"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            subagents,
+            [json!([
+                "claude-subagent",
+                thread_id.to_key_string(),
+                "Find the tests",
+                "idle"
+            ])]
+        );
+    }
+
+    #[gpui::test]
     async fn scenario_show_workflow_graph_opens_one_live_tab_per_workflow(cx: &mut TestAppContext) {
         let (panel, mut cx, _) = setup_panel_with_thread(cx).await;
         let (workspace, thread_id) = panel.read_with(&cx, |panel, cx| {

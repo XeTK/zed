@@ -19,8 +19,10 @@ workflow of the active thread in the A2UI preview pane:
   workers' models are visible at a glance;
 - the node's colour shows its status: running (pulsing), needs approval, done,
   failed or idle;
-- `spawn_agent` subagents of threads that are open in Zed appear under their
-  parent, labelled "subagent";
+- subagents of threads that are open in Zed appear under their parent,
+  labelled "subagent": the Zed Agent's `spawn_agent` subagents, and the
+  subagents an external agent announces over ACP (for example Claude Code's
+  own subagents);
 - clicking a node opens that thread in the agent panel (a subagent opens its
   parent), switching to the project that holds it if needed.
 
@@ -63,9 +65,10 @@ only use `spawn_agent`, and graphs show those subagents but no child threads.
 
 ## Limits
 
-- Only threads started with `create_thread` are linked. Threads started by
-  hand, and subagents started inside external agents (for example Claude
-  Code's own subagents), are separate roots.
+- Only threads started with `create_thread` are linked as threads. Threads
+  started by hand are separate roots. An external agent's subagents show only
+  if the agent announces them with ACP `subagent_update` (Claude Code's
+  adapter does), only while the parent is open, and one level deep.
 - A thread started by a `spawn_agent` subagent has no recorded parent, because
   subagents have no sidebar entry.
 - Saved threads report `idle` and no model; live status and model need the
