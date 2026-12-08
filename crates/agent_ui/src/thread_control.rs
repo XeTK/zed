@@ -557,7 +557,7 @@ pub(crate) fn workflow(
         if let Some(thread) = live_threads.get(&id) {
             nodes.extend(subagent_nodes(
                 id,
-                &metadata.agent_id.to_string(),
+                metadata.agent_id.as_ref(),
                 thread.read(cx),
                 cx,
             ));

@@ -12801,7 +12801,13 @@ mod tests {
             root.update(cx, |root, cx| root.register_subagent(subagent, cx));
         });
 
-        let workflow = cx.update(|_, cx| crate::thread_control::workflow(thread_id, &|_| true, cx));
+        let workflow = control_call(
+            "get_workflow",
+            json!({ "id": thread_id.to_key_string() }),
+            &mut cx,
+        )
+        .await
+        .expect("get_workflow answers");
         let subagents: Vec<serde_json::Value> = workflow["nodes"]
             .as_array()
             .into_iter()
