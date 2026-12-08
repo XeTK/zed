@@ -12,6 +12,7 @@ pub mod data_model;
 pub mod error;
 pub mod formatting;
 pub mod functions;
+pub mod inline_preview;
 pub mod preview_view;
 pub mod protocol;
 pub mod render_context;

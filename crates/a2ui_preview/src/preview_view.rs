@@ -29,6 +29,7 @@ pub struct A2uiPreviewView {
     errors_expanded: bool,
     warned_codes: HashSet<ErrorCode>,
     action_handler: Option<ActionHandler>,
+    title: Option<SharedString>,
     _reparse: Task<()>,
     _buffer_subscription: Subscription,
 }
@@ -57,12 +58,18 @@ impl A2uiPreviewView {
                 errors_expanded: false,
                 warned_codes: HashSet::new(),
                 action_handler: None,
+                title: None,
                 _reparse: Task::ready(()),
                 _buffer_subscription: buffer_subscription,
             };
             this.reparse(cx);
             this
         })
+    }
+
+    /// Names the tab of a preview that has no file to take its name from.
+    pub fn set_title(&mut self, title: SharedString) {
+        self.title = Some(title);
     }
 
     /// Makes components with an `action` clickable. Only for surfaces Zed generates itself,
@@ -194,10 +201,10 @@ impl A2uiPreviewView {
         Self::activate_or_add_preview(buffer, target_pane, false, window, cx);
     }
 
-    /// For previews nobody asked for, such as auto-open and agents. Joining a pane that
-    /// already shows a preview stops each new report from splitting off another pane,
-    /// since the last preview's pane is often the active pane by then. An empty origin pane
-    /// takes the preview itself, as splitting it would leave half the window blank.
+    /// For previews nobody asked for, such as auto-open and agents. This never splits the
+    /// window: a pane that already shows a preview gets a tab beside it, and otherwise the
+    /// preview joins the origin pane itself. Only the explicit "Open Preview to the Side"
+    /// command splits a pane on purpose.
     pub(crate) fn open_preview_beside_other_previews(
         workspace: &mut Workspace,
         buffer: Entity<Buffer>,
@@ -205,25 +212,8 @@ impl A2uiPreviewView {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let preview_pane = workspace
-            .panes()
-            .iter()
-            .find(|pane| {
-                pane.read(cx)
-                    .items_of_type::<A2uiPreviewView>()
-                    .next()
-                    .is_some()
-            })
-            .cloned();
-        match preview_pane {
-            Some(pane) => Self::activate_or_add_preview(buffer, pane, false, window, cx),
-            None if origin_pane.read(cx).items_len() == 0 => {
-                Self::activate_or_add_preview(buffer, origin_pane, false, window, cx)
-            }
-            None => {
-                Self::open_preview_to_the_side_of_pane(workspace, buffer, origin_pane, window, cx)
-            }
-        }
+        let target_pane = pane_for_unrequested_preview(workspace, origin_pane, cx);
+        Self::activate_or_add_preview(buffer, target_pane, false, window, cx);
     }
 
     fn activate_or_add_preview(
@@ -246,6 +236,25 @@ impl A2uiPreviewView {
         }
         cx.notify();
     }
+}
+
+/// A pane that already shows a preview, or else `origin_pane`.
+pub(crate) fn pane_for_unrequested_preview(
+    workspace: &Workspace,
+    origin_pane: Entity<Pane>,
+    cx: &App,
+) -> Entity<Pane> {
+    workspace
+        .panes()
+        .iter()
+        .find(|pane| {
+            pane.read(cx)
+                .items_of_type::<A2uiPreviewView>()
+                .next()
+                .is_some()
+        })
+        .cloned()
+        .unwrap_or(origin_pane)
 }
 
 /// The pane and tab index of a preview of `buffer` anywhere in the workspace.
@@ -350,10 +359,14 @@ impl Item for A2uiPreviewView {
     }
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
-        self.buffer
-            .read(cx)
-            .file()
-            .map(|file| file.file_name(cx).to_string().into())
+        self.title
+            .clone()
+            .or_else(|| {
+                self.buffer
+                    .read(cx)
+                    .file()
+                    .map(|file| file.file_name(cx).to_string().into())
+            })
             .unwrap_or_else(|| "A2UI Preview".into())
     }
 

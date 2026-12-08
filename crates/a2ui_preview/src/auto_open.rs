@@ -376,6 +376,22 @@ mod tests {
             .expect("the window is open")
     }
 
+    fn active_tab_is_preview(
+        cx: &mut TestAppContext,
+        window: WindowHandle<MultiWorkspace>,
+    ) -> bool {
+        window
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                workspace
+                    .active_pane()
+                    .read(cx)
+                    .active_item()
+                    .is_some_and(|item| item.downcast::<A2uiPreviewView>().is_some())
+            })
+            .expect("the window is open")
+    }
+
     fn active_ids(
         cx: &mut TestAppContext,
         window: WindowHandle<MultiWorkspace>,
@@ -467,15 +483,16 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn scenario_auto_open_does_not_move_focus(cx: &mut TestAppContext) {
+    async fn scenario_auto_open_shows_the_preview_over_the_editor_tab(cx: &mut TestAppContext) {
         let (app_state, window) = open_project(cx).await;
         set_auto_open(cx, A2uiAutoOpen::OnCreate);
-        let before = active_ids(cx, window);
+        let (pane_before, _) = active_ids(cx, window);
 
         create_report(cx, &app_state, REPORT).await;
 
         assert_eq!(preview_count(cx, window), 1);
-        assert_eq!(active_ids(cx, window), before);
+        assert_eq!(active_ids(cx, window).0, pane_before);
+        assert!(active_tab_is_preview(cx, window));
     }
 
     #[gpui::test]
@@ -587,17 +604,18 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn scenario_a_preview_opened_by_path_keeps_focus_in_the_editor(cx: &mut TestAppContext) {
+    async fn scenario_a_preview_opened_by_path_shows_over_the_editor_tab(cx: &mut TestAppContext) {
         let (app_state, window) = open_project(cx).await;
         set_auto_open(cx, A2uiAutoOpen::Off);
         create_report(cx, &app_state, REPORT).await;
-        let before = active_ids(cx, window);
+        let (pane_before, _) = active_ids(cx, window);
 
         let reused = open_by_path(cx, window, REPORT).await.expect("it opens");
 
         assert!(!reused);
         assert_eq!(preview_count(cx, window), 1);
-        assert_eq!(active_ids(cx, window), before);
+        assert_eq!(active_ids(cx, window).0, pane_before);
+        assert!(active_tab_is_preview(cx, window));
     }
 
     #[gpui::test]
@@ -652,8 +670,29 @@ mod tests {
                 multi_workspace.workspace().read(cx).panes().len()
             })
             .expect("the window is open");
-        assert_eq!(pane_count, 2, "the editor's pane and one preview pane");
+        assert_eq!(pane_count, 1, "both previews share the editor's pane");
         assert_eq!(preview_count(cx, window), 2);
+    }
+
+    #[gpui::test]
+    async fn scenario_the_first_preview_does_not_split_the_editor_s_pane(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::Off);
+        create_report(cx, &app_state, REPORT).await;
+
+        // The only pane already holds notes.md, and no preview exists yet anywhere.
+        open_by_path(cx, window, REPORT).await.expect("it opens");
+
+        let pane_count = window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().read(cx).panes().len()
+            })
+            .expect("the window is open");
+        assert_eq!(
+            pane_count, 1,
+            "the preview joins the editor's pane instead of splitting it"
+        );
+        assert_eq!(preview_count(cx, window), 1);
     }
 
     #[gpui::test]

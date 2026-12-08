@@ -148,7 +148,7 @@ fn offered_tools(call: &dyn Fn(&str, Value) -> Result<Value>) -> Vec<Value> {
                     let name = match name {
                         // Handing a thread back is offered whenever taking one is.
                         "release_thread" => "claim_thread",
-                        "open_a2ui_preview" => "open_preview",
+                        "open_a2ui_preview" | "show_a2ui_preview" => "open_preview",
                         name => name,
                     };
                     permissions["permissions"][name]
@@ -312,13 +312,26 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "open_a2ui_preview",
-            "description": "Show the preview of an A2UI report (a file ending in .a2ui.jsonl) beside the editor in Zed, without moving focus, for example once you have finished writing it. The file must be inside a project that is open in Zed. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.",
+            "description": format!("Show the preview of an A2UI report (a file ending in .a2ui.jsonl) as the active tab of the editor pane in Zed, without splitting the window, for example once you have finished writing it. The file must be inside a project that is open in Zed, or in {}, which is for reports that should not go into a project. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.", paths::a2ui_scratch_dir().display()),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "The report's absolute path." },
                 },
                 "required": ["path"],
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+        }),
+        json!({
+            "name": "show_a2ui_preview",
+            "description": "Show an A2UI report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. Returns opened, whether an existing tab was reused, and the title.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "The tab's name, which also identifies it for later updates." },
+                    "content": { "type": "string", "description": "The report as A2UI JSONL, one message per line, at most 2 MiB." },
+                },
+                "required": ["title", "content"],
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
         }),
@@ -536,7 +549,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
@@ -556,6 +569,7 @@ mod tests {
         assert_eq!(required("release_thread"), json!(["id"]));
         assert_eq!(required("create_thread"), json!(["project", "text"]));
         assert_eq!(required("open_a2ui_preview"), json!(["path"]));
+        assert_eq!(required("show_a2ui_preview"), json!(["title", "content"]));
     }
 
     #[test]
@@ -565,11 +579,13 @@ mod tests {
                 "claim_thread": "deny", "send_message": "deny", "create_thread": "deny",
                 "cancel_turn": "deny", "archive_thread": "deny", "rename_thread": "deny",
                 "open_preview": permission } })))
-            .contains(&"open_a2ui_preview".to_string())
+            .iter()
+            .filter(|name| ["open_a2ui_preview", "show_a2ui_preview"].contains(&name.as_str()))
+            .count()
         };
-        assert!(offered("allow"));
-        assert!(offered("ask"));
-        assert!(!offered("deny"));
+        assert_eq!(offered("allow"), 2);
+        assert_eq!(offered("ask"), 2);
+        assert_eq!(offered("deny"), 0);
         let read_only = json!({ "mode": "read_only", "permissions": { "open_preview": "allow" } });
         assert_eq!(tool_names(Ok(read_only)), READ_TOOLS);
     }

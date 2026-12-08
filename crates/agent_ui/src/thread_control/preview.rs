@@ -1,4 +1,4 @@
-//! Showing an A2UI report beside the editor, for a program that has just written one.
+//! Showing an A2UI report as a tab in Zed, for a program that has just written one.
 
 use super::actions::client_of;
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
@@ -37,45 +37,81 @@ pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         .await
         .with_context(|| format!("{} does not exist", params.path))?;
     ensure_a2ui_file(&path)?;
-    if !cx.update(|cx| Policy::current(cx).includes([path.as_path()])) {
+    // Only the scratch folder is exempt from the project checks, and only once symlinks and `..`
+    // are resolved, so a link out of it is judged by where it points.
+    let in_scratch = fs
+        .canonicalize(&paths::a2ui_scratch_dir())
+        .await
+        .is_ok_and(|scratch| path.starts_with(scratch));
+    if !in_scratch && !cx.update(|cx| Policy::current(cx).includes([path.as_path()])) {
         bail!(
             "{} is outside the projects thread control is limited to",
             path.display()
         );
     }
-    let (window, workspace, project_path) = cx
-        .update(|cx| {
-            candidates.into_iter().find_map(|(window, workspace)| {
-                let (worktree, relative) = workspace
-                    .read(cx)
-                    .project()
-                    .read(cx)
-                    .find_worktree(&path, cx)
-                    .filter(|(worktree, _)| worktree.read(cx).is_visible())?;
-                let project_path = ProjectPath {
-                    worktree_id: worktree.read(cx).id(),
-                    path: relative,
-                };
-                Some((window, workspace, project_path))
+    let (window, workspace, project_path) = if in_scratch {
+        let (window, workspace) = cx
+            .update(pick_workspace)
+            .context("no project that thread control may use is open in Zed")?;
+        (window, workspace, None)
+    } else {
+        let (window, workspace, project_path) = cx
+            .update(|cx| {
+                candidates.into_iter().find_map(|(window, workspace)| {
+                    let (worktree, relative) = workspace
+                        .read(cx)
+                        .project()
+                        .read(cx)
+                        .find_worktree(&path, cx)
+                        .filter(|(worktree, _)| worktree.read(cx).is_visible())?;
+                    let project_path = ProjectPath {
+                        worktree_id: worktree.read(cx).id(),
+                        path: relative,
+                    };
+                    Some((window, workspace, project_path))
+                })
             })
-        })
-        .with_context(|| {
-            format!(
-                "{} is not inside a project that is open in Zed",
-                path.display()
-            )
-        })?;
+            .with_context(|| {
+                format!(
+                    "{} is not inside a project that is open in Zed",
+                    path.display()
+                )
+            })?;
+        (window, workspace, Some(project_path))
+    };
 
     authorize(
         Capability::OpenPreview,
         format!(
-            "Let {} show the preview of {} beside the editor",
+            "Let {} show the preview of {} in Zed",
             client_of(&raw),
             path.display()
         ),
         cx,
     )
     .await?;
+
+    // An open file keeps a hidden worktree alive, but until the buffer exists only this handle does.
+    let (project_path, _hidden_worktree) = match project_path {
+        Some(project_path) => (project_path, None),
+        None => {
+            let find = window
+                .update(cx, |_, _, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.project().update(cx, |project, cx| {
+                            project.find_or_create_worktree(&path, false, cx)
+                        })
+                    })
+                })
+                .map_err(|_| anyhow!("the window closed"))?;
+            let (worktree, relative) = find.await?;
+            let project_path = ProjectPath {
+                worktree_id: cx.update(|cx| worktree.read(cx).id()),
+                path: relative,
+            };
+            (project_path, Some(worktree))
+        }
+    };
 
     let open = window
         .update(cx, |_, window, cx| {
@@ -86,6 +122,48 @@ pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         .map_err(|_| anyhow!("the window closed"))?;
     let reused = open.await?;
     Ok(json!({ "opened": true, "reused": reused, "path": path }))
+}
+
+#[derive(Deserialize)]
+struct ShowPreviewParams {
+    title: String,
+    content: String,
+}
+
+/// Shows report text as a tab, for a program that should not write a file into the project.
+pub async fn show_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: ShowPreviewParams = serde_json::from_value(raw.clone())
+        .context("show_a2ui_preview needs a title and content")?;
+    ensure_not_denied(Capability::OpenPreview, cx).await?;
+    let (window, workspace) = cx
+        .update(pick_workspace)
+        .context("no project that thread control may use is open in Zed")?;
+
+    authorize(
+        Capability::OpenPreview,
+        format!(
+            "Let {} show a report titled \"{}\" in Zed",
+            client_of(&raw),
+            params.title.trim()
+        ),
+        cx,
+    )
+    .await?;
+
+    let reused = window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                a2ui_preview::inline_preview::show_inline_preview(
+                    workspace,
+                    &params.title,
+                    &params.content,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .map_err(|_| anyhow!("the window closed"))??;
+    Ok(json!({ "opened": true, "reused": reused, "title": params.title.trim() }))
 }
 
 fn ensure_a2ui_file(path: &Path) -> Result<()> {
@@ -99,6 +177,28 @@ fn ensure_a2ui_file(path: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The workspace a report with no project of its own is shown in: the active window's if
+/// thread control may use it, else the first that it may use.
+fn pick_workspace(cx: &mut App) -> Option<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
+    let active_window = cx.active_window();
+    let allowed: Vec<_> = local_workspaces(cx)
+        .into_iter()
+        .filter(|(_, workspace)| {
+            let project = workspace.read(cx).project().read(cx);
+            let folders: Vec<PathBuf> = project
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                .collect();
+            Policy::current(cx).includes(folders.iter().map(PathBuf::as_path))
+        })
+        .collect();
+    let active = allowed
+        .iter()
+        .find(|(window, _)| Some((*window).into()) == active_window)
+        .cloned();
+    active.or_else(|| allowed.into_iter().next())
 }
 
 /// Every workspace on this machine, with the window it is in. Remote projects are left
@@ -126,7 +226,7 @@ mod tests {
     use super::*;
     use a2ui_preview::preview_view::A2uiPreviewView;
     use fs::FakeFs;
-    use gpui::{FocusHandle, TestAppContext, UpdateGlobal as _, VisualTestContext};
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
     use project::Project;
     use settings::{
         SettingsStore, ThreadControlMode, ThreadControlPermission, ThreadControlPermissionsContent,
@@ -136,7 +236,6 @@ mod tests {
     struct Setup {
         cx: VisualTestContext,
         workspace: Entity<Workspace>,
-        notes_focus: FocusHandle,
     }
 
     /// A project at /project with a report and a focused notes editor, and files outside it.
@@ -150,6 +249,19 @@ mod tests {
         .await;
         fs.insert_tree("/outside", json!({ "secret.a2ui.jsonl": "" }))
             .await;
+        let scratch = paths::a2ui_scratch_dir();
+        fs.insert_tree(&scratch, json!({ "private.a2ui.jsonl": "" }))
+            .await;
+        fs.insert_tree(
+            scratch.with_file_name("a2ui-neighbour"),
+            json!({ "report.a2ui.jsonl": "" }),
+        )
+        .await;
+        fs.insert_symlink(
+            scratch.join("link.a2ui.jsonl"),
+            PathBuf::from("/outside/secret.a2ui.jsonl"),
+        )
+        .await;
         fs.insert_symlink(
             "/project/link.a2ui.jsonl",
             PathBuf::from("/outside/secret.a2ui.jsonl"),
@@ -180,14 +292,9 @@ mod tests {
                 .into_arc();
             workspace.open_path((worktree_id, notes), None, true, window, cx)
         });
-        let notes = open_notes.await.expect("the notes open");
-        let notes_focus = cx.update(|_, cx| notes.item_focus_handle(cx));
+        open_notes.await.expect("the notes open");
         cx.run_until_parked();
-        Setup {
-            cx,
-            workspace,
-            notes_focus,
-        }
+        Setup { cx, workspace }
     }
 
     fn set_thread_control(
@@ -229,6 +336,18 @@ mod tests {
         task.await
     }
 
+    async fn show(title: &str, content: &str, cx: &mut VisualTestContext) -> Result<Value> {
+        let params = json!({ "title": title, "content": content, "_client": "Claude" });
+        let task = cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                crate::thread_control::handle_request("show_a2ui_preview", params, &mut cx.clone())
+                    .await
+            })
+        });
+        cx.run_until_parked();
+        task.await
+    }
+
     fn preview_count(setup: &mut Setup) -> usize {
         let workspace = setup.workspace.clone();
         setup.cx.update(|_, cx| {
@@ -241,9 +360,16 @@ mod tests {
         })
     }
 
-    fn notes_focused(setup: &mut Setup) -> bool {
-        let focus = setup.notes_focus.clone();
-        setup.cx.update(|window, _| focus.is_focused(window))
+    fn preview_is_active_tab(setup: &mut Setup) -> bool {
+        let workspace = setup.workspace.clone();
+        setup.cx.update(|_, cx| {
+            workspace
+                .read(cx)
+                .active_pane()
+                .read(cx)
+                .active_item()
+                .is_some_and(|item| item.downcast::<A2uiPreviewView>().is_some())
+        })
     }
 
     #[gpui::test]
@@ -312,12 +438,10 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_preview_opens_beside_the_editor_once_without_taking_focus(
-        cx: &mut TestAppContext,
-    ) {
+    async fn test_open_preview_shows_over_the_editor_tab_once(cx: &mut TestAppContext) {
         let mut setup = setup(cx).await;
         set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
-        assert!(notes_focused(&mut setup));
+        assert!(!preview_is_active_tab(&mut setup));
         let pane_count = |setup: &mut Setup| {
             let workspace = setup.workspace.clone();
             setup.cx.update(|_, cx| workspace.read(cx).panes().len())
@@ -330,15 +454,14 @@ mod tests {
         assert_eq!(result["reused"], false);
         assert_eq!(result["path"], "/project/report.a2ui.jsonl");
         assert_eq!(preview_count(&mut setup), 1);
-        assert_eq!(pane_count(&mut setup), 2, "the preview opens to the side");
-        assert!(notes_focused(&mut setup), "the editor keeps focus");
+        assert_eq!(pane_count(&mut setup), 1, "the preview opens as a tab");
+        assert!(preview_is_active_tab(&mut setup));
 
         let result = open("/project/reports/../report.a2ui.jsonl", &mut setup.cx)
             .await
             .unwrap();
         assert_eq!(result["reused"], true);
         assert_eq!(preview_count(&mut setup), 1);
-        assert!(notes_focused(&mut setup));
         assert!(!setup.cx.has_pending_prompt(), "allow never asks");
     }
 
@@ -378,6 +501,142 @@ mod tests {
             error.to_string().contains("outside the projects"),
             "{error}"
         );
+        assert_eq!(preview_count(&mut setup), 0);
+    }
+
+    #[gpui::test]
+    async fn scenario_showing_a_report_opens_a_tab_and_showing_it_again_updates_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+
+        let result = show("Weekly", "", &mut setup.cx).await.unwrap();
+        assert_eq!(
+            result,
+            json!({ "opened": true, "reused": false, "title": "Weekly" })
+        );
+        assert_eq!(preview_count(&mut setup), 1);
+        assert!(preview_is_active_tab(&mut setup));
+
+        let result = show(" Weekly ", "", &mut setup.cx).await.unwrap();
+        assert_eq!(result["reused"], true);
+        assert_eq!(preview_count(&mut setup), 1);
+
+        let error = setup
+            .cx
+            .update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    crate::thread_control::handle_request(
+                        "show_a2ui_preview",
+                        json!({ "title": "Weekly" }),
+                        &mut cx.clone(),
+                    )
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("needs a title and content"),
+            "{error}"
+        );
+    }
+
+    #[gpui::test]
+    async fn scenario_showing_a_report_follows_the_open_preview_permission_and_the_project_limit(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+
+        set_thread_control(ThreadControlMode::ReadOnly, None, &[], &mut setup.cx);
+        let error = show("Weekly", "", &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error}");
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            None,
+            &["/elsewhere"],
+            &mut setup.cx,
+        );
+        let error = show("Weekly", "", &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("no project"), "{error}");
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            Some(ThreadControlPermission::Ask),
+            &[],
+            &mut setup.cx,
+        );
+        let task = {
+            let params = json!({ "title": "Weekly", "content": "", "_client": "Claude" });
+            setup.cx.update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    crate::thread_control::handle_request(
+                        "show_a2ui_preview",
+                        params,
+                        &mut cx.clone(),
+                    )
+                    .await
+                })
+            })
+        };
+        setup.cx.run_until_parked();
+        assert!(setup.cx.has_pending_prompt(), "ask shows a prompt in Zed");
+        setup.cx.simulate_prompt_answer("Deny");
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("you denied"), "{error}");
+        assert_eq!(preview_count(&mut setup), 0);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_report_in_the_scratch_folder_opens_though_no_project_holds_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let report = paths::a2ui_scratch_dir().join("private.a2ui.jsonl");
+        let report = report.to_str().expect("a UTF-8 path");
+
+        let result = open(report, &mut setup.cx).await.unwrap();
+        assert_eq!(result["opened"], true);
+        assert_eq!(result["reused"], false);
+        assert_eq!(preview_count(&mut setup), 1);
+        assert!(preview_is_active_tab(&mut setup));
+
+        let result = open(report, &mut setup.cx).await.unwrap();
+        assert_eq!(result["reused"], true);
+        assert_eq!(preview_count(&mut setup), 1);
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            None,
+            &["/elsewhere"],
+            &mut setup.cx,
+        );
+        let error = open(report, &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("no project"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_only_the_scratch_folder_itself_is_exempt_from_the_project_check(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let neighbour = paths::a2ui_scratch_dir()
+            .with_file_name("a2ui-neighbour")
+            .join("report.a2ui.jsonl");
+        let link = paths::a2ui_scratch_dir().join("link.a2ui.jsonl");
+
+        for path in [neighbour, link] {
+            let path = path.to_str().expect("a UTF-8 path");
+            let error = open(path, &mut setup.cx).await.unwrap_err();
+            assert!(
+                error.to_string().contains("not inside a project"),
+                "{path}: {error}"
+            );
+        }
         assert_eq!(preview_count(&mut setup), 0);
     }
 }

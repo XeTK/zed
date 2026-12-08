@@ -28,17 +28,16 @@ decides when the preview opens by itself:
 | Value | When the preview opens by itself |
 | --- | --- |
 | `off` | Never. Use the actions above. |
-| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens to the side and the editor keeps focus. |
-| `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens to the side. |
+| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens as the active tab of the editor's pane. |
+| `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens as a tab. |
 
 ```json
 { "a2ui_preview": { "auto_open": "on_create" } }
 ```
 
-- The first preview opens in a pane beside the editor. Later ones, from auto-open or from an
-  agent, open as tabs in a pane that already shows a preview, so several reports do not split
-  the window into narrow panes. If no file is open in the editor pane, the preview opens in it
-  instead of beside it.
+- Auto-open and an agent never split the window. A preview joins a pane that already shows
+  one; otherwise it opens as a tab in the editor's own pane, so several reports do not turn
+  into narrow side-by-side panes.
 - Each file auto-opens at most once per session. If you close its preview, it stays closed
   until the file is deleted and created again.
 - A burst of new reports, such as twenty written at once, opens three previews. The rest are
@@ -52,7 +51,7 @@ decides when the preview opens by itself:
 
 An agent connected through `zed --mcp` can choose when to show a report, for example once it
 has finished writing it, by calling the `open_a2ui_preview` tool with the report's absolute
-path. The preview opens beside the editor without taking focus. If it is already open, that
+path. The preview opens as the active tab of the editor's pane. If it is already open, that
 tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool> }`.
 
 - It needs `agent.thread_control` set to `read_write`. Its permission,
@@ -65,6 +64,24 @@ tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool
 ```json
 { "agent": { "thread_control": "read_write", "thread_control_permissions": { "open_preview": "allow" } } }
 ```
+
+### Without writing into the project
+
+The `show_a2ui_preview` tool takes `title` and `content` (the report as A2UI JSONL, at most
+2 MiB) and opens it as the active tab of the editor pane, so nothing is written into the project. Calling it again with
+the same title replaces that tab's text, so an agent can update a report in place. The tab
+has no file behind it: it is gone when you close it or quit Zed, and it cannot be reopened.
+It uses the same permission, `open_preview`, as `open_a2ui_preview`, and opens in the active
+window's project, limited by `agent.thread_control_projects` when that is set. It returns
+`{ "opened": true, "reused": <bool>, "title": "<title>" }`.
+
+To keep a report as a file but outside the project, write it to Zed's scratch folder and pass
+its path to `open_a2ui_preview`. The folder is `a2ui` inside Zed's cache folder
+(`~/Library/Caches/Zed/a2ui` on macOS, `~/.cache/zed/a2ui` on Linux), and the tool's
+description gives the exact path. The project checks are skipped for that one folder only.
+Symlinks and `..` are resolved first, so a link out of the scratch folder is judged by where
+it points. The preview opens through a hidden worktree, so it still updates as the file
+changes.
 
 ## File format
 
