@@ -1,7 +1,7 @@
 Feature: Opening the preview of an agent's report by itself
   With the "a2ui_preview.auto_open" setting, a ".a2ui.jsonl" report that an agent
   writes into the project shows its preview without anyone asking for it. The
-  preview opens as a tab in the editor pane, and the editor keeps focus.
+  preview opens as the active tab of the editor pane, and never splits the window.
 
   Scenario: Creating a report opens its preview
     Given a project open with auto_open set to "on_create"
@@ -33,10 +33,11 @@ Feature: Opening the preview of an agent's report by itself
     When twenty reports are created at once
     Then three previews are opened and the rest are logged
 
-  Scenario: Auto open does not move focus
-    Given a project open with an editor focused
+  Scenario: Auto open shows the preview over the editor tab
+    Given a project open with an editor in its pane
     When a "report.a2ui.jsonl" file is created in the project
-    Then the focused editor stays active
+    Then the preview is the active tab of that pane
+    And that pane is still the active pane
 
   Scenario: A closed preview stays closed until the file is created again
     Given a report whose preview was closed
@@ -45,11 +46,11 @@ Feature: Opening the preview of an agent's report by itself
     When the report is deleted and created again
     Then its preview opens as a tab in the editor pane
 
-  Scenario: A preview opened by path keeps focus in the editor
-    Given a project open with an editor focused and a "report.a2ui.jsonl" file
+  Scenario: A preview opened by path shows over the editor tab
+    Given a project open with an editor in its pane and a "report.a2ui.jsonl" file
     When another part of Zed opens the report's preview by its path
     Then its preview opens as a tab in the editor pane
-    And the focused editor stays active
+    And the preview is the active tab of that pane
 
   Scenario: Opening a preview by path again reuses its tab
     Given a report whose preview was opened by its path

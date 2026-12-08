@@ -28,7 +28,7 @@ decides when the preview opens by itself:
 | Value | When the preview opens by itself |
 | --- | --- |
 | `off` | Never. Use the actions above. |
-| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens as a tab and the editor keeps focus. |
+| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens as the active tab of the editor's pane. |
 | `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens as a tab. |
 
 ```json
@@ -51,7 +51,7 @@ decides when the preview opens by itself:
 
 An agent connected through `zed --mcp` can choose when to show a report, for example once it
 has finished writing it, by calling the `open_a2ui_preview` tool with the report's absolute
-path. The preview opens as a tab without taking focus. If it is already open, that
+path. The preview opens as the active tab of the editor's pane. If it is already open, that
 tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool> }`.
 
 - It needs `agent.thread_control` set to `read_write`. Its permission,

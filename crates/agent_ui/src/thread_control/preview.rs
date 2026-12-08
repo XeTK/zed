@@ -126,7 +126,7 @@ mod tests {
     use super::*;
     use a2ui_preview::preview_view::A2uiPreviewView;
     use fs::FakeFs;
-    use gpui::{FocusHandle, TestAppContext, UpdateGlobal as _, VisualTestContext};
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
     use project::Project;
     use settings::{
         SettingsStore, ThreadControlMode, ThreadControlPermission, ThreadControlPermissionsContent,
@@ -136,7 +136,6 @@ mod tests {
     struct Setup {
         cx: VisualTestContext,
         workspace: Entity<Workspace>,
-        notes_focus: FocusHandle,
     }
 
     /// A project at /project with a report and a focused notes editor, and files outside it.
@@ -180,14 +179,9 @@ mod tests {
                 .into_arc();
             workspace.open_path((worktree_id, notes), None, true, window, cx)
         });
-        let notes = open_notes.await.expect("the notes open");
-        let notes_focus = cx.update(|_, cx| notes.item_focus_handle(cx));
+        open_notes.await.expect("the notes open");
         cx.run_until_parked();
-        Setup {
-            cx,
-            workspace,
-            notes_focus,
-        }
+        Setup { cx, workspace }
     }
 
     fn set_thread_control(
@@ -241,9 +235,16 @@ mod tests {
         })
     }
 
-    fn notes_focused(setup: &mut Setup) -> bool {
-        let focus = setup.notes_focus.clone();
-        setup.cx.update(|window, _| focus.is_focused(window))
+    fn preview_is_active_tab(setup: &mut Setup) -> bool {
+        let workspace = setup.workspace.clone();
+        setup.cx.update(|_, cx| {
+            workspace
+                .read(cx)
+                .active_pane()
+                .read(cx)
+                .active_item()
+                .is_some_and(|item| item.downcast::<A2uiPreviewView>().is_some())
+        })
     }
 
     #[gpui::test]
@@ -312,10 +313,10 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_preview_opens_as_a_tab_once_without_taking_focus(cx: &mut TestAppContext) {
+    async fn test_open_preview_shows_over_the_editor_tab_once(cx: &mut TestAppContext) {
         let mut setup = setup(cx).await;
         set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
-        assert!(notes_focused(&mut setup));
+        assert!(!preview_is_active_tab(&mut setup));
         let pane_count = |setup: &mut Setup| {
             let workspace = setup.workspace.clone();
             setup.cx.update(|_, cx| workspace.read(cx).panes().len())
@@ -329,14 +330,13 @@ mod tests {
         assert_eq!(result["path"], "/project/report.a2ui.jsonl");
         assert_eq!(preview_count(&mut setup), 1);
         assert_eq!(pane_count(&mut setup), 1, "the preview opens as a tab");
-        assert!(notes_focused(&mut setup), "the editor keeps focus");
+        assert!(preview_is_active_tab(&mut setup));
 
         let result = open("/project/reports/../report.a2ui.jsonl", &mut setup.cx)
             .await
             .unwrap();
         assert_eq!(result["reused"], true);
         assert_eq!(preview_count(&mut setup), 1);
-        assert!(notes_focused(&mut setup));
         assert!(!setup.cx.has_pending_prompt(), "allow never asks");
     }
 
