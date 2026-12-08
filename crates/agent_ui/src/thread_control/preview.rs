@@ -88,6 +88,66 @@ pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     Ok(json!({ "opened": true, "reused": reused, "path": path }))
 }
 
+#[derive(Deserialize)]
+struct ShowPreviewParams {
+    title: String,
+    content: String,
+}
+
+/// Shows report text as a tab, for a program that should not write a file into the project.
+pub async fn show_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: ShowPreviewParams = serde_json::from_value(raw.clone())
+        .context("show_a2ui_preview needs a title and content")?;
+    ensure_not_denied(Capability::OpenPreview, cx).await?;
+    let (window, workspace) = cx
+        .update(|cx| {
+            let active_window = cx.active_window();
+            let allowed: Vec<_> = local_workspaces(cx)
+                .into_iter()
+                .filter(|(_, workspace)| {
+                    let project = workspace.read(cx).project().read(cx);
+                    let folders: Vec<PathBuf> = project
+                        .visible_worktrees(cx)
+                        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                        .collect();
+                    Policy::current(cx).includes(folders.iter().map(PathBuf::as_path))
+                })
+                .collect();
+            let active = allowed
+                .iter()
+                .find(|(window, _)| Some((*window).into()) == active_window)
+                .cloned();
+            active.or_else(|| allowed.into_iter().next())
+        })
+        .context("no project that thread control may use is open in Zed")?;
+
+    authorize(
+        Capability::OpenPreview,
+        format!(
+            "Let {} show a report titled \"{}\" in Zed",
+            client_of(&raw),
+            params.title.trim()
+        ),
+        cx,
+    )
+    .await?;
+
+    let reused = window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                a2ui_preview::inline_preview::show_inline_preview(
+                    workspace,
+                    &params.title,
+                    &params.content,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .map_err(|_| anyhow!("the window closed"))??;
+    Ok(json!({ "opened": true, "reused": reused, "title": params.title.trim() }))
+}
+
 fn ensure_a2ui_file(path: &Path) -> Result<()> {
     let is_report = path
         .file_name()
@@ -219,6 +279,18 @@ mod tests {
 
     async fn open(path: &str, cx: &mut VisualTestContext) -> Result<Value> {
         let task = start_open(path, cx);
+        cx.run_until_parked();
+        task.await
+    }
+
+    async fn show(title: &str, content: &str, cx: &mut VisualTestContext) -> Result<Value> {
+        let params = json!({ "title": title, "content": content, "_client": "Claude" });
+        let task = cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                crate::thread_control::handle_request("show_a2ui_preview", params, &mut cx.clone())
+                    .await
+            })
+        });
         cx.run_until_parked();
         task.await
     }
@@ -376,6 +448,91 @@ mod tests {
             error.to_string().contains("outside the projects"),
             "{error}"
         );
+        assert_eq!(preview_count(&mut setup), 0);
+    }
+
+    #[gpui::test]
+    async fn scenario_showing_a_report_opens_a_tab_and_showing_it_again_updates_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+
+        let result = show("Weekly", "", &mut setup.cx).await.unwrap();
+        assert_eq!(
+            result,
+            json!({ "opened": true, "reused": false, "title": "Weekly" })
+        );
+        assert_eq!(preview_count(&mut setup), 1);
+        assert!(preview_is_active_tab(&mut setup));
+
+        let result = show(" Weekly ", "", &mut setup.cx).await.unwrap();
+        assert_eq!(result["reused"], true);
+        assert_eq!(preview_count(&mut setup), 1);
+
+        let error = setup
+            .cx
+            .update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    crate::thread_control::handle_request(
+                        "show_a2ui_preview",
+                        json!({ "title": "Weekly" }),
+                        &mut cx.clone(),
+                    )
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("needs a title and content"),
+            "{error}"
+        );
+    }
+
+    #[gpui::test]
+    async fn scenario_showing_a_report_follows_the_open_preview_permission_and_the_project_limit(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+
+        set_thread_control(ThreadControlMode::ReadOnly, None, &[], &mut setup.cx);
+        let error = show("Weekly", "", &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error}");
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            None,
+            &["/elsewhere"],
+            &mut setup.cx,
+        );
+        let error = show("Weekly", "", &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("no project"), "{error}");
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            Some(ThreadControlPermission::Ask),
+            &[],
+            &mut setup.cx,
+        );
+        let task = {
+            let params = json!({ "title": "Weekly", "content": "", "_client": "Claude" });
+            setup.cx.update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    crate::thread_control::handle_request(
+                        "show_a2ui_preview",
+                        params,
+                        &mut cx.clone(),
+                    )
+                    .await
+                })
+            })
+        };
+        setup.cx.run_until_parked();
+        assert!(setup.cx.has_pending_prompt(), "ask shows a prompt in Zed");
+        setup.cx.simulate_prompt_answer("Deny");
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("you denied"), "{error}");
         assert_eq!(preview_count(&mut setup), 0);
     }
 }

@@ -274,6 +274,7 @@ pub(crate) async fn handle_request(
         "archive_thread" => actions::archive_thread(params, cx).await,
         "rename_thread" => actions::rename_thread(params, cx).await,
         "open_a2ui_preview" => preview::open_a2ui_preview(params, cx).await,
+        "show_a2ui_preview" => preview::show_a2ui_preview(params, cx).await,
         other => Err(anyhow!("unknown method {other:?}")),
     }
 }

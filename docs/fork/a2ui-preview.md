@@ -65,6 +65,16 @@ tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool
 { "agent": { "thread_control": "read_write", "thread_control_permissions": { "open_preview": "allow" } } }
 ```
 
+### Without writing a file
+
+The `show_a2ui_preview` tool takes `title` and `content` (the report as A2UI JSONL, at most
+2 MiB) and opens it as the active tab of the editor pane, so nothing is written into the project. Calling it again with
+the same title replaces that tab's text, so an agent can update a report in place. The tab
+has no file behind it: it is gone when you close it or quit Zed, and it cannot be reopened.
+It uses the same permission, `open_preview`, as `open_a2ui_preview`, and opens in the active
+window's project, limited by `agent.thread_control_projects` when that is set. It returns
+`{ "opened": true, "reused": <bool>, "title": "<title>" }`.
+
 ## File format
 
 Each line is one JSON object. Blank lines are skipped. Line numbers in error messages
