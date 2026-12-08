@@ -1,4 +1,4 @@
-//! Showing an A2UI report beside the editor, for a program that has just written one.
+//! Showing an A2UI report as a tab in Zed, for a program that has just written one.
 
 use super::actions::client_of;
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
@@ -69,7 +69,7 @@ pub async fn open_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     authorize(
         Capability::OpenPreview,
         format!(
-            "Let {} show the preview of {} beside the editor",
+            "Let {} show the preview of {} in Zed",
             client_of(&raw),
             path.display()
         ),
@@ -312,9 +312,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_preview_opens_beside_the_editor_once_without_taking_focus(
-        cx: &mut TestAppContext,
-    ) {
+    async fn test_open_preview_opens_as_a_tab_once_without_taking_focus(cx: &mut TestAppContext) {
         let mut setup = setup(cx).await;
         set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
         assert!(notes_focused(&mut setup));
@@ -330,7 +328,7 @@ mod tests {
         assert_eq!(result["reused"], false);
         assert_eq!(result["path"], "/project/report.a2ui.jsonl");
         assert_eq!(preview_count(&mut setup), 1);
-        assert_eq!(pane_count(&mut setup), 2, "the preview opens to the side");
+        assert_eq!(pane_count(&mut setup), 1, "the preview opens as a tab");
         assert!(notes_focused(&mut setup), "the editor keeps focus");
 
         let result = open("/project/reports/../report.a2ui.jsonl", &mut setup.cx)
