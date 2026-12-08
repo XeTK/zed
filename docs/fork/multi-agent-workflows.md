@@ -48,6 +48,19 @@ With `agent.thread_control` on, the `zed-threads` MCP server offers:
   `kind` is `thread` or `subagent`. It is read-only and follows
   `agent.thread_control_projects` like the other read tools.
 
+## Turning on `create_thread`
+
+The Zed Agent's `create_thread` tool is behind the `create-thread-tool`
+feature flag, off by default. This fork honours flag overrides in every build,
+so turn it on in `settings.json`:
+
+```json
+"feature_flags": { "create-thread-tool": "on" }
+```
+
+or on the Settings Editor's **Feature Flags** page. Without it, agents can
+only use `spawn_agent`, and graphs show those subagents but no child threads.
+
 ## Limits
 
 - Only threads started with `create_thread` are linked. Threads started by
