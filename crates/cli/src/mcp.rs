@@ -312,7 +312,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "open_a2ui_preview",
-            "description": "Show the preview of an A2UI report (a file ending in .a2ui.jsonl) as the active tab of the editor pane in Zed, without splitting the window, for example once you have finished writing it. The file must be inside a project that is open in Zed. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.",
+            "description": format!("Show the preview of an A2UI report (a file ending in .a2ui.jsonl) as the active tab of the editor pane in Zed, without splitting the window, for example once you have finished writing it. The file must be inside a project that is open in Zed, or in {}, which is for reports that should not go into a project. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.", paths::a2ui_scratch_dir().display()),
             "inputSchema": {
                 "type": "object",
                 "properties": {
