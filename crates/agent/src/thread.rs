@@ -3997,6 +3997,7 @@ impl Thread {
                     tool_name: tool_use.name,
                     is_error: true,
                     output: None,
+                    loaded_tools: Vec::new(),
                 },
             )));
         };
@@ -4016,6 +4017,7 @@ impl Thread {
                         tool_name: tool_use.name,
                         is_error: true,
                         output: None,
+                        loaded_tools: Vec::new(),
                     },
                 )));
             }
@@ -4106,6 +4108,7 @@ impl Thread {
                         "workspace has become restricted",
                     ))],
                     output: None,
+                    loaded_tools: Vec::new(),
                 },
             ));
         }
@@ -4176,6 +4179,7 @@ impl Thread {
                     is_error,
                     content: output.llm_output,
                     output: Some(output.raw_output),
+                    loaded_tools: Vec::new(),
                 },
             )
         })
@@ -4220,6 +4224,7 @@ impl Thread {
                     tool_name: tool_use.name,
                     is_error: true,
                     output: None,
+                    loaded_tools: Vec::new(),
                 },
             )));
         };
@@ -4519,6 +4524,7 @@ impl Thread {
                             TOOL_CANCELED_MESSAGE.into(),
                         )],
                         output: None,
+                        loaded_tools: Vec::new(),
                     },
                 );
             }
@@ -7926,6 +7932,7 @@ mod tests {
                 "tool result",
             ))],
             output: Some(json!("raw tool result")),
+            loaded_tools: Vec::new(),
         };
         let messages = [
             user_text_message(ClientUserMessageId::new(), "old task"),
@@ -10226,6 +10233,7 @@ mod tests {
                             LanguageModelToolResultContent::Text("after".into()),
                         ],
                         output: Some(json!("raw output")),
+                        loaded_tools: Vec::new(),
                     },
                 );
                 tool_results.insert(
@@ -10236,6 +10244,7 @@ mod tests {
                         is_error: false,
                         content: vec![LanguageModelToolResultContent::Image(image.clone())],
                         output: Some(json!("raw output")),
+                        loaded_tools: Vec::new(),
                     },
                 );
 
