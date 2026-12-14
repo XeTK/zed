@@ -12,6 +12,7 @@ pub mod lexer;
 pub mod library;
 pub mod parser;
 pub mod source;
+pub mod streaming;
 pub mod summary;
 pub mod value;
 
