@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::{BinaryOp, Expr, Program, Statement, UnaryOp};
 use crate::builtins::call_builtin;
 use crate::coerce::{is_truthy, loosely_equal, to_display_string, to_number};
-use crate::library::Library;
+use serde_json::Value as Json;
+
+use crate::library::{Callable, Library, enum_values, value_from_json};
 use crate::value::{ComponentValue, Value};
 
 /// A custom function's implementation. It receives its arguments keyed by the
@@ -416,9 +418,55 @@ impl<'a> Evaluator<'a> {
             component: Some(component.to_string()).filter(|name| !name.is_empty()),
             path: Some(path.to_string()).filter(|path| !path.is_empty()),
             message,
-            hint: None,
+            hint: self.hint(code, component),
             warning: false,
         });
+    }
+
+    /// A short signature, or the available names for an unknown one (spec section 8.3).
+    fn hint(&self, code: ErrorCode, name: &str) -> Option<String> {
+        let library = self.library;
+        let sorted = |names: Vec<&str>| {
+            let mut names = names;
+            names.sort_unstable();
+            names.join(", ")
+        };
+        match code {
+            ErrorCode::UnknownComponent => Some(format!(
+                "Available components: {}",
+                sorted(library.components.keys().map(String::as_str).collect())
+            )),
+            ErrorCode::UnknownFunction => {
+                let mut names: Vec<&str> = BUILTIN_FUNCTIONS.to_vec();
+                names.extend(library.functions.keys().map(String::as_str));
+                names.extend(library.actions.keys().map(String::as_str));
+                Some(format!("Available functions: {}", sorted(names)))
+            }
+            ErrorCode::MissingRequired
+            | ErrorCode::NullRequired
+            | ErrorCode::TypeMismatch
+            | ErrorCode::ExcessArgs => {
+                let params = match library.components.get(name) {
+                    Some(component) => &component.props,
+                    None => {
+                        &library
+                            .functions
+                            .get(name)
+                            .or_else(|| library.actions.get(name))?
+                            .params
+                    }
+                };
+                let params: Vec<String> = params
+                    .iter()
+                    .map(|param| format!("{}{}", param.name, if param.required { "*" } else { "" }))
+                    .collect();
+                Some(format!(
+                    "Signature: {name}({}). * marks required",
+                    params.join(", ")
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn in_statement<T>(&mut self, name: &str, evaluate: impl FnOnce(&mut Self) -> T) -> T {
@@ -652,18 +700,218 @@ impl<'a> Evaluator<'a> {
             return Some(component_value(name, BTreeMap::new()));
         };
         let mut props = BTreeMap::new();
+        let mut null_required = Vec::new();
+        let mut drop_component = false;
         for (param, arg) in definition.props.iter().zip(args) {
-            let value = if checked {
-                self.value_node(arg, scope)
-                    .map_or(Value::Null, Node::into_value)
-            } else {
-                self.computed(arg, scope)
-            };
-            if value != Value::Null {
-                props.insert(param.name.clone(), value);
+            if !checked {
+                props.insert(param.name.clone(), self.computed(arg, scope));
+                continue;
+            }
+            // An unresolved reference or a dropped component is null here.
+            let node = self
+                .value_node(arg, scope)
+                .unwrap_or(Node::Data(Value::Null));
+            if param.required && node == Node::Data(Value::Null) {
+                null_required.push(param);
+            }
+            let path = format!("/{}", param.name);
+            let mut issues = Vec::new();
+            match validate(library, node, &param.schema, &path, &mut issues) {
+                Some(node) => {
+                    props.insert(param.name.clone(), node.into_value());
+                }
+                None => match (&param.default, param.required) {
+                    (Some(default), _) => {
+                        props.insert(param.name.clone(), default.clone());
+                    }
+                    (None, true) => drop_component = true,
+                    (None, false) => {}
+                },
+            }
+            self.report_issues(name, issues);
+        }
+        if checked {
+            if args.len() > definition.props.len() {
+                let message = format!(
+                    "{name} takes {} arguments, got {}",
+                    definition.props.len(),
+                    args.len()
+                );
+                self.report(ErrorCode::ExcessArgs, name, "", message);
+            }
+            let mut unfilled = Vec::new();
+            for (index, param) in definition.props.iter().enumerate() {
+                let code = if index >= args.len() {
+                    ErrorCode::MissingRequired
+                } else if null_required.contains(&param) {
+                    ErrorCode::NullRequired
+                } else {
+                    continue;
+                };
+                match &param.default {
+                    Some(default) => {
+                        props.insert(param.name.clone(), default.clone());
+                    }
+                    None if param.required => unfilled.push((param, code)),
+                    None => {}
+                }
+            }
+            for (param, code) in &unfilled {
+                let path = format!("/{}", param.name);
+                let message = format!("required field \"{path}\" is missing or null");
+                self.report(*code, name, &path, message);
+            }
+            if drop_component || !unfilled.is_empty() {
+                return None;
             }
         }
+        props.retain(|_, value| *value != Value::Null);
         Some(component_value(name, props))
+    }
+
+    fn report_issues(&mut self, component: &str, issues: Vec<Issue>) {
+        for issue in issues {
+            self.report(issue.code, component, &issue.path, issue.message);
+        }
+    }
+
+    /// Checks the arguments of a custom function or action against its params
+    /// (spec section 3.6). `None` means the call does nothing.
+    fn call_arguments(
+        &mut self,
+        callable: &Callable,
+        args: &[Expr],
+        scope: &[(String, Value)],
+        is_action: bool,
+    ) -> Option<BTreeMap<String, Value>> {
+        let name = callable.name.as_str();
+        if args.len() > callable.params.len() {
+            let message = format!(
+                "@{name} takes {} arguments, got {}",
+                callable.params.len(),
+                args.len()
+            );
+            self.report(ErrorCode::ExcessArgs, name, "", message);
+        }
+        let errors_before = self.errors.len();
+        let mut named = BTreeMap::new();
+        let mut invalid = false;
+        for (index, param) in callable.params.iter().enumerate() {
+            let arg = args.get(index);
+            // Literal arguments are checked when parsing, the others when the call runs.
+            let literal = arg.is_none_or(|arg| self.is_literal(arg, &mut Vec::new()));
+            let value = arg.map_or(Value::Null, |arg| self.computed(arg, scope));
+            let path = format!("/{}", param.name);
+            if value == Value::Null {
+                if let Some(default) = &param.default {
+                    named.insert(param.name.clone(), default.clone());
+                } else if param.required {
+                    if literal {
+                        let code = if arg.is_some() {
+                            ErrorCode::NullRequired
+                        } else {
+                            ErrorCode::MissingRequired
+                        };
+                        let message = format!("required field \"{path}\" is missing or null");
+                        self.report(code, name, &path, message);
+                    }
+                    invalid = true;
+                }
+                continue;
+            }
+            let mut issues = Vec::new();
+            match validate(
+                self.library,
+                Node::data(value),
+                &param.schema,
+                &path,
+                &mut issues,
+            ) {
+                Some(node) => {
+                    named.insert(param.name.clone(), node.into_value());
+                }
+                None => match (&param.default, param.required) {
+                    (Some(default), _) => {
+                        named.insert(param.name.clone(), default.clone());
+                    }
+                    (None, true) => invalid = true,
+                    (None, false) => {}
+                },
+            }
+            if literal {
+                self.report_issues(name, issues);
+            } else if !issues.is_empty() {
+                let message = issues
+                    .iter()
+                    .map(|issue| issue.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                self.report(ErrorCode::RuntimeError, name, &path, message);
+            }
+        }
+        // An action never runs with a value the model did not write.
+        if is_action && self.errors.len() > errors_before {
+            invalid = true;
+        }
+        if invalid { None } else { Some(named) }
+    }
+
+    /// Made only of literals, arrays, objects, and references to them.
+    fn is_literal(&self, expr: &Expr, seen: &mut Vec<String>) -> bool {
+        match expr {
+            Expr::Null | Expr::Bool(_) | Expr::Number(_) | Expr::String(_) => true,
+            Expr::Array(_) | Expr::Object(_) => children(expr)
+                .into_iter()
+                .all(|child| self.is_literal(child, seen)),
+            Expr::Reference(name) => {
+                if seen.contains(name) || self.visiting.contains(name) {
+                    return false;
+                }
+                seen.push(name.clone());
+                self.statements.get(name.as_str()).is_some_and(|statement| {
+                    kind_of(statement) == Kind::Value && self.is_literal(&statement.value, seen)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn call_function(
+        &mut self,
+        callable: &Callable,
+        args: &[Expr],
+        scope: &[(String, Value)],
+    ) -> Value {
+        let name = callable.name.as_str();
+        let Some(named) = self.call_arguments(callable, args, scope, false) else {
+            return Value::Null;
+        };
+        let result = match self.functions.get(name) {
+            Some(function) => function(&named),
+            None => Err(format!("@{name} has no implementation")),
+        };
+        let message = match result {
+            Ok(value) => {
+                let Some(returns) = &callable.returns else {
+                    return value;
+                };
+                let mut issues = Vec::new();
+                let checked = validate(
+                    self.library,
+                    Node::data(value.clone()),
+                    returns,
+                    "",
+                    &mut issues,
+                );
+                if checked.is_some() && issues.is_empty() {
+                    return value;
+                }
+                format!("@{name} returned a value that does not match its returns schema")
+            }
+            Err(message) => message,
+        };
+        self.report(ErrorCode::RuntimeError, name, "", message);
+        Value::Null
     }
 
     /// An `@` call, or `Action(...)`.
@@ -680,14 +928,9 @@ impl<'a> Evaluator<'a> {
             // shortcut: a built-in the stand-in table lacks is null; #268 fills the table.
             return call_builtin(name, &values).unwrap_or(Value::Null);
         }
-        let (functions, library) = (self.functions, self.library);
-        if let (Some(function), Some(callable)) = (functions.get(name), library.functions.get(name))
-        {
-            let mut named = BTreeMap::new();
-            for (param, arg) in callable.params.iter().zip(args) {
-                named.insert(param.name.clone(), self.computed(arg, scope));
-            }
-            return function(&named).unwrap_or(Value::Null);
+        let library = self.library;
+        if let Some(callable) = library.functions.get(name) {
+            return self.call_function(callable, args, scope);
         }
         let message = format!("Unknown function @{name}");
         self.report(ErrorCode::UnknownFunction, name, "", message);
@@ -722,6 +965,200 @@ impl<'a> Evaluator<'a> {
             inner.pop();
         }
         Value::Array(results)
+    }
+}
+
+impl Node {
+    /// A runtime value, checked like a literal: function arguments and results.
+    fn data(value: Value) -> Node {
+        match value {
+            Value::Array(items) => Node::List(items.into_iter().map(Node::data).collect()),
+            Value::Object(map) => Node::Map(
+                map.into_iter()
+                    .map(|(key, value)| (key, Node::data(value)))
+                    .collect(),
+            ),
+            value => Node::Data(value),
+        }
+    }
+}
+
+struct Issue {
+    code: ErrorCode,
+    path: String,
+    message: String,
+}
+
+fn mismatch(issues: &mut Vec<Issue>, path: &str, expected: &str) -> Option<Node> {
+    issues.push(Issue {
+        code: ErrorCode::TypeMismatch,
+        path: path.to_string(),
+        message: format!("field \"{path}\" expects {expected}"),
+    });
+    None
+}
+
+fn is_composite(schema: &Json) -> bool {
+    ["$ref", "anyOf", "oneOf", "allOf"]
+        .iter()
+        .any(|key| schema.get(key).is_some())
+}
+
+/// Checks a value in a value position against its schema (spec sections 8.2
+/// and 8.4), reporting every violation. `None` means the value is invalid.
+/// Invalid array items are left out, and an invalid object field takes its
+/// default, is left out, or makes the object invalid when it is required.
+// Follows `validateSchemaValue` in the reference's `parser/validation.ts`.
+fn validate(
+    library: &Library,
+    node: Node,
+    schema: &Json,
+    path: &str,
+    issues: &mut Vec<Issue>,
+) -> Option<Node> {
+    if !schema.is_object() {
+        return Some(node);
+    }
+    let leaf_type = schema.get("type").and_then(Json::as_str);
+    match &node {
+        Node::Dynamic(_) | Node::Data(Value::Null) => return Some(node),
+        Node::Data(Value::Component(_) | Value::Action(_) | Value::Binding(_)) => {
+            // Only the position of a component is checked here: its own props already were.
+            let data_slot =
+                !is_composite(schema) && (leaf_type.is_some() || enum_values(schema).is_some());
+            return if data_slot {
+                mismatch(issues, path, leaf_type.unwrap_or("a literal value"))
+            } else {
+                Some(node)
+            };
+        }
+        _ => {}
+    }
+    if is_composite(schema) {
+        return if library.is_component_slot(schema) {
+            mismatch(issues, path, "a component")
+        } else {
+            Some(node)
+        };
+    }
+    match (leaf_type, node) {
+        (Some("array"), Node::List(items)) => {
+            let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) else {
+                return Some(Node::List(items));
+            };
+            let items = items
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    validate(
+                        library,
+                        item,
+                        item_schema,
+                        &format!("{path}/{index}"),
+                        issues,
+                    )
+                })
+                .collect();
+            Some(Node::List(items))
+        }
+        (Some("array"), _) => mismatch(issues, path, "array"),
+        (Some("object"), Node::Map(entries)) => {
+            validate_object(library, entries, schema, path, issues)
+        }
+        (Some("object"), _) => mismatch(issues, path, "object"),
+        (_, node) => {
+            if let Some(allowed) = enum_values(schema) {
+                if let Node::Data(value @ (Value::String(_) | Value::Number(_) | Value::Bool(_))) =
+                    &node
+                    && !allowed.contains(value)
+                {
+                    return mismatch(issues, path, "one of its enum values");
+                }
+                return Some(node);
+            }
+            let matches = match (leaf_type, &node) {
+                (Some("string"), Node::Data(Value::String(_)))
+                | (Some("number" | "integer"), Node::Data(Value::Number(_)))
+                | (Some("boolean"), Node::Data(Value::Bool(_))) => true,
+                (Some("string" | "number" | "integer" | "boolean"), _) => false,
+                _ => true,
+            };
+            if matches {
+                Some(node)
+            } else {
+                mismatch(issues, path, leaf_type.unwrap_or_default())
+            }
+        }
+    }
+}
+
+fn validate_object(
+    library: &Library,
+    mut entries: Vec<(String, Node)>,
+    schema: &Json,
+    path: &str,
+    issues: &mut Vec<Issue>,
+) -> Option<Node> {
+    let properties = schema.get("properties").and_then(Json::as_object);
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Json::as_array)
+        .map(|names| names.iter().filter_map(Json::as_str).collect())
+        .unwrap_or_default();
+    let default_of = |key: &str| {
+        properties
+            .and_then(|properties| properties.get(key))
+            .and_then(|property| property.get("default"))
+            .map(|default| Node::data(value_from_json(default)))
+    };
+    let mut invalid = false;
+    for key in &required {
+        let position = entries.iter().position(|(existing, _)| existing == key);
+        let present = position.is_some();
+        let null = position
+            .and_then(|position| entries.get(position))
+            .is_none_or(|(_, node)| *node == Node::Data(Value::Null));
+        if !null {
+            continue;
+        }
+        if let Some(default) = default_of(key) {
+            entries.retain(|(existing, _)| existing != key);
+            entries.push((key.to_string(), default));
+            continue;
+        }
+        let code = if present {
+            ErrorCode::NullRequired
+        } else {
+            ErrorCode::MissingRequired
+        };
+        let field = format!("{path}/{key}");
+        let message = format!("required field \"{field}\" is missing or null");
+        issues.push(Issue {
+            code,
+            path: field,
+            message,
+        });
+        invalid = true;
+    }
+    let mut checked = Vec::new();
+    for (key, node) in entries {
+        let Some(property) = properties.and_then(|properties| properties.get(&key)) else {
+            checked.push((key, node));
+            continue;
+        };
+        match validate(library, node, property, &format!("{path}/{key}"), issues) {
+            Some(node) => checked.push((key, node)),
+            None => match default_of(&key) {
+                Some(default) => checked.push((key, default)),
+                None if required.contains(&key.as_str()) => invalid = true,
+                None => {}
+            },
+        }
+    }
+    if invalid {
+        None
+    } else {
+        Some(Node::Map(checked))
     }
 }
 
@@ -1210,5 +1647,278 @@ pub(crate) mod tests {
         assert_eq!(children.len(), 3);
         assert_eq!(children[1], Value::Null);
         assert_eq!(evaluation.unresolved, ["missing"]);
+    }
+
+    fn stack(children: Vec<Expr>) -> Expr {
+        call("Stack", vec![Expr::Array(children)])
+    }
+
+    fn children_of(evaluation: &Evaluation) -> Vec<Value> {
+        let root = evaluation.root.as_ref().expect("renders");
+        match props(root).get("children") {
+            Some(Value::Array(children)) => children.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn required_props_and_error_objects() {
+        let evaluation = run(vec![
+            (
+                "root",
+                stack(vec![
+                    call("Text", vec![text("a")]),
+                    reference("chart"),
+                    reference("bad"),
+                ]),
+            ),
+            ("chart", call("Metric", vec![text("Revenue")])),
+            ("bad", call("Text", vec![Expr::Null])),
+        ]);
+        assert_eq!(
+            codes(&evaluation),
+            [
+                ("missing-required", Some("chart")),
+                ("null-required", Some("bad"))
+            ]
+        );
+        assert_eq!(children_of(&evaluation).len(), 1);
+        let error = &evaluation.errors[0];
+        assert_eq!(error.source, ErrorSource::Parser);
+        assert_eq!(error.component.as_deref(), Some("Metric"));
+        assert_eq!(error.path.as_deref(), Some("/value"));
+        assert_eq!(
+            error.hint.as_deref(),
+            Some("Signature: Metric(label*, value*). * marks required")
+        );
+    }
+
+    #[test]
+    fn invalid_props_are_removed_or_drop_the_component() {
+        let evaluation = run(vec![
+            (
+                "root",
+                stack(vec![
+                    reference("tag"),
+                    reference("card"),
+                    reference("t"),
+                    reference("m"),
+                ]),
+            ),
+            ("tag", call("Tag", vec![text("x"), text("purple")])),
+            (
+                "card",
+                call("Card", vec![text("T"), call("Text", vec![text("a")])]),
+            ),
+            (
+                "t",
+                call("Text", vec![text("a"), text("body"), text("extra")]),
+            ),
+            ("m", call("Metric", vec![text("n"), text("not a number")])),
+        ]);
+        assert_eq!(
+            codes(&evaluation),
+            [
+                ("type-mismatch", Some("tag")),
+                ("type-mismatch", Some("card")),
+                ("excess-args", Some("t")),
+                ("type-mismatch", Some("m")),
+            ]
+        );
+        let children = children_of(&evaluation);
+        assert_eq!(children.len(), 3);
+        assert_eq!(props(&children[0]).keys().collect::<Vec<_>>(), ["text"]);
+        assert_eq!(props(&children[1]).keys().collect::<Vec<_>>(), ["title"]);
+        assert_eq!(props(&children[2]).len(), 2);
+    }
+
+    #[test]
+    fn component_slots_reject_data() {
+        let evaluation = run(vec![
+            (
+                "root",
+                stack(vec![
+                    call("Text", vec![text("a")]),
+                    text("plain"),
+                    Expr::Object(vec![("title".into(), text("x"))]),
+                    reference("card"),
+                ]),
+            ),
+            (
+                "card",
+                call(
+                    "Card",
+                    vec![
+                        text("T"),
+                        Expr::Array(vec![call("Text", vec![text("b")]), Expr::Number(5.0)]),
+                    ],
+                ),
+            ),
+        ]);
+        assert_eq!(
+            codes(&evaluation),
+            [
+                ("type-mismatch", Some("card")),
+                ("type-mismatch", Some("root")),
+                ("type-mismatch", Some("root")),
+            ]
+        );
+        assert_eq!(evaluation.errors[2].path.as_deref(), Some("/children/2"));
+        let children = children_of(&evaluation);
+        assert_eq!(children.len(), 2);
+        let Some(Value::Array(card_children)) = props(&children[1]).get("children") else {
+            panic!("no card children");
+        };
+        assert_eq!(card_children.len(), 1);
+    }
+
+    #[test]
+    fn runtime_values_are_not_checked_against_the_schema() {
+        let evaluation = run(vec![
+            ("$n", Expr::Number(3.0)),
+            (
+                "root",
+                stack(vec![
+                    call("Text", vec![state("$n")]),
+                    call("Metric", vec![text("m"), state("$missing")]),
+                ]),
+            ),
+        ]);
+        assert_eq!(codes(&evaluation), []);
+        assert_eq!(children_of(&evaluation).len(), 2);
+    }
+
+    #[test]
+    fn object_props_check_required_fields_and_defaults() {
+        let library = Library::from_json(
+            r##"{ "root": "Box", "schema": { "properties": { "Box": { "$ref": "#/$defs/Box" } },
+                 "$defs": { "Box": { "properties": {
+                   "size": { "type": "number", "default": 4 },
+                   "style": { "type": "object", "properties": {
+                     "color": { "type": "string" }, "width": { "type": "number", "default": 1 } },
+                     "required": ["color", "width"] } },
+                 "required": ["size"] } } } }"##,
+        )
+        .expect("loads");
+        let functions = CustomFunctions::new();
+        let style = |entries: Vec<(&str, Expr)>| {
+            Expr::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), value))
+                    .collect(),
+            )
+        };
+        let evaluation = evaluate(
+            &program(vec![(
+                "root",
+                call(
+                    "Box",
+                    vec![
+                        text("big"),
+                        style(vec![("color", text("red")), ("width", text("wide"))]),
+                    ],
+                ),
+            )]),
+            &library,
+            &functions,
+        );
+        assert_eq!(
+            codes(&evaluation),
+            [
+                ("type-mismatch", Some("root")),
+                ("type-mismatch", Some("root"))
+            ]
+        );
+        let root = evaluation.root.expect("renders");
+        assert_eq!(props(&root)["size"], Value::Number(4.0));
+        let Value::Object(style_value) = &props(&root)["style"] else {
+            panic!("no style");
+        };
+        assert_eq!(style_value["width"], Value::Number(1.0));
+
+        let missing = evaluate(
+            &program(vec![("root", call("Box", vec![Expr::Null, style(vec![])]))]),
+            &library,
+            &functions,
+        );
+        assert_eq!(codes(&missing), [("missing-required", Some("root"))]);
+        let root = missing.root.expect("renders with defaults");
+        assert_eq!(props(&root)["size"], Value::Number(4.0));
+        assert!(!props(&root).contains_key("style"));
+    }
+
+    #[test]
+    fn custom_function_arguments() {
+        let input = |name: &str, placeholder: Expr| call("Input", vec![text(name), placeholder]);
+        let upper = |args: Vec<Expr>| function("Upper", args);
+        let evaluation = run(vec![
+            (
+                "root",
+                stack(vec![
+                    reference("a"),
+                    reference("b"),
+                    reference("c"),
+                    reference("d"),
+                    reference("e"),
+                    reference("f"),
+                ]),
+            ),
+            ("a", input("a", upper(vec![text("x"), text("y")]))),
+            ("b", input("b", upper(vec![Expr::Number(3.0)]))),
+            ("c", input("c", upper(vec![]))),
+            ("d", input("d", upper(vec![state("$unset")]))),
+            ("e", input("e", upper(vec![reference("missing")]))),
+            (
+                "f",
+                input(
+                    "f",
+                    upper(vec![binary(
+                        BinaryOp::Add,
+                        Expr::Number(1.0),
+                        Expr::Number(2.0),
+                    )]),
+                ),
+            ),
+        ]);
+        assert_eq!(
+            codes(&evaluation),
+            [
+                ("excess-args", Some("a")),
+                ("type-mismatch", Some("b")),
+                ("missing-required", Some("c")),
+                ("runtime-error", Some("f")),
+            ]
+        );
+        assert_eq!(evaluation.errors[3].source, ErrorSource::Runtime);
+        let children = children_of(&evaluation);
+        assert_eq!(
+            props(&children[0])["placeholder"],
+            Value::String("X".into())
+        );
+        for child in &children[1..] {
+            assert!(!props(child).contains_key("placeholder"));
+        }
+        assert_eq!(evaluation.unresolved, ["missing"]);
+    }
+
+    #[test]
+    fn a_failing_function_reports_a_runtime_error() {
+        let library = fixture_library();
+        let mut functions = CustomFunctions::new();
+        let failing: CustomFunction = Box::new(|_| Err("boom".into()));
+        functions.insert("Upper".into(), failing);
+        let statements = vec![(
+            "root",
+            stack(vec![call("Text", vec![function("Upper", vec![text("x")])])]),
+        )];
+        let evaluation = evaluate(&program(statements.clone()), &library, &functions);
+        assert_eq!(codes(&evaluation), [("runtime-error", Some("root"))]);
+
+        let mut functions = CustomFunctions::new();
+        let wrong_type: CustomFunction = Box::new(|_| Ok(Value::Number(1.0)));
+        functions.insert("Upper".into(), wrong_type);
+        let evaluation = evaluate(&program(statements), &library, &functions);
+        assert_eq!(codes(&evaluation), [("runtime-error", Some("root"))]);
     }
 }
