@@ -3,3 +3,11 @@
 //!
 //! Spec: `spec/language.md` in that repository. The conformance fixtures are
 //! vendored in `tests/fixtures`, under their MIT licence.
+
+pub mod ast;
+pub mod builtins;
+pub mod coerce;
+pub mod value;
+
+pub use ast::{BinaryOp, Expr, Program, Statement, UnaryOp};
+pub use value::{ActionCall, ComponentValue, Value};
