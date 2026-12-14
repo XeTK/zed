@@ -245,7 +245,7 @@ fn callables(schemas: Option<&Json>, signatures: Option<&Json>) -> HashMap<Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn fixture_library() -> Library {
