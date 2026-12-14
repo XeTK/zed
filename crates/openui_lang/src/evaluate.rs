@@ -219,7 +219,7 @@ fn pick_entry<'a>(
         .map(|statement| (*statement, true))
 }
 
-fn children(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::Array(items) => items.iter().collect(),
         Expr::Object(entries) => entries.iter().map(|(_, value)| value).collect(),
