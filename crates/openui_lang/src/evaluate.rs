@@ -10,7 +10,7 @@ use crate::coerce::{is_truthy, loosely_equal, to_display_string, to_number};
 use serde_json::Value as Json;
 
 use crate::library::{Callable, Library, enum_values, value_from_json};
-use crate::value::{ComponentValue, Value};
+use crate::value::{ActionCall, ComponentValue, Value};
 
 /// A custom function's implementation. It receives its arguments keyed by the
 /// names of its `params` (prompt.md, section 2.5).
@@ -21,6 +21,7 @@ const BUILTIN_FUNCTIONS: [&str; 14] = [
     "Count", "First", "Last", "Sum", "Avg", "Min", "Max", "Filter", "Sort", "Round", "Abs",
     "Floor", "Ceil", "Each",
 ];
+const BUILTIN_ACTIONS: [&str; 6] = ["Action", "Set", "Reset", "Run", "ToAssistant", "OpenUrl"];
 const ROOT_STATEMENT: &str = "root";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +120,7 @@ pub fn evaluate(program: &Program, library: &Library, functions: &CustomFunction
 
     let entry = pick_entry(&statements, library);
     let root = entry.and_then(|(entry, fallback)| evaluator.evaluate_entry(entry, fallback));
+    evaluator.reach_data_statements(&statements);
     if entry.is_none() {
         let component = library.root.as_deref().unwrap_or_default();
         evaluator.report(ErrorCode::NoRoot, component, "", "No usable entry".into());
@@ -294,6 +296,9 @@ struct Evaluator<'a> {
     errors: Vec<OpenUiError>,
     value_memo: HashMap<String, Option<Node>>,
     computed_memo: HashMap<String, Value>,
+    /// A state default is evaluated before the client exists: custom functions,
+    /// actions, and query and mutation results are null (spec section 5.1).
+    for_state_default: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -317,20 +322,102 @@ impl<'a> Evaluator<'a> {
             errors: Vec::new(),
             value_memo: HashMap::new(),
             computed_memo: HashMap::new(),
+            for_state_default: false,
         }
     }
 
-    /// An undeclared `$name` is declared with the default null.
-    fn declare_state(&mut self, statements: &[&Statement]) {
+    /// Evaluates the state defaults in order, each reading the defaults before
+    /// it, then declares every other `$name` with the default null.
+    fn declare_state(&mut self, statements: &[&'a Statement]) {
         let mut names = Vec::new();
         for statement in statements {
-            if kind_of(statement) == Kind::State {
-                names.push(statement.name.clone());
-            }
             collect_state_names(&statement.value, &mut names);
+            if kind_of(statement) != Kind::State {
+                continue;
+            }
+            let mut defaults = Evaluator::new(statements, self.library, self.functions);
+            defaults.for_state_default = true;
+            defaults.state = self.state.clone();
+            let client_only = defaults.reaches(&statement.value, &mut Vec::new(), &|expr| {
+                matches!(expr, Expr::Function { name, .. } if !BUILTIN_FUNCTIONS.contains(&name.as_str()))
+                    || matches!(expr, Expr::Component { name, .. } if name == "Action")
+            });
+            let value = defaults.in_statement(&statement.name, |this| {
+                this.value_node(&statement.value, &[])
+                    .map_or(Value::Null, Node::into_value)
+            });
+            let value = if client_only { Value::Null } else { value };
+            self.errors.extend(
+                defaults
+                    .errors
+                    .into_iter()
+                    .filter(|error| error.statement_id.as_ref() == Some(&statement.name)),
+            );
+            self.unresolved.extend(defaults.unresolved);
+            self.reached.extend(defaults.reached);
+            self.state.insert(statement.name.clone(), value);
         }
         for name in names {
             self.state.entry(name).or_insert(Value::Null);
+        }
+    }
+
+    /// Evaluates the arguments of query and mutation statements, so the
+    /// statements they reference are reached, and reports query cycles.
+    fn reach_data_statements(&mut self, statements: &[&'a Statement]) {
+        let mut queries = Vec::new();
+        for statement in statements {
+            let kind = kind_of(statement);
+            let Expr::Component { args, .. } = &statement.value else {
+                continue;
+            };
+            if kind == Kind::Query {
+                self.reference_value(&statement.name, &[]);
+                let mut reads = Vec::new();
+                for arg in args.iter().take(2) {
+                    self.query_reads(arg, &mut Vec::new(), &mut reads);
+                }
+                queries.push((statement.name.as_str(), reads));
+            } else if kind != Kind::Mutation {
+                continue;
+            }
+            self.in_statement(&statement.name, |this| {
+                for (index, arg) in args.iter().enumerate() {
+                    if kind == Kind::Mutation || index != 2 {
+                        this.computed(arg, &[]);
+                    }
+                }
+            });
+        }
+        for cycle in query_cycles(&queries) {
+            let previous = self.statement_id.replace(cycle[0].to_string());
+            let message = format!(
+                "Queries {} read each other's results, so none of them can run first",
+                cycle.join(", ")
+            );
+            self.report(ErrorCode::QueryCycle, "Query", "", message);
+            self.statement_id = previous;
+        }
+    }
+
+    /// The queries whose results an expression reads, through references.
+    fn query_reads(&self, expr: &Expr, seen: &mut Vec<String>, reads: &mut Vec<String>) {
+        if let Expr::Reference(name) = expr {
+            if seen.contains(name) {
+                return;
+            }
+            seen.push(name.clone());
+            match self.statements.get(name.as_str()) {
+                Some(statement) if kind_of(statement) == Kind::Query => reads.push(name.clone()),
+                Some(statement) if kind_of(statement) == Kind::Value => {
+                    self.query_reads(&statement.value, seen, reads)
+                }
+                _ => {}
+            }
+            return;
+        }
+        for child in children(expr) {
+            self.query_reads(child, seen, reads);
         }
     }
 
@@ -338,7 +425,7 @@ impl<'a> Evaluator<'a> {
         let node = self.in_statement(&entry.name, |this| this.value_node(&entry.value, &[]));
         // An expression such as `$dark ? a : b` picks its component at runtime.
         let runtime_entry = matches!(node, Some(Node::Dynamic(_)))
-            && self.contains_component_call(&entry.value, &mut Vec::new());
+            && self.reaches(&entry.value, &mut Vec::new(), &is_component_call);
         let root = match node {
             Some(Node::Data(Value::Component(mut component)))
             | Some(Node::Dynamic(Value::Component(mut component))) => {
@@ -387,8 +474,14 @@ impl<'a> Evaluator<'a> {
         is_component_call(expr)
     }
 
-    fn contains_component_call(&self, expr: &Expr, seen: &mut Vec<String>) -> bool {
-        if is_component_call(expr) {
+    /// Whether `expr`, or a statement it references, has a part that matches.
+    fn reaches(
+        &self,
+        expr: &Expr,
+        seen: &mut Vec<String>,
+        matches: &dyn Fn(&Expr) -> bool,
+    ) -> bool {
+        if matches(expr) {
             return true;
         }
         if let Expr::Reference(name) = expr {
@@ -399,11 +492,11 @@ impl<'a> Evaluator<'a> {
             return self
                 .statements
                 .get(name.as_str())
-                .is_some_and(|statement| self.contains_component_call(&statement.value, seen));
+                .is_some_and(|statement| self.reaches(&statement.value, seen, matches));
         }
         children(expr)
             .into_iter()
-            .any(|child| self.contains_component_call(child, seen))
+            .any(|child| self.reaches(child, seen, matches))
     }
 
     fn report(&mut self, code: ErrorCode, component: &str, path: &str, message: String) {
@@ -588,6 +681,7 @@ impl<'a> Evaluator<'a> {
         };
         let unresolved_before = self.unresolved.len();
         let value = self.in_statement(name, |this| match kind_of(statement) {
+            Kind::Query | Kind::Mutation if this.for_state_default => Value::Null,
             Kind::Query => match &statement.value {
                 Expr::Component { args, .. } => args
                     .get(2)
@@ -703,14 +797,24 @@ impl<'a> Evaluator<'a> {
         let mut null_required = Vec::new();
         let mut drop_component = false;
         for (param, arg) in definition.props.iter().zip(args) {
+            let binding = match arg {
+                Expr::State(target) | Expr::Assign { target, .. } if param.bindable => {
+                    Some(Value::Binding(target.clone()))
+                }
+                _ => None,
+            };
             if !checked {
-                props.insert(param.name.clone(), self.computed(arg, scope));
+                let value = binding.unwrap_or_else(|| self.computed(arg, scope));
+                props.insert(param.name.clone(), value);
                 continue;
             }
             // An unresolved reference or a dropped component is null here.
-            let node = self
-                .value_node(arg, scope)
-                .unwrap_or(Node::Data(Value::Null));
+            let node = match binding {
+                Some(binding) => Node::Dynamic(binding),
+                None => self
+                    .value_node(arg, scope)
+                    .unwrap_or(Node::Data(Value::Null)),
+            };
             if param.required && node == Node::Data(Value::Null) {
                 null_required.push(param);
             }
@@ -919,22 +1023,95 @@ impl<'a> Evaluator<'a> {
         if name == "Each" {
             return self.each(args, scope);
         }
-        if name == "Action" {
-            // shortcut: actions are null until the next commit builds them.
-            return Value::Null;
-        }
         if BUILTIN_FUNCTIONS.contains(&name) {
             let values: Vec<Value> = args.iter().map(|arg| self.computed(arg, scope)).collect();
             // shortcut: a built-in the stand-in table lacks is null; #268 fills the table.
             return call_builtin(name, &values).unwrap_or(Value::Null);
         }
         let library = self.library;
+        let is_action = BUILTIN_ACTIONS.contains(&name) || library.actions.contains_key(name);
+        if (is_action || library.functions.contains_key(name)) && self.for_state_default {
+            return Value::Null;
+        }
+        if is_action {
+            return self.action(name, args, scope);
+        }
         if let Some(callable) = library.functions.get(name) {
             return self.call_function(callable, args, scope);
         }
         let message = format!("Unknown function @{name}");
         self.report(ErrorCode::UnknownFunction, name, "", message);
         Value::Null
+    }
+
+    /// Every action call is an `Action` of one action, and `Action([...])` joins
+    /// them (spec section 6.3). An invalid action is an empty `Action`, which
+    /// does nothing.
+    fn action(&mut self, name: &str, args: &[Expr], scope: &[(String, Value)]) -> Value {
+        let values = |this: &mut Self| -> Vec<Value> {
+            args.iter().map(|arg| this.computed(arg, scope)).collect()
+        };
+        let state_name = |arg: &Expr| match arg {
+            Expr::State(target) => Some(Value::String(target.clone())),
+            _ => None,
+        };
+        let action_args = match name {
+            "Action" => {
+                let mut calls = Vec::new();
+                for value in values(self) {
+                    collect_actions(value, &mut calls);
+                }
+                return Value::Action(calls);
+            }
+            "ToAssistant" => {
+                let mut values = values(self);
+                values.truncate(2);
+                if values.get(1) == Some(&Value::Null) {
+                    values.pop();
+                }
+                if values.is_empty() {
+                    values.push(Value::Null);
+                }
+                Some(values)
+            }
+            "OpenUrl" => Some(values(self).into_iter().take(1).collect()),
+            "Set" => match (args.first().and_then(state_name), args.get(1)) {
+                (Some(target), Some(value)) => Some(vec![target, self.computed(value, scope)]),
+                (Some(target), None) => Some(vec![target, Value::Null]),
+                _ => None,
+            },
+            "Reset" => Some(args.iter().filter_map(state_name).collect()),
+            "Run" => match args.first() {
+                Some(Expr::Reference(target)) => {
+                    self.reference_value(target, scope);
+                    let known = self.statements.contains_key(target.as_str());
+                    known.then(|| vec![Value::String(target.clone())])
+                }
+                _ => None,
+            },
+            _ => {
+                let library = self.library;
+                library.actions.get(name).and_then(|callable| {
+                    let named = self.call_arguments(callable, args, scope, true)?;
+                    Some(
+                        callable
+                            .params
+                            .iter()
+                            .map(|param| named.get(&param.name).cloned().unwrap_or(Value::Null))
+                            .collect(),
+                    )
+                })
+            }
+        };
+        Value::Action(
+            action_args
+                .map(|args| ActionCall {
+                    name: name.to_string(),
+                    args,
+                })
+                .into_iter()
+                .collect(),
+        )
     }
 
     /// `@Each(array, varName, template)` (spec section 3.5).
@@ -1160,6 +1337,59 @@ fn validate_object(
     } else {
         Some(Node::Map(checked))
     }
+}
+
+fn collect_actions(value: Value, calls: &mut Vec<ActionCall>) {
+    match value {
+        Value::Action(actions) => calls.extend(actions),
+        Value::Array(items) => {
+            for item in items {
+                collect_actions(item, calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Queries that read each other's results, each in program order (spec
+/// section 6.1).
+// Follows `findQueryCycles` in the reference's `parser/parser.ts`.
+fn query_cycles<'q>(queries: &[(&'q str, Vec<String>)]) -> Vec<Vec<&'q str>> {
+    fn visit<'q>(
+        id: &'q str,
+        queries: &[(&'q str, Vec<String>)],
+        path: &mut Vec<&'q str>,
+        done: &mut HashSet<&'q str>,
+        cycles: &mut Vec<Vec<&'q str>>,
+    ) {
+        path.push(id);
+        let reads = queries
+            .iter()
+            .find(|(query, _)| *query == id)
+            .map(|(_, reads)| reads.as_slice())
+            .unwrap_or_default();
+        for read in reads {
+            if let Some(start) = path.iter().position(|step| step == read) {
+                let mut cycle = path.get(start..).unwrap_or_default().to_vec();
+                cycle.sort_by_key(|step| queries.iter().position(|(query, _)| query == step));
+                cycles.push(cycle);
+            } else if let Some((query, _)) = queries.iter().find(|(query, _)| query == read)
+                && !done.contains(query)
+            {
+                visit(query, queries, path, done, cycles);
+            }
+        }
+        path.pop();
+        done.insert(id);
+    }
+    let mut cycles = Vec::new();
+    let mut done = HashSet::new();
+    for (query, _) in queries {
+        if !done.contains(query) {
+            visit(query, queries, &mut Vec::new(), &mut done, &mut cycles);
+        }
+    }
+    cycles
 }
 
 fn component_value(name: &str, props: BTreeMap<String, Value>) -> Value {
@@ -1920,5 +2150,295 @@ pub(crate) mod tests {
         functions.insert("Upper".into(), wrong_type);
         let evaluation = evaluate(&program(statements), &library, &functions);
         assert_eq!(codes(&evaluation), [("runtime-error", Some("root"))]);
+    }
+
+    fn action_call(name: &str, args: Vec<Value>) -> ActionCall {
+        ActionCall {
+            name: name.to_string(),
+            args,
+        }
+    }
+
+    fn string(value: &str) -> Value {
+        Value::String(value.to_string())
+    }
+
+    #[test]
+    fn state_defaults_and_auto_declaration() {
+        let evaluation = run(vec![
+            ("$price", Expr::Number(10.0)),
+            (
+                "$total",
+                binary(BinaryOp::Multiply, state("$price"), state("$later")),
+            ),
+            (
+                "$tax",
+                binary(BinaryOp::Multiply, state("$price"), Expr::Number(2.0)),
+            ),
+            ("$upper", function("Upper", vec![text("x")])),
+            (
+                "$rows",
+                Expr::Member {
+                    object: Box::new(reference("tickets")),
+                    field: "rows".into(),
+                },
+            ),
+            ("$later", Expr::Number(5.0)),
+            (
+                "$listed",
+                Expr::Array(vec![reference("base"), Expr::Number(1.0)]),
+            ),
+            ("base", Expr::Number(7.0)),
+            (
+                "tickets",
+                call(
+                    "Query",
+                    vec![
+                        text("listTickets"),
+                        Expr::Object(vec![]),
+                        Expr::Object(vec![("rows".into(), Expr::Array(vec![]))]),
+                    ],
+                ),
+            ),
+            (
+                "root",
+                stack(vec![call(
+                    "Text",
+                    vec![Expr::Ternary {
+                        condition: Box::new(binary(BinaryOp::Equal, state("$name"), Expr::Null)),
+                        then: Box::new(text("anon")),
+                        otherwise: Box::new(state("$name")),
+                    }],
+                )]),
+            ),
+        ]);
+        assert_eq!(codes(&evaluation), []);
+        let state = &evaluation.state;
+        assert_eq!(state["$price"], Value::Number(10.0));
+        assert_eq!(state["$total"], Value::Number(0.0));
+        assert_eq!(state["$tax"], Value::Number(20.0));
+        assert_eq!(state["$upper"], Value::Null);
+        assert_eq!(state["$rows"], Value::Null);
+        assert_eq!(state["$later"], Value::Number(5.0));
+        assert_eq!(
+            state["$listed"],
+            Value::Array(vec![Value::Number(7.0), Value::Number(1.0)])
+        );
+        assert_eq!(state["$name"], Value::Null);
+        assert!(evaluation.orphans.is_empty());
+        assert_eq!(props(&children_of(&evaluation)[0])["text"], string("anon"));
+    }
+
+    #[test]
+    fn bindable_props_bind_state() {
+        let evaluation = run(vec![
+            ("$query", text("")),
+            (
+                "root",
+                stack(vec![
+                    reference("search"),
+                    call(
+                        "Text",
+                        vec![binary(BinaryOp::Add, text("You typed: "), state("$query"))],
+                    ),
+                ]),
+            ),
+            (
+                "search",
+                call(
+                    "Input",
+                    vec![text("search"), state("$query"), state("$query")],
+                ),
+            ),
+        ]);
+        assert_eq!(codes(&evaluation), []);
+        let children = children_of(&evaluation);
+        assert_eq!(
+            props(&children[0])["value"],
+            Value::Binding("$query".into())
+        );
+        assert_eq!(props(&children[0]).get("placeholder"), Some(&string("")));
+        assert_eq!(props(&children[1])["text"], string("You typed: "));
+        assert_eq!(evaluation.state["$query"], string(""));
+    }
+
+    #[test]
+    fn actions_are_values() {
+        let button = |label: &str, action: Expr| call("Button", vec![text(label), action]);
+        let evaluation = run(vec![
+            ("$n", Expr::Number(1.0)),
+            (
+                "root",
+                stack(vec![
+                    reference("go"),
+                    reference("ask"),
+                    reference("list"),
+                    reference("copy"),
+                    reference("run"),
+                    reference("bad"),
+                ]),
+            ),
+            (
+                "go",
+                button(
+                    "Go",
+                    call(
+                        "Action",
+                        vec![Expr::Array(vec![
+                            function(
+                                "Set",
+                                vec![
+                                    state("$n"),
+                                    binary(BinaryOp::Add, state("$n"), Expr::Number(1.0)),
+                                ],
+                            ),
+                            function("Reset", vec![state("$n"), state("$m")]),
+                            function("OpenUrl", vec![text("https://openui.com")]),
+                        ])],
+                    ),
+                ),
+            ),
+            ("ask", button("Ask", reference("step"))),
+            (
+                "step",
+                function(
+                    "ToAssistant",
+                    vec![
+                        text("Hi"),
+                        Expr::Object(vec![("id".into(), Expr::Number(42.0))]),
+                    ],
+                ),
+            ),
+            (
+                "list",
+                button(
+                    "List",
+                    Expr::Array(vec![function("ToAssistant", vec![text("a"), Expr::Null])]),
+                ),
+            ),
+            (
+                "copy",
+                call(
+                    "Button",
+                    vec![
+                        text("Copy"),
+                        Expr::Null,
+                        Expr::Null,
+                        function("CopyToClipboard", vec![text("link")]),
+                    ],
+                ),
+            ),
+            (
+                "run",
+                button("Run", function("Run", vec![reference("save")])),
+            ),
+            (
+                "save",
+                call(
+                    "Mutation",
+                    vec![
+                        text("createTicket"),
+                        Expr::Object(vec![("title".into(), reference("title"))]),
+                    ],
+                ),
+            ),
+            ("title", text("Bug")),
+            (
+                "bad",
+                button("Bad", function("CopyToClipboard", vec![Expr::Number(3.0)])),
+            ),
+        ]);
+        assert_eq!(codes(&evaluation), [("type-mismatch", Some("bad"))]);
+        assert!(evaluation.orphans.is_empty());
+        let children = children_of(&evaluation);
+        let action = |index: usize, prop: &str| props(&children[index])[prop].clone();
+        assert_eq!(
+            action(0, "action"),
+            Value::Action(vec![
+                action_call("Set", vec![string("$n"), Value::Number(2.0)]),
+                action_call("Reset", vec![string("$n"), string("$m")]),
+                action_call("OpenUrl", vec![string("https://openui.com")]),
+            ])
+        );
+        let context = Value::Object(BTreeMap::from([("id".to_string(), Value::Number(42.0))]));
+        assert_eq!(
+            action(1, "action"),
+            Value::Action(vec![action_call(
+                "ToAssistant",
+                vec![string("Hi"), context]
+            )])
+        );
+        assert_eq!(
+            action(2, "action"),
+            Value::Array(vec![Value::Action(vec![action_call(
+                "ToAssistant",
+                vec![string("a")]
+            )])])
+        );
+        assert_eq!(
+            action(3, "share"),
+            Value::Action(vec![action_call("CopyToClipboard", vec![string("link")])])
+        );
+        assert_eq!(
+            action(4, "action"),
+            Value::Action(vec![action_call("Run", vec![string("save")])])
+        );
+        assert_eq!(action(5, "action"), Value::Action(Vec::new()));
+    }
+
+    #[test]
+    fn queries_read_defaults_and_mutations_are_idle() {
+        let query = |args: Vec<Expr>| call("Query", args);
+        let field = |object: &str, field: &str| Expr::Member {
+            object: Box::new(reference(object)),
+            field: field.to_string(),
+        };
+        let evaluation = run(vec![
+            (
+                "root",
+                stack(vec![
+                    call("Text", vec![field("tickets", "label")]),
+                    call("Text", vec![field("save", "status")]),
+                ]),
+            ),
+            (
+                "tickets",
+                query(vec![
+                    text("list"),
+                    Expr::Object(vec![("filter".into(), reference("filter"))]),
+                    Expr::Object(vec![("label".into(), text("none"))]),
+                ]),
+            ),
+            ("filter", text("open")),
+            ("save", call("Mutation", vec![text("create")])),
+            ("$items", query(vec![text("list")])),
+            (
+                "first",
+                query(vec![
+                    text("a"),
+                    Expr::Object(vec![("x".into(), reference("second"))]),
+                ]),
+            ),
+            (
+                "second",
+                query(vec![
+                    text("b"),
+                    Expr::Object(vec![("x".into(), reference("viaFirst"))]),
+                ]),
+            ),
+            ("viaFirst", reference("first")),
+            ("own", query(vec![reference("own")])),
+        ]);
+        let texts: Vec<Value> = children_of(&evaluation)
+            .iter()
+            .map(|child| props(child)["text"].clone())
+            .collect();
+        assert_eq!(texts, [string("none"), string("idle")]);
+        assert!(evaluation.orphans.is_empty());
+        assert_eq!(evaluation.state.get("$items"), None);
+        assert_eq!(
+            codes(&evaluation),
+            [("query-cycle", Some("first")), ("query-cycle", Some("own"))]
+        );
     }
 }
