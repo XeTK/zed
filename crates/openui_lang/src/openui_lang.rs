@@ -12,6 +12,7 @@ pub mod lexer;
 pub mod library;
 pub mod parser;
 pub mod source;
+pub mod summary;
 pub mod value;
 
 pub use ast::{BinaryOp, Expr, Program, Statement, UnaryOp};
