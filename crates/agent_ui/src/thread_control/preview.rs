@@ -2,7 +2,7 @@
 
 use super::actions::client_of;
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
-use a2ui_preview::preview_view::FILE_SUFFIX;
+use a2ui_preview::preview_view::{FILE_SUFFIXES, is_report_file_name};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use project::ProjectPath;
@@ -169,11 +169,12 @@ pub async fn show_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
 fn ensure_a2ui_file(path: &Path) -> Result<()> {
     let is_report = path
         .file_name()
-        .is_some_and(|name| name.to_string_lossy().ends_with(FILE_SUFFIX));
+        .is_some_and(|name| is_report_file_name(&name.to_string_lossy()));
     if !is_report {
         bail!(
-            "{} is not an A2UI report: only files ending in {FILE_SUFFIX} can be previewed",
-            path.display()
+            "{} is not an A2UI report: only files ending in {} can be previewed",
+            path.display(),
+            FILE_SUFFIXES.join(" or ")
         );
     }
     Ok(())

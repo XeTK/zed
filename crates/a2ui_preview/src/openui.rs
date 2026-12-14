@@ -18,6 +18,7 @@ use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
 pub const LIBRARY_JSON: &str = include_str!("openui_library.json");
 pub const SURFACE_ID: &str = "openui";
+pub const FILE_SUFFIX: &str = ".oui";
 
 static LIBRARY: LazyLock<Result<Library, String>> =
     LazyLock::new(|| Library::from_json(LIBRARY_JSON));
@@ -36,6 +37,13 @@ pub fn parse_report(text: &str) -> (Surface, Vec<ProtocolError>) {
     };
     let program = parser::parse(&source::prepare(text));
     lower(&evaluate(&program, library, &CustomFunctions::new()))
+}
+
+/// For text with no file name: every A2UI JSONL line is an object, while OpenUI starts
+/// with a statement such as `root = ...` or a markdown fence.
+pub fn looks_like_openui(text: &str) -> bool {
+    let text = text.trim_start();
+    !text.is_empty() && !text.starts_with('{')
 }
 
 /// Flattens the evaluated tree into components that refer to each other by ID, as A2UI
@@ -199,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_components_become_id_references() {
+    fn scenario_nested_openui_components_render_as_a2ui_components() {
         let (surface, errors) = parse_report(
             "root = Column([header, Card(Text(\"Body\")), Tabs([{title: \"Log\", child: Text(\"Line\")}])])\n\
              header = Title(\"Report\", \"lg\")",
@@ -256,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn openui_errors_are_shown_as_preview_errors() {
+    fn scenario_openui_errors_are_listed_like_a2ui_errors() {
         let (surface, errors) = parse_report("root = Column([Mystery(\"x\"), Text()])");
         assert!(surface.has_root());
         let codes: Vec<ErrorCode> = errors.iter().map(|error| error.code).collect();
