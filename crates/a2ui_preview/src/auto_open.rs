@@ -15,7 +15,9 @@ use workspace::{Event as WorkspaceEvent, Workspace};
 use worktree::PathChange;
 
 use crate::a2ui_preview_settings::A2uiPreviewSettings;
-use crate::preview_view::{A2uiPreviewView, FILE_SUFFIX, find_existing_preview, is_a2ui_file};
+use crate::preview_view::{
+    A2uiPreviewView, find_existing_preview, is_a2ui_file, is_report_file_name,
+};
 
 const MAX_AUTO_OPENS_PER_UPDATE: usize = 3;
 
@@ -108,7 +110,7 @@ impl AutoOpenSession {
         let creations: Vec<ProjectPath> = changes
             .iter()
             .filter(|(path, _, change)| {
-                *change == PathChange::Added && path.as_unix_str().ends_with(FILE_SUFFIX)
+                *change == PathChange::Added && is_report_file_name(path.as_unix_str())
             })
             .filter(|(_, entry_id, _)| {
                 snapshot
@@ -414,6 +416,17 @@ mod tests {
         set_auto_open(cx, A2uiAutoOpen::OnCreate);
 
         create_report(cx, &app_state, REPORT).await;
+
+        assert_eq!(preview_count(cx, window), 1);
+    }
+
+    #[gpui::test]
+    async fn scenario_creating_an_oui_report_opens_its_preview(cx: &mut TestAppContext) {
+        let (app_state, window) = open_project(cx).await;
+        set_auto_open(cx, A2uiAutoOpen::OnCreate);
+
+        create_report(cx, &app_state, "report.oui").await;
+        create_report(cx, &app_state, "report.jsonl").await;
 
         assert_eq!(preview_count(cx, window), 1);
     }
