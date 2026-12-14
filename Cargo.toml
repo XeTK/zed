@@ -160,6 +160,7 @@ members = [
     "crates/ollama",
     "crates/onboarding",
     "crates/open_ai",
+    "crates/openui_lang",
     "crates/open_path_prompt",
     "crates/open_router",
     "crates/openai_subscribed",
