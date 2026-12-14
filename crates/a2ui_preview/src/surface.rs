@@ -47,6 +47,14 @@ pub struct SurfaceStore {
     surfaces: Vec<Surface>,
 }
 
+impl From<Surface> for SurfaceStore {
+    fn from(surface: Surface) -> Self {
+        Self {
+            surfaces: vec![surface],
+        }
+    }
+}
+
 impl SurfaceStore {
     pub fn apply(&mut self, envelope: Envelope) -> Result<(), ProtocolError> {
         let surface_id = envelope.message.surface_id().to_string();

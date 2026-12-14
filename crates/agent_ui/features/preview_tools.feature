@@ -34,3 +34,15 @@ Feature: Showing an A2UI report over thread control
     Then it is refused as not inside a project
     When it is called with a link in the scratch folder that points outside it
     Then it is refused as not inside a project
+
+  Scenario: OpenUI reports open like A2UI reports
+    Given thread control is on with read and write access
+    When open_a2ui_preview is called with a .oui report in the project
+    And it is called with a .oui report in the scratch folder
+    And show_a2ui_preview is called with OpenUI text
+    Then each opens a preview tab
+
+  Scenario: An agent can ask for the OpenUI components
+    Given thread control is on
+    When get_openui_prompt is called
+    Then it returns the OpenUI rules and one signature line per component

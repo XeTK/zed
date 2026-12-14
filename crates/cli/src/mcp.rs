@@ -222,6 +222,12 @@ fn all_tools() -> Vec<Value> {
             "annotations": read_only,
         }),
         json!({
+            "name": "get_openui_prompt",
+            "description": "How to write a report in OpenUI Lang, a compact alternative to A2UI JSONL that the same preview renders: the syntax rules, and one signature line per component the preview renders. Call it before writing a .oui report or OpenUI text for show_a2ui_preview.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        }),
+        json!({
             "name": "claim_thread",
             "description": "Take over a Zed agent thread. Zed asks the person first, shows that you are driving it, and locks the thread's own message box so you do not both write to the same session. The result includes where the thread stands (as get_handoff does), so you can carry on the work yourself, or you can drive its agent with send_message. Each message you send keeps the claim alive for 10 minutes. Call release_thread when you are done.",
             "inputSchema": {
@@ -312,7 +318,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "open_a2ui_preview",
-            "description": format!("Show the preview of an A2UI report (a file ending in .a2ui.jsonl) as the active tab of the editor pane in Zed, without splitting the window, for example once you have finished writing it. The file must be inside a project that is open in Zed, or in {}, which is for reports that should not go into a project. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.", paths::a2ui_scratch_dir().display()),
+            "description": format!("Show the preview of a report (a file ending in .a2ui.jsonl for A2UI JSONL, or .oui for OpenUI Lang) as the active tab of the editor pane in Zed, without splitting the window, for example once you have finished writing it. The file must be inside a project that is open in Zed, or in {}, which is for reports that should not go into a project. If its preview is already open, that tab is brought to the front. Returns opened and whether an existing tab was reused.", paths::a2ui_scratch_dir().display()),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -324,12 +330,12 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "show_a2ui_preview",
-            "description": "Show an A2UI report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. Returns opened, whether an existing tab was reused, and the title.",
+            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. Returns opened, whether an existing tab was reused, and the title.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "The tab's name, which also identifies it for later updates." },
-                    "content": { "type": "string", "description": "The report as A2UI JSONL, one message per line, at most 2 MiB." },
+                    "content": { "type": "string", "description": "The report, at most 2 MiB: A2UI JSONL, one message per line, or OpenUI Lang (see get_openui_prompt). Text whose first character is { is read as A2UI." },
                 },
                 "required": ["title", "content"],
             },
@@ -459,12 +465,13 @@ mod tests {
             .collect()
     }
 
-    const READ_TOOLS: [&str; 5] = [
+    const READ_TOOLS: [&str; 6] = [
         "list_projects",
         "list_threads",
         "get_thread",
         "get_handoff",
         "get_workflow",
+        "get_openui_prompt",
     ];
 
     #[test]
@@ -493,6 +500,7 @@ mod tests {
                 "get_thread",
                 "get_handoff",
                 "get_workflow",
+                "get_openui_prompt",
                 "send_message",
                 "cancel_turn"
             ]
@@ -512,6 +520,7 @@ mod tests {
                 "get_thread",
                 "get_handoff",
                 "get_workflow",
+                "get_openui_prompt",
                 "claim_thread",
                 "release_thread"
             ]
@@ -549,7 +558,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 15);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
