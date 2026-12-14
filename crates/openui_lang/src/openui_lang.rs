@@ -7,6 +7,8 @@
 pub mod ast;
 pub mod builtins;
 pub mod coerce;
+pub mod lexer;
+pub mod source;
 pub mod value;
 
 pub use ast::{BinaryOp, Expr, Program, Statement, UnaryOp};
