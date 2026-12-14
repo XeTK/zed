@@ -57,7 +57,10 @@ mod tests {
         assert_eq!(to_number(&Value::String("12".into())), 12.0);
         assert_eq!(to_number(&Value::String("abc".into())), 0.0);
         assert_eq!(to_number(&Value::Bool(true)), 1.0);
-        assert!(loosely_equal(&Value::Number(5.0), &Value::String("5".into())));
+        assert!(loosely_equal(
+            &Value::Number(5.0),
+            &Value::String("5".into())
+        ));
         assert!(!is_truthy(&Value::String(String::new())));
         assert!(is_truthy(&Value::Array(Vec::new())));
         assert_eq!(to_display_string(&Value::Null), "");
