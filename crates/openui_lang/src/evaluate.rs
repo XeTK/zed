@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::{Expr, Program, Statement};
+use crate::coerce::is_truthy;
 use crate::library::Library;
 use crate::value::{ComponentValue, Value};
 
@@ -323,6 +324,9 @@ impl<'a> Evaluator<'a> {
 
     fn evaluate_entry(&mut self, entry: &Statement, fallback: bool) -> Option<Value> {
         let node = self.in_statement(&entry.name, |this| this.value_node(&entry.value, &[]));
+        // An expression such as `$dark ? a : b` picks its component at runtime.
+        let runtime_entry = matches!(node, Some(Node::Dynamic(_)))
+            && self.contains_component_call(&entry.value, &mut Vec::new());
         let root = match node {
             Some(Node::Data(Value::Component(mut component)))
             | Some(Node::Dynamic(Value::Component(mut component))) => {
@@ -333,7 +337,7 @@ impl<'a> Evaluator<'a> {
         };
         let previous = self.statement_id.replace(entry.name.clone());
         let component = self.library.root.clone().unwrap_or_default();
-        if root.is_none() && !self.resolves_to_component_call(&entry.value) {
+        if root.is_none() && !runtime_entry && !self.resolves_to_component_call(&entry.value) {
             let message = "root does not evaluate to a component".into();
             self.report(ErrorCode::NoRoot, &component, "", message);
         } else if fallback {
@@ -342,6 +346,12 @@ impl<'a> Evaluator<'a> {
             self.report(ErrorCode::NoRoot, &component, "", message);
             if let Some(error) = self.errors.last_mut() {
                 error.warning = rendered;
+            }
+        } else if root.is_none() && runtime_entry {
+            let message = "root does not evaluate to a component".into();
+            self.report(ErrorCode::NoRoot, &component, "", message);
+            if let Some(error) = self.errors.last_mut() {
+                error.source = ErrorSource::Runtime;
             }
         }
         self.statement_id = previous;
@@ -363,6 +373,25 @@ impl<'a> Evaluator<'a> {
             }
         }
         is_component_call(expr)
+    }
+
+    fn contains_component_call(&self, expr: &Expr, seen: &mut Vec<String>) -> bool {
+        if is_component_call(expr) {
+            return true;
+        }
+        if let Expr::Reference(name) = expr {
+            if seen.contains(name) {
+                return false;
+            }
+            seen.push(name.clone());
+            return self
+                .statements
+                .get(name.as_str())
+                .is_some_and(|statement| self.contains_component_call(&statement.value, seen));
+        }
+        children(expr)
+            .into_iter()
+            .any(|child| self.contains_component_call(child, seen))
     }
 
     fn report(&mut self, code: ErrorCode, component: &str, path: &str, message: String) {
@@ -439,8 +468,11 @@ impl<'a> Evaluator<'a> {
             }
             Expr::Reference(name) => self.reference_node(name, scope),
             Expr::Component { name, args } => match name.as_str() {
-                // shortcut: reported as inline-reserved from the next commit.
-                "Query" | "Mutation" => None,
+                "Query" | "Mutation" => {
+                    let message = format!("{name}() must be a whole statement");
+                    self.report(ErrorCode::InlineReserved, name, "", message);
+                    None
+                }
                 "Action" => Some(Node::Dynamic(self.computed(expr, scope))),
                 _ => self.component(name, args, scope, true).map(Node::Data),
             },
@@ -553,12 +585,25 @@ impl<'a> Evaluator<'a> {
             | Expr::Member { .. }
             | Expr::Index { .. }
             | Expr::Unary { .. }
-            | Expr::Binary { .. }
-            | Expr::Ternary { .. } => {
+            | Expr::Binary { .. } => {
                 for child in children(expr) {
                     self.computed(child, scope);
                 }
                 Value::Null
+            }
+            Expr::Ternary {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let condition = self.computed(condition, scope);
+                let then = self.computed(then, scope);
+                let otherwise = self.computed(otherwise, scope);
+                if is_truthy(&condition) {
+                    then
+                } else {
+                    otherwise
+                }
             }
             Expr::Assign { target, value } => {
                 self.computed(value, scope);
@@ -578,8 +623,17 @@ impl<'a> Evaluator<'a> {
         checked: bool,
     ) -> Option<Value> {
         let library = self.library;
-        // shortcut: reported as unknown-component from the next commit.
-        let definition = library.components.get(name)?;
+        let Some(definition) = library.components.get(name) else {
+            let message = format!("Unknown component {name}");
+            self.report(ErrorCode::UnknownComponent, name, "", message);
+            if checked {
+                return None;
+            }
+            for arg in args {
+                self.computed(arg, scope);
+            }
+            return Some(component_value(name, BTreeMap::new()));
+        };
         let mut props = BTreeMap::new();
         for (param, arg) in definition.props.iter().zip(args) {
             let value = if checked {
@@ -607,6 +661,7 @@ fn component_value(name: &str, props: BTreeMap<String, Value>) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ast::BinaryOp;
     use crate::library::tests::fixture_library;
 
     pub(crate) fn program(statements: Vec<(&str, Expr)>) -> Program {
@@ -635,8 +690,20 @@ pub(crate) mod tests {
         Expr::Reference(name.to_string())
     }
 
+    pub(crate) fn state(name: &str) -> Expr {
+        Expr::State(name.to_string())
+    }
+
     pub(crate) fn text(value: &str) -> Expr {
         Expr::String(value.to_string())
+    }
+
+    pub(crate) fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+        Expr::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        }
     }
 
     pub(crate) fn run(statements: Vec<(&str, Expr)>) -> Evaluation {
@@ -712,6 +779,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ternary_root_picks_a_component_and_reaches_both_branches() {
+        let ternary = Expr::Ternary {
+            condition: Box::new(state("$dark")),
+            then: Box::new(reference("darkPage")),
+            otherwise: Box::new(reference("lightPage")),
+        };
+        let evaluation = run(vec![
+            ("$dark", Expr::Bool(false)),
+            ("root", ternary),
+            ("darkPage", call("Card", vec![text("Dark")])),
+            ("lightPage", call("Card", vec![text("Light")])),
+        ]);
+        assert_eq!(codes(&evaluation), []);
+        assert!(evaluation.orphans.is_empty());
+        let root = evaluation.root.expect("renders");
+        assert_eq!(props(&root)["title"], Value::String("Light".into()));
+
+        let empty = run(vec![(
+            "root",
+            Expr::Ternary {
+                condition: Box::new(Expr::Bool(false)),
+                then: Box::new(call("Card", vec![text("A")])),
+                otherwise: Box::new(Expr::Null),
+            },
+        )]);
+        assert!(empty.root.is_none());
+        assert_eq!(empty.errors[0].source, ErrorSource::Runtime);
+    }
+
+    #[test]
     fn references_cycles_orphans_and_duplicates() {
         let cycle = run(vec![
             (
@@ -753,5 +850,38 @@ pub(crate) mod tests {
         assert_eq!(unresolved_root.unresolved, ["main"]);
         assert_eq!(unresolved_root.orphans, ["other"]);
         assert_eq!(codes(&unresolved_root), [("no-root", Some("root"))]);
+    }
+
+    #[test]
+    fn reserved_calls_and_unknown_components() {
+        let query = || call("Query", vec![text("listTickets")]);
+        let evaluation = run(vec![(
+            "root",
+            call(
+                "Stack",
+                vec![Expr::Array(vec![
+                    call("Text", vec![text("a")]),
+                    query(),
+                    call("Chart", vec![Expr::Number(1.0)]),
+                    Expr::Null,
+                    reference("missing"),
+                    call("Text", vec![binary(BinaryOp::Equal, query(), Expr::Null)]),
+                ])],
+            ),
+        )]);
+        assert_eq!(
+            codes(&evaluation),
+            [
+                ("inline-reserved", Some("root")),
+                ("unknown-component", Some("root"))
+            ]
+        );
+        let root = evaluation.root.expect("renders");
+        let Some(Value::Array(children)) = props(&root).get("children") else {
+            panic!("no children");
+        };
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[1], Value::Null);
+        assert_eq!(evaluation.unresolved, ["missing"]);
     }
 }
