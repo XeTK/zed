@@ -15,6 +15,7 @@ dependencies = [
  "language",
  "log",
  "multi_buffer",
+ "openui_lang",
  "project",
  "regex",
  "serde_json",
