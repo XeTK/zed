@@ -1,0 +1,3 @@
+root = Column([title, stats, Card(Text("Two tests failed more than once this week."))])
+title = Title("Weekly flake report", "lg")
+stats = StatGroup([{label: "Runs", value: 120}, {label: "Flaky", value: 3, delta: "-2", trend: "down"}])

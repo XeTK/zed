@@ -2,7 +2,7 @@
 
 use super::actions::client_of;
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
-use a2ui_preview::preview_view::FILE_SUFFIX;
+use a2ui_preview::preview_view::{FILE_SUFFIXES, is_report_file_name};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use project::ProjectPath;
@@ -169,11 +169,12 @@ pub async fn show_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
 fn ensure_a2ui_file(path: &Path) -> Result<()> {
     let is_report = path
         .file_name()
-        .is_some_and(|name| name.to_string_lossy().ends_with(FILE_SUFFIX));
+        .is_some_and(|name| is_report_file_name(&name.to_string_lossy()));
     if !is_report {
         bail!(
-            "{} is not an A2UI report: only files ending in {FILE_SUFFIX} can be previewed",
-            path.display()
+            "{} is not an A2UI report: only files ending in {} can be previewed",
+            path.display(),
+            FILE_SUFFIXES.join(" or ")
         );
     }
     Ok(())
@@ -244,14 +245,17 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             "/project",
-            json!({ "report.a2ui.jsonl": "", "notes.md": "", "reports": {} }),
+            json!({ "report.a2ui.jsonl": "", "report.oui": "", "notes.md": "", "reports": {} }),
         )
         .await;
         fs.insert_tree("/outside", json!({ "secret.a2ui.jsonl": "" }))
             .await;
         let scratch = paths::a2ui_scratch_dir();
-        fs.insert_tree(&scratch, json!({ "private.a2ui.jsonl": "" }))
-            .await;
+        fs.insert_tree(
+            &scratch,
+            json!({ "private.a2ui.jsonl": "", "private.oui": "" }),
+        )
+        .await;
         fs.insert_tree(
             scratch.with_file_name("a2ui-neighbour"),
             json!({ "report.a2ui.jsonl": "" }),
@@ -638,5 +642,51 @@ mod tests {
             );
         }
         assert_eq!(preview_count(&mut setup), 0);
+    }
+
+    #[gpui::test]
+    async fn scenario_openui_reports_open_like_a2ui_reports(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let scratch_report = paths::a2ui_scratch_dir().join("private.oui");
+        let scratch_report = scratch_report.to_str().expect("a UTF-8 path");
+
+        for report in ["/project/report.oui", scratch_report] {
+            let result = open(report, &mut setup.cx).await.unwrap();
+            assert_eq!(result["opened"], true, "{report}");
+        }
+        let shown = show("Weekly", "root = Title(\"Weekly\")", &mut setup.cx)
+            .await
+            .unwrap();
+        assert_eq!(shown["opened"], true);
+        assert_eq!(preview_count(&mut setup), 3);
+    }
+
+    #[gpui::test]
+    async fn scenario_an_agent_can_ask_for_the_openui_components(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadOnly, None, &[], &mut setup.cx);
+        let task = setup.cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                crate::thread_control::handle_request(
+                    "get_openui_prompt",
+                    json!({}),
+                    &mut cx.clone(),
+                )
+                .await
+            })
+        });
+        let prompt = task.await.unwrap();
+
+        let components = prompt["components"].as_array().expect("a list");
+        assert!(components.iter().any(|line| {
+            line.as_str()
+                .is_some_and(|line| line.starts_with("Title(text: string"))
+        }));
+        assert!(
+            prompt["rules"]
+                .as_array()
+                .is_some_and(|rules| !rules.is_empty())
+        );
     }
 }

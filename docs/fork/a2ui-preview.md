@@ -1,22 +1,23 @@
 # A2UI preview
 
 The A2UI preview renders an [A2UI v1.0](https://a2ui.org/specification/v1.0-a2ui/) surface
-inside Zed. An agent writes the surface to a `*.a2ui.jsonl` file, and you read it in a
-preview tab beside the file. The preview is read-only: it cannot send anything back to the
+inside Zed. An agent writes the surface to a `*.a2ui.jsonl` file, or writes the same
+components in [OpenUI Lang](#openui-lang) to a `*.oui` file, and you read it in a preview tab
+beside the file. The preview is read-only: it cannot send anything back to the
 agent.
 
 If the preview is blank or shows errors, see the [runbook](runbooks/a2ui-preview.md).
 
 ## Open the preview
 
-1. Open a file whose name ends in `.a2ui.jsonl`.
+1. Open a file whose name ends in `.a2ui.jsonl` or `.oui`.
 2. Open the command palette and run **Open Preview** (`a2ui::OpenPreview`), or **Open Preview to the Side** (`a2ui::OpenPreviewToTheSide`).
 
 The preview updates when the file changes. It waits 100 ms after the last change, then
 parses the whole file again. This covers edits, saves and an agent appending lines to the
 file on disk.
 
-- Only files whose names end in `.a2ui.jsonl` qualify. The actions do nothing for any other file.
+- Only files whose names end in `.a2ui.jsonl` or `.oui` qualify. The actions do nothing for any other file.
 - Opening the preview again for the same file switches to the existing tab.
 - Neither action has a default key binding.
 
@@ -28,8 +29,8 @@ decides when the preview opens by itself:
 | Value | When the preview opens by itself |
 | --- | --- |
 | `off` | Never. Use the actions above. |
-| `on_open` | When a `*.a2ui.jsonl` file is opened in an editor. The preview opens as the active tab of the editor's pane. |
-| `on_create` (default) | As `on_open`, and when a `*.a2ui.jsonl` file is created in any folder of the project. The file opens in the background and its preview opens as a tab. |
+| `on_open` | When a `*.a2ui.jsonl` or `*.oui` file is opened in an editor. The preview opens as the active tab of the editor's pane. |
+| `on_create` (default) | As `on_open`, and when such a file is created in any folder of the project. The file opens in the background and its preview opens as a tab. |
 
 ```json
 { "a2ui_preview": { "auto_open": "on_create" } }
@@ -57,7 +58,7 @@ tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool
 - It needs `agent.thread_control` set to `read_write`. Its permission,
   `agent.thread_control_permissions.open_preview`, is `allow` by default, and can be set to
   `ask` or `deny` like the others. With `off` or `read_only` it is refused.
-- The path must end in `.a2ui.jsonl` and be inside a folder of a local project that is open in
+- The path must end in `.a2ui.jsonl` or `.oui` and be inside a folder of a local project that is open in
   Zed, and inside `agent.thread_control_projects` when that is set. Symlinks and `..` are
   resolved before the check, so a link that points outside the project is refused.
 
@@ -67,8 +68,8 @@ tab is brought to the front. The tool returns `{ "opened": true, "reused": <bool
 
 ### Without writing into the project
 
-The `show_a2ui_preview` tool takes `title` and `content` (the report as A2UI JSONL, at most
-2 MiB) and opens it as the active tab of the editor pane, so nothing is written into the project. Calling it again with
+The `show_a2ui_preview` tool takes `title` and `content` (the report as A2UI JSONL or
+OpenUI Lang, at most 2 MiB. Text whose first character is `{` is read as A2UI) and opens it as the active tab of the editor pane, so nothing is written into the project. Calling it again with
 the same title replaces that tab's text, so an agent can update a report in place. The tab
 has no file behind it: it is gone when you close it or quit Zed, and it cannot be reopened.
 It uses the same permission, `open_preview`, as `open_a2ui_preview`, and opens in the active
@@ -223,7 +224,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Map` | `center` (`lat`, `lng`), `markers` (list of `label`, `lat`, `lng`), `selected`. Fallback card with an OpenStreetMap link; no map is drawn. Top-level `lat` and `lng` are not read. | https://a2ui.open.bot/components/Map |
 | `WorkflowGraph` | `nodes`* (list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status` (running, needs_approval, done, failed, idle; any other word is idle), `action`). **Fork extension** ([#223](https://gitea.xetk.co.uk/xetk-forks/zed/issues/223)): a tree of agent threads, one row per depth, each parent centred over its children. A node whose parent is missing, or that sits in a parent cycle, is drawn as a root with a warning. Running nodes pulse. A graph wider than the pane scrolls sideways. `action` is kept but nodes are not clickable yet. | None. No A2UI catalog has a graph, so the fork defines this one. |
 
-That is 43 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
+That is 56 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
 registered component is missing from this table.
 
 ### Row width and gaps
@@ -260,6 +261,33 @@ Write your report as an A2UI v1.0 surface in a file named <name>.a2ui.jsonl.
 - Do not use function calls except the ones listed there. Do not use Video, AudioPlayer, images from local paths, or markdown.
 - Update the file by appending lines, or by rewriting it in full. Each surface must be created before it is changed.
 ```
+
+## OpenUI Lang
+
+[OpenUI Lang](https://github.com/thesysdev/openui) is a shorter way to write the same report.
+The preview evaluates a `.oui` file and renders it with the components above: they keep
+their names and props, and the props are positional, in the order the agent prompt gives.
+
+```text
+root = Column([title, stats, Card(Text("Two tests failed more than once this week."))])
+title = Title("Weekly flake report", "lg")
+stats = StatGroup([{label: "Runs", value: 120}, {label: "Flaky", value: 3, delta: "-2", trend: "down"}])
+```
+
+The same file is in `crates/a2ui_preview/fixtures/minimal.oui`.
+
+- The first statement, `root`, is the page. A component can be written inline or in its own
+  statement, and a statement can be used before it is written.
+- A file holds one surface. The whole file is evaluated again after each change.
+- `$name = value` declares state. The preview shows its starting value.
+- Errors are listed in the same strip as A2UI errors, with the OpenUI error code and the
+  statement in the message, such as `UNKNOWN_COMPONENT unknown-component in root: ...`.
+  They have no line number.
+- Actions are view-only, as in A2UI.
+
+An agent connected through `zed --mcp` gets the rules and one signature line per component
+from the `get_openui_prompt` tool. It works whenever thread control is on, and changes
+nothing. The library behind it is `crates/a2ui_preview/src/openui_library.json`.
 
 ## Known limits
 

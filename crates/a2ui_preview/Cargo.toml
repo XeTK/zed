@@ -20,6 +20,7 @@ ui_input.workspace = true
 language.workspace = true
 log.workspace = true
 multi_buffer.workspace = true
+openui_lang.workspace = true
 project.workspace = true
 regex.workspace = true
 serde_json.workspace = true

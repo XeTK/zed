@@ -7,11 +7,14 @@
 pub mod ast;
 pub mod builtins;
 pub mod coerce;
+pub mod edit;
 pub mod evaluate;
 pub mod lexer;
 pub mod library;
 pub mod parser;
 pub mod source;
+pub mod streaming;
+pub mod summary;
 pub mod value;
 
 pub use ast::{BinaryOp, Expr, Program, Statement, UnaryOp};

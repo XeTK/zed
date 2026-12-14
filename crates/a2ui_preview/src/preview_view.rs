@@ -13,10 +13,11 @@ use workspace::{Pane, Workspace};
 
 use crate::error::{ErrorCode, ProtocolError};
 use crate::render_context::{ActionHandler, RenderContext, placeholder};
-use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore};
+use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore, openui};
 
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(100);
-pub const FILE_SUFFIX: &str = ".a2ui.jsonl";
+/// A2UI JSONL first, then OpenUI Lang.
+pub const FILE_SUFFIXES: [&str; 2] = [".a2ui.jsonl", crate::openui::FILE_SUFFIX];
 const WAITING_FOR_ROOT: &str = "Waiting for root component…";
 const MAX_LISTED_ERRORS: usize = 50;
 
@@ -93,9 +94,20 @@ impl A2uiPreviewView {
 
     fn reparse(&mut self, cx: &mut Context<Self>) {
         let started = Instant::now();
-        let text = self.buffer.read(cx).snapshot().text();
-        let mut store = SurfaceStore::default();
-        let errors = store.apply_jsonl(&text);
+        let buffer = self.buffer.read(cx);
+        let text = buffer.snapshot().text();
+        let is_openui = match buffer.file() {
+            Some(file) => file.file_name(cx).ends_with(openui::FILE_SUFFIX),
+            None => openui::looks_like_openui(&text),
+        };
+        let (store, errors) = if is_openui {
+            let (surface, errors) = openui::parse_report(&text);
+            (SurfaceStore::from(surface), errors)
+        } else {
+            let mut store = SurfaceStore::default();
+            let errors = store.apply_jsonl(&text);
+            (store, errors)
+        };
         let component_count: usize = store
             .surfaces()
             .map(|surface| surface.components.len())
@@ -284,7 +296,11 @@ pub fn is_a2ui_file(buffer: &Entity<Buffer>, cx: &App) -> bool {
     buffer
         .read(cx)
         .file()
-        .is_some_and(|file| file.file_name(cx).ends_with(FILE_SUFFIX))
+        .is_some_and(|file| is_report_file_name(file.file_name(cx)))
+}
+
+pub fn is_report_file_name(name: &str) -> bool {
+    FILE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
 /// The first `MAX_LISTED_ERRORS` lines, and how many errors did not fit.
@@ -393,6 +409,7 @@ mod tests {
     const FLAKE_REPORT: &str = include_str!("../fixtures/flake-report.a2ui.jsonl");
     const ERRORS: &str = include_str!("../fixtures/errors.a2ui.jsonl");
     const WORKFLOW: &str = include_str!("../fixtures/workflow.a2ui.jsonl");
+    const MINIMAL_OPENUI: &str = include_str!("../fixtures/minimal.oui");
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
@@ -504,9 +521,13 @@ mod tests {
     #[gpui::test]
     async fn scenario_rendering_each_fixture_does_not_panic(cx: &mut TestAppContext) {
         init_test(cx);
-        for (text, expected_surfaces) in
-            [(MINIMAL, 1), (FLAKE_REPORT, 1), (ERRORS, 1), (WORKFLOW, 1)]
-        {
+        for (text, expected_surfaces) in [
+            (MINIMAL, 1),
+            (FLAKE_REPORT, 1),
+            (ERRORS, 1),
+            (WORKFLOW, 1),
+            (MINIMAL_OPENUI, 1),
+        ] {
             let buffer = cx.new(|cx| Buffer::local(text, cx));
             let preview = cx.update(|cx| A2uiPreviewView::new(buffer, cx));
             assert_eq!(surface_count(&preview, cx), expected_surfaces);
@@ -514,6 +535,33 @@ mod tests {
             let visual_cx = cx.add_empty_window();
             visual_cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| {
                 preview.into_any_element()
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn scenario_an_oui_file_opens_in_the_preview(cx: &mut TestAppContext) {
+        let window = open_workspace_file(cx, "minimal.oui", MINIMAL_OPENUI).await;
+        cx.dispatch_action(window.into(), OpenPreview);
+
+        let preview = single_preview(cx, window);
+        preview.read_with(cx, |preview, _| {
+            assert!(preview.store.has_root(openui::SURFACE_ID));
+            assert_eq!(preview.errors, []);
+        });
+    }
+
+    #[gpui::test]
+    async fn scenario_text_without_a_file_is_read_as_openui_unless_it_starts_with_a_brace(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        for (text, openui_root) in [(MINIMAL_OPENUI, true), (MINIMAL, false)] {
+            let buffer = cx.new(|cx| Buffer::local(text, cx));
+            let preview = cx.update(|cx| A2uiPreviewView::new(buffer, cx));
+            preview.read_with(cx, |preview, _| {
+                assert_eq!(preview.store.has_root(openui::SURFACE_ID), openui_root);
+                assert_eq!(preview.errors, []);
             });
         }
     }
