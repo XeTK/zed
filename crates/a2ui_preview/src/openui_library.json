@@ -1,0 +1,3975 @@
+{
+  "id": "a2ui_preview",
+  "root": "Column",
+  "schema": {
+    "properties": {
+      "Column": {
+        "$ref": "#/$defs/Column"
+      },
+      "Row": {
+        "$ref": "#/$defs/Row"
+      },
+      "Box": {
+        "$ref": "#/$defs/Box"
+      },
+      "Grid": {
+        "$ref": "#/$defs/Grid"
+      },
+      "GridItem": {
+        "$ref": "#/$defs/GridItem"
+      },
+      "Card": {
+        "$ref": "#/$defs/Card"
+      },
+      "Spacer": {
+        "$ref": "#/$defs/Spacer"
+      },
+      "Divider": {
+        "$ref": "#/$defs/Divider"
+      },
+      "Text": {
+        "$ref": "#/$defs/Text"
+      },
+      "Title": {
+        "$ref": "#/$defs/Title"
+      },
+      "Heading": {
+        "$ref": "#/$defs/Heading"
+      },
+      "Caption": {
+        "$ref": "#/$defs/Caption"
+      },
+      "Label": {
+        "$ref": "#/$defs/Label"
+      },
+      "Bold": {
+        "$ref": "#/$defs/Bold"
+      },
+      "Italic": {
+        "$ref": "#/$defs/Italic"
+      },
+      "Underline": {
+        "$ref": "#/$defs/Underline"
+      },
+      "Strikethrough": {
+        "$ref": "#/$defs/Strikethrough"
+      },
+      "Badge": {
+        "$ref": "#/$defs/Badge"
+      },
+      "TagList": {
+        "$ref": "#/$defs/TagList"
+      },
+      "Link": {
+        "$ref": "#/$defs/Link"
+      },
+      "Image": {
+        "$ref": "#/$defs/Image"
+      },
+      "Icon": {
+        "$ref": "#/$defs/Icon"
+      },
+      "Stat": {
+        "$ref": "#/$defs/Stat"
+      },
+      "StatGroup": {
+        "$ref": "#/$defs/StatGroup"
+      },
+      "KeyValueList": {
+        "$ref": "#/$defs/KeyValueList"
+      },
+      "EmptyState": {
+        "$ref": "#/$defs/EmptyState"
+      },
+      "Skeleton": {
+        "$ref": "#/$defs/Skeleton"
+      },
+      "CodeBlock": {
+        "$ref": "#/$defs/CodeBlock"
+      },
+      "Timeline": {
+        "$ref": "#/$defs/Timeline"
+      },
+      "Progress": {
+        "$ref": "#/$defs/Progress"
+      },
+      "RadialProgress": {
+        "$ref": "#/$defs/RadialProgress"
+      },
+      "Callout": {
+        "$ref": "#/$defs/Callout"
+      },
+      "Alert": {
+        "$ref": "#/$defs/Alert"
+      },
+      "Accordion": {
+        "$ref": "#/$defs/Accordion"
+      },
+      "Section": {
+        "$ref": "#/$defs/Section"
+      },
+      "DataTable": {
+        "$ref": "#/$defs/DataTable"
+      },
+      "LineChart": {
+        "$ref": "#/$defs/LineChart"
+      },
+      "AreaChart": {
+        "$ref": "#/$defs/AreaChart"
+      },
+      "BarChart": {
+        "$ref": "#/$defs/BarChart"
+      },
+      "Sparkline": {
+        "$ref": "#/$defs/Sparkline"
+      },
+      "Heatmap": {
+        "$ref": "#/$defs/Heatmap"
+      },
+      "Gauge": {
+        "$ref": "#/$defs/Gauge"
+      },
+      "Button": {
+        "$ref": "#/$defs/Button"
+      },
+      "ButtonGroup": {
+        "$ref": "#/$defs/ButtonGroup"
+      },
+      "TextField": {
+        "$ref": "#/$defs/TextField"
+      },
+      "CheckBox": {
+        "$ref": "#/$defs/CheckBox"
+      },
+      "ChoicePicker": {
+        "$ref": "#/$defs/ChoicePicker"
+      },
+      "Slider": {
+        "$ref": "#/$defs/Slider"
+      },
+      "DateTimeInput": {
+        "$ref": "#/$defs/DateTimeInput"
+      },
+      "Tabs": {
+        "$ref": "#/$defs/Tabs"
+      },
+      "Modal": {
+        "$ref": "#/$defs/Modal"
+      },
+      "FollowUp": {
+        "$ref": "#/$defs/FollowUp"
+      },
+      "Video": {
+        "$ref": "#/$defs/Video"
+      },
+      "HtmlView": {
+        "$ref": "#/$defs/HtmlView"
+      },
+      "Map": {
+        "$ref": "#/$defs/Map"
+      },
+      "WorkflowGraph": {
+        "$ref": "#/$defs/WorkflowGraph"
+      }
+    },
+    "$defs": {
+      "Column": {
+        "type": "object",
+        "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps; weight shares a Row's width",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Column"
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                },
+                {
+                  "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/GridItem"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Spacer"
+                },
+                {
+                  "$ref": "#/$defs/Divider"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Title"
+                },
+                {
+                  "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/Caption"
+                },
+                {
+                  "$ref": "#/$defs/Label"
+                },
+                {
+                  "$ref": "#/$defs/Bold"
+                },
+                {
+                  "$ref": "#/$defs/Italic"
+                },
+                {
+                  "$ref": "#/$defs/Underline"
+                },
+                {
+                  "$ref": "#/$defs/Strikethrough"
+                },
+                {
+                  "$ref": "#/$defs/Badge"
+                },
+                {
+                  "$ref": "#/$defs/TagList"
+                },
+                {
+                  "$ref": "#/$defs/Link"
+                },
+                {
+                  "$ref": "#/$defs/Image"
+                },
+                {
+                  "$ref": "#/$defs/Icon"
+                },
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/StatGroup"
+                },
+                {
+                  "$ref": "#/$defs/KeyValueList"
+                },
+                {
+                  "$ref": "#/$defs/EmptyState"
+                },
+                {
+                  "$ref": "#/$defs/Skeleton"
+                },
+                {
+                  "$ref": "#/$defs/CodeBlock"
+                },
+                {
+                  "$ref": "#/$defs/Timeline"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/RadialProgress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/Alert"
+                },
+                {
+                  "$ref": "#/$defs/Accordion"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/DataTable"
+                },
+                {
+                  "$ref": "#/$defs/LineChart"
+                },
+                {
+                  "$ref": "#/$defs/AreaChart"
+                },
+                {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
+                  "$ref": "#/$defs/Sparkline"
+                },
+                {
+                  "$ref": "#/$defs/Heatmap"
+                },
+                {
+                  "$ref": "#/$defs/Gauge"
+                },
+                {
+                  "$ref": "#/$defs/Button"
+                },
+                {
+                  "$ref": "#/$defs/ButtonGroup"
+                },
+                {
+                  "$ref": "#/$defs/TextField"
+                },
+                {
+                  "$ref": "#/$defs/CheckBox"
+                },
+                {
+                  "$ref": "#/$defs/ChoicePicker"
+                },
+                {
+                  "$ref": "#/$defs/Slider"
+                },
+                {
+                  "$ref": "#/$defs/DateTimeInput"
+                },
+                {
+                  "$ref": "#/$defs/Tabs"
+                },
+                {
+                  "$ref": "#/$defs/Modal"
+                },
+                {
+                  "$ref": "#/$defs/FollowUp"
+                },
+                {
+                  "$ref": "#/$defs/Video"
+                },
+                {
+                  "$ref": "#/$defs/HtmlView"
+                },
+                {
+                  "$ref": "#/$defs/Map"
+                },
+                {
+                  "$ref": "#/$defs/WorkflowGraph"
+                }
+              ]
+            }
+          },
+          "gap": {
+            "type": "number"
+          },
+          "align": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "stretch"
+            ]
+          },
+          "justify": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "spaceBetween",
+              "spaceAround",
+              "spaceEvenly",
+              "stretch"
+            ]
+          },
+          "disableAutoSpacing": {
+            "type": "boolean"
+          },
+          "weight": {
+            "type": "number"
+          }
+        }
+      },
+      "Row": {
+        "type": "object",
+        "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Column"
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                },
+                {
+                  "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/GridItem"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Spacer"
+                },
+                {
+                  "$ref": "#/$defs/Divider"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Title"
+                },
+                {
+                  "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/Caption"
+                },
+                {
+                  "$ref": "#/$defs/Label"
+                },
+                {
+                  "$ref": "#/$defs/Bold"
+                },
+                {
+                  "$ref": "#/$defs/Italic"
+                },
+                {
+                  "$ref": "#/$defs/Underline"
+                },
+                {
+                  "$ref": "#/$defs/Strikethrough"
+                },
+                {
+                  "$ref": "#/$defs/Badge"
+                },
+                {
+                  "$ref": "#/$defs/TagList"
+                },
+                {
+                  "$ref": "#/$defs/Link"
+                },
+                {
+                  "$ref": "#/$defs/Image"
+                },
+                {
+                  "$ref": "#/$defs/Icon"
+                },
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/StatGroup"
+                },
+                {
+                  "$ref": "#/$defs/KeyValueList"
+                },
+                {
+                  "$ref": "#/$defs/EmptyState"
+                },
+                {
+                  "$ref": "#/$defs/Skeleton"
+                },
+                {
+                  "$ref": "#/$defs/CodeBlock"
+                },
+                {
+                  "$ref": "#/$defs/Timeline"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/RadialProgress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/Alert"
+                },
+                {
+                  "$ref": "#/$defs/Accordion"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/DataTable"
+                },
+                {
+                  "$ref": "#/$defs/LineChart"
+                },
+                {
+                  "$ref": "#/$defs/AreaChart"
+                },
+                {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
+                  "$ref": "#/$defs/Sparkline"
+                },
+                {
+                  "$ref": "#/$defs/Heatmap"
+                },
+                {
+                  "$ref": "#/$defs/Gauge"
+                },
+                {
+                  "$ref": "#/$defs/Button"
+                },
+                {
+                  "$ref": "#/$defs/ButtonGroup"
+                },
+                {
+                  "$ref": "#/$defs/TextField"
+                },
+                {
+                  "$ref": "#/$defs/CheckBox"
+                },
+                {
+                  "$ref": "#/$defs/ChoicePicker"
+                },
+                {
+                  "$ref": "#/$defs/Slider"
+                },
+                {
+                  "$ref": "#/$defs/DateTimeInput"
+                },
+                {
+                  "$ref": "#/$defs/Tabs"
+                },
+                {
+                  "$ref": "#/$defs/Modal"
+                },
+                {
+                  "$ref": "#/$defs/FollowUp"
+                },
+                {
+                  "$ref": "#/$defs/Video"
+                },
+                {
+                  "$ref": "#/$defs/HtmlView"
+                },
+                {
+                  "$ref": "#/$defs/Map"
+                },
+                {
+                  "$ref": "#/$defs/WorkflowGraph"
+                }
+              ]
+            }
+          },
+          "gap": {
+            "type": "number"
+          },
+          "align": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "stretch"
+            ]
+          },
+          "justify": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "spaceBetween",
+              "spaceAround",
+              "spaceEvenly",
+              "stretch"
+            ]
+          },
+          "disableAutoSpacing": {
+            "type": "boolean"
+          },
+          "weight": {
+            "type": "number"
+          }
+        }
+      },
+      "Box": {
+        "type": "object",
+        "description": "A flex container. gap and padding are in pixels, unlike Row and Column",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Column"
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                },
+                {
+                  "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/GridItem"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Spacer"
+                },
+                {
+                  "$ref": "#/$defs/Divider"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Title"
+                },
+                {
+                  "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/Caption"
+                },
+                {
+                  "$ref": "#/$defs/Label"
+                },
+                {
+                  "$ref": "#/$defs/Bold"
+                },
+                {
+                  "$ref": "#/$defs/Italic"
+                },
+                {
+                  "$ref": "#/$defs/Underline"
+                },
+                {
+                  "$ref": "#/$defs/Strikethrough"
+                },
+                {
+                  "$ref": "#/$defs/Badge"
+                },
+                {
+                  "$ref": "#/$defs/TagList"
+                },
+                {
+                  "$ref": "#/$defs/Link"
+                },
+                {
+                  "$ref": "#/$defs/Image"
+                },
+                {
+                  "$ref": "#/$defs/Icon"
+                },
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/StatGroup"
+                },
+                {
+                  "$ref": "#/$defs/KeyValueList"
+                },
+                {
+                  "$ref": "#/$defs/EmptyState"
+                },
+                {
+                  "$ref": "#/$defs/Skeleton"
+                },
+                {
+                  "$ref": "#/$defs/CodeBlock"
+                },
+                {
+                  "$ref": "#/$defs/Timeline"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/RadialProgress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/Alert"
+                },
+                {
+                  "$ref": "#/$defs/Accordion"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/DataTable"
+                },
+                {
+                  "$ref": "#/$defs/LineChart"
+                },
+                {
+                  "$ref": "#/$defs/AreaChart"
+                },
+                {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
+                  "$ref": "#/$defs/Sparkline"
+                },
+                {
+                  "$ref": "#/$defs/Heatmap"
+                },
+                {
+                  "$ref": "#/$defs/Gauge"
+                },
+                {
+                  "$ref": "#/$defs/Button"
+                },
+                {
+                  "$ref": "#/$defs/ButtonGroup"
+                },
+                {
+                  "$ref": "#/$defs/TextField"
+                },
+                {
+                  "$ref": "#/$defs/CheckBox"
+                },
+                {
+                  "$ref": "#/$defs/ChoicePicker"
+                },
+                {
+                  "$ref": "#/$defs/Slider"
+                },
+                {
+                  "$ref": "#/$defs/DateTimeInput"
+                },
+                {
+                  "$ref": "#/$defs/Tabs"
+                },
+                {
+                  "$ref": "#/$defs/Modal"
+                },
+                {
+                  "$ref": "#/$defs/FollowUp"
+                },
+                {
+                  "$ref": "#/$defs/Video"
+                },
+                {
+                  "$ref": "#/$defs/HtmlView"
+                },
+                {
+                  "$ref": "#/$defs/Map"
+                },
+                {
+                  "$ref": "#/$defs/WorkflowGraph"
+                }
+              ]
+            }
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "col",
+              "row"
+            ]
+          },
+          "gap": {
+            "type": "number"
+          },
+          "padding": {
+            "type": "number"
+          },
+          "align": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "stretch"
+            ]
+          },
+          "justify": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "spaceBetween",
+              "spaceAround",
+              "spaceEvenly",
+              "stretch"
+            ]
+          },
+          "weight": {
+            "type": "number"
+          }
+        }
+      },
+      "Grid": {
+        "type": "object",
+        "description": "Lays children out in equal columns (default 2)",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Column"
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                },
+                {
+                  "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/GridItem"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Spacer"
+                },
+                {
+                  "$ref": "#/$defs/Divider"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Title"
+                },
+                {
+                  "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/Caption"
+                },
+                {
+                  "$ref": "#/$defs/Label"
+                },
+                {
+                  "$ref": "#/$defs/Bold"
+                },
+                {
+                  "$ref": "#/$defs/Italic"
+                },
+                {
+                  "$ref": "#/$defs/Underline"
+                },
+                {
+                  "$ref": "#/$defs/Strikethrough"
+                },
+                {
+                  "$ref": "#/$defs/Badge"
+                },
+                {
+                  "$ref": "#/$defs/TagList"
+                },
+                {
+                  "$ref": "#/$defs/Link"
+                },
+                {
+                  "$ref": "#/$defs/Image"
+                },
+                {
+                  "$ref": "#/$defs/Icon"
+                },
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/StatGroup"
+                },
+                {
+                  "$ref": "#/$defs/KeyValueList"
+                },
+                {
+                  "$ref": "#/$defs/EmptyState"
+                },
+                {
+                  "$ref": "#/$defs/Skeleton"
+                },
+                {
+                  "$ref": "#/$defs/CodeBlock"
+                },
+                {
+                  "$ref": "#/$defs/Timeline"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/RadialProgress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/Alert"
+                },
+                {
+                  "$ref": "#/$defs/Accordion"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/DataTable"
+                },
+                {
+                  "$ref": "#/$defs/LineChart"
+                },
+                {
+                  "$ref": "#/$defs/AreaChart"
+                },
+                {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
+                  "$ref": "#/$defs/Sparkline"
+                },
+                {
+                  "$ref": "#/$defs/Heatmap"
+                },
+                {
+                  "$ref": "#/$defs/Gauge"
+                },
+                {
+                  "$ref": "#/$defs/Button"
+                },
+                {
+                  "$ref": "#/$defs/ButtonGroup"
+                },
+                {
+                  "$ref": "#/$defs/TextField"
+                },
+                {
+                  "$ref": "#/$defs/CheckBox"
+                },
+                {
+                  "$ref": "#/$defs/ChoicePicker"
+                },
+                {
+                  "$ref": "#/$defs/Slider"
+                },
+                {
+                  "$ref": "#/$defs/DateTimeInput"
+                },
+                {
+                  "$ref": "#/$defs/Tabs"
+                },
+                {
+                  "$ref": "#/$defs/Modal"
+                },
+                {
+                  "$ref": "#/$defs/FollowUp"
+                },
+                {
+                  "$ref": "#/$defs/Video"
+                },
+                {
+                  "$ref": "#/$defs/HtmlView"
+                },
+                {
+                  "$ref": "#/$defs/Map"
+                },
+                {
+                  "$ref": "#/$defs/WorkflowGraph"
+                }
+              ]
+            }
+          },
+          "columns": {
+            "type": "number"
+          }
+        }
+      },
+      "GridItem": {
+        "type": "object",
+        "description": "Wraps one child of a Grid",
+        "properties": {
+          "child": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Column"
+              },
+              {
+                "$ref": "#/$defs/Row"
+              },
+              {
+                "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Grid"
+              },
+              {
+                "$ref": "#/$defs/GridItem"
+              },
+              {
+                "$ref": "#/$defs/Card"
+              },
+              {
+                "$ref": "#/$defs/Spacer"
+              },
+              {
+                "$ref": "#/$defs/Divider"
+              },
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "$ref": "#/$defs/Title"
+              },
+              {
+                "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/Caption"
+              },
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "$ref": "#/$defs/Bold"
+              },
+              {
+                "$ref": "#/$defs/Italic"
+              },
+              {
+                "$ref": "#/$defs/Underline"
+              },
+              {
+                "$ref": "#/$defs/Strikethrough"
+              },
+              {
+                "$ref": "#/$defs/Badge"
+              },
+              {
+                "$ref": "#/$defs/TagList"
+              },
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "$ref": "#/$defs/Image"
+              },
+              {
+                "$ref": "#/$defs/Icon"
+              },
+              {
+                "$ref": "#/$defs/Stat"
+              },
+              {
+                "$ref": "#/$defs/StatGroup"
+              },
+              {
+                "$ref": "#/$defs/KeyValueList"
+              },
+              {
+                "$ref": "#/$defs/EmptyState"
+              },
+              {
+                "$ref": "#/$defs/Skeleton"
+              },
+              {
+                "$ref": "#/$defs/CodeBlock"
+              },
+              {
+                "$ref": "#/$defs/Timeline"
+              },
+              {
+                "$ref": "#/$defs/Progress"
+              },
+              {
+                "$ref": "#/$defs/RadialProgress"
+              },
+              {
+                "$ref": "#/$defs/Callout"
+              },
+              {
+                "$ref": "#/$defs/Alert"
+              },
+              {
+                "$ref": "#/$defs/Accordion"
+              },
+              {
+                "$ref": "#/$defs/Section"
+              },
+              {
+                "$ref": "#/$defs/DataTable"
+              },
+              {
+                "$ref": "#/$defs/LineChart"
+              },
+              {
+                "$ref": "#/$defs/AreaChart"
+              },
+              {
+                "$ref": "#/$defs/BarChart"
+              },
+              {
+                "$ref": "#/$defs/Sparkline"
+              },
+              {
+                "$ref": "#/$defs/Heatmap"
+              },
+              {
+                "$ref": "#/$defs/Gauge"
+              },
+              {
+                "$ref": "#/$defs/Button"
+              },
+              {
+                "$ref": "#/$defs/ButtonGroup"
+              },
+              {
+                "$ref": "#/$defs/TextField"
+              },
+              {
+                "$ref": "#/$defs/CheckBox"
+              },
+              {
+                "$ref": "#/$defs/ChoicePicker"
+              },
+              {
+                "$ref": "#/$defs/Slider"
+              },
+              {
+                "$ref": "#/$defs/DateTimeInput"
+              },
+              {
+                "$ref": "#/$defs/Tabs"
+              },
+              {
+                "$ref": "#/$defs/Modal"
+              },
+              {
+                "$ref": "#/$defs/FollowUp"
+              },
+              {
+                "$ref": "#/$defs/Video"
+              },
+              {
+                "$ref": "#/$defs/HtmlView"
+              },
+              {
+                "$ref": "#/$defs/Map"
+              },
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              }
+            ]
+          }
+        }
+      },
+      "Card": {
+        "type": "object",
+        "description": "A bordered panel around one child; wrap several in a Column",
+        "properties": {
+          "child": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Column"
+              },
+              {
+                "$ref": "#/$defs/Row"
+              },
+              {
+                "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Grid"
+              },
+              {
+                "$ref": "#/$defs/GridItem"
+              },
+              {
+                "$ref": "#/$defs/Card"
+              },
+              {
+                "$ref": "#/$defs/Spacer"
+              },
+              {
+                "$ref": "#/$defs/Divider"
+              },
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "$ref": "#/$defs/Title"
+              },
+              {
+                "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/Caption"
+              },
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "$ref": "#/$defs/Bold"
+              },
+              {
+                "$ref": "#/$defs/Italic"
+              },
+              {
+                "$ref": "#/$defs/Underline"
+              },
+              {
+                "$ref": "#/$defs/Strikethrough"
+              },
+              {
+                "$ref": "#/$defs/Badge"
+              },
+              {
+                "$ref": "#/$defs/TagList"
+              },
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "$ref": "#/$defs/Image"
+              },
+              {
+                "$ref": "#/$defs/Icon"
+              },
+              {
+                "$ref": "#/$defs/Stat"
+              },
+              {
+                "$ref": "#/$defs/StatGroup"
+              },
+              {
+                "$ref": "#/$defs/KeyValueList"
+              },
+              {
+                "$ref": "#/$defs/EmptyState"
+              },
+              {
+                "$ref": "#/$defs/Skeleton"
+              },
+              {
+                "$ref": "#/$defs/CodeBlock"
+              },
+              {
+                "$ref": "#/$defs/Timeline"
+              },
+              {
+                "$ref": "#/$defs/Progress"
+              },
+              {
+                "$ref": "#/$defs/RadialProgress"
+              },
+              {
+                "$ref": "#/$defs/Callout"
+              },
+              {
+                "$ref": "#/$defs/Alert"
+              },
+              {
+                "$ref": "#/$defs/Accordion"
+              },
+              {
+                "$ref": "#/$defs/Section"
+              },
+              {
+                "$ref": "#/$defs/DataTable"
+              },
+              {
+                "$ref": "#/$defs/LineChart"
+              },
+              {
+                "$ref": "#/$defs/AreaChart"
+              },
+              {
+                "$ref": "#/$defs/BarChart"
+              },
+              {
+                "$ref": "#/$defs/Sparkline"
+              },
+              {
+                "$ref": "#/$defs/Heatmap"
+              },
+              {
+                "$ref": "#/$defs/Gauge"
+              },
+              {
+                "$ref": "#/$defs/Button"
+              },
+              {
+                "$ref": "#/$defs/ButtonGroup"
+              },
+              {
+                "$ref": "#/$defs/TextField"
+              },
+              {
+                "$ref": "#/$defs/CheckBox"
+              },
+              {
+                "$ref": "#/$defs/ChoicePicker"
+              },
+              {
+                "$ref": "#/$defs/Slider"
+              },
+              {
+                "$ref": "#/$defs/DateTimeInput"
+              },
+              {
+                "$ref": "#/$defs/Tabs"
+              },
+              {
+                "$ref": "#/$defs/Modal"
+              },
+              {
+                "$ref": "#/$defs/FollowUp"
+              },
+              {
+                "$ref": "#/$defs/Video"
+              },
+              {
+                "$ref": "#/$defs/HtmlView"
+              },
+              {
+                "$ref": "#/$defs/Map"
+              },
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              }
+            ]
+          },
+          "weight": {
+            "type": "number"
+          }
+        }
+      },
+      "Spacer": {
+        "type": "object",
+        "description": "Empty space of at least minSize pixels",
+        "properties": {
+          "minSize": {
+            "type": "number"
+          }
+        }
+      },
+      "Divider": {
+        "type": "object",
+        "description": "A thin line between sections",
+        "properties": {
+          "axis": {
+            "type": "string",
+            "enum": [
+              "horizontal",
+              "vertical"
+            ]
+          }
+        }
+      },
+      "Text": {
+        "type": "object",
+        "description": "Body text. weight is a flex weight in a Row, not a font weight",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "body",
+              "caption"
+            ]
+          },
+          "weight": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Title": {
+        "type": "object",
+        "description": "A page or section title (default md, strong)",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "sm",
+              "md",
+              "lg",
+              "xl",
+              "2xl",
+              "3xl"
+            ]
+          },
+          "strong": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Heading": {
+        "type": "object",
+        "description": "A heading with an optional subtitle under it",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Caption": {
+        "type": "object",
+        "description": "Muted secondary text (default lg)",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "sm",
+              "md",
+              "lg"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Label": {
+        "type": "object",
+        "description": "A small label (default sm, medium)",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "3xs",
+              "2xs",
+              "xs",
+              "sm",
+              "md",
+              "lg"
+            ]
+          },
+          "fontWeight": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "medium",
+              "semibold",
+              "bold"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Bold": {
+        "type": "object",
+        "description": "Bold text",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "fontWeight": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "medium",
+              "semibold",
+              "bold"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Italic": {
+        "type": "object",
+        "description": "Italic text",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Underline": {
+        "type": "object",
+        "description": "Underlined text",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Strikethrough": {
+        "type": "object",
+        "description": "Struck-through text",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Badge": {
+        "type": "object",
+        "description": "A small coloured label (default secondary, md)",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "secondary",
+              "success",
+              "danger",
+              "warning",
+              "info",
+              "discovery"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "sm",
+              "md",
+              "lg"
+            ]
+          }
+        },
+        "required": [
+          "label"
+        ]
+      },
+      "TagList": {
+        "type": "object",
+        "description": "A row of tags, one per item",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Link": {
+        "type": "object",
+        "description": "A link; href must be http, https or mailto",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "href"
+        ]
+      },
+      "Image": {
+        "type": "object",
+        "description": "An image from an http, https or data URL; no local paths",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "fit": {
+            "type": "string",
+            "enum": [
+              "contain",
+              "cover",
+              "fill",
+              "none",
+              "scaleDown"
+            ]
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "icon",
+              "avatar",
+              "smallFeature",
+              "mediumFeature",
+              "largeFeature",
+              "header"
+            ]
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "Icon": {
+        "type": "object",
+        "description": "An icon by name, for example check, warning, info, star; an unknown name shows a circle",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "Stat": {
+        "type": "object",
+        "description": "One headline number with an optional change, for example Stat(\"Tests\", \"1,204\", \"+3%\", \"up\")",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "delta": {
+            "type": "string"
+          },
+          "trend": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down",
+              "flat"
+            ]
+          },
+          "caption": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "default",
+              "positive",
+              "negative",
+              "warning",
+              "info",
+              "accent"
+            ]
+          },
+          "icon": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ]
+      },
+      "StatGroup": {
+        "type": "object",
+        "description": "Several stats sharing a row, wrapping on narrow panes",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "delta": {
+                  "type": "string"
+                },
+                "trend": {
+                  "type": "string",
+                  "enum": [
+                    "up",
+                    "down",
+                    "flat"
+                  ]
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "KeyValueList": {
+        "type": "object",
+        "description": "Label and value pairs; columns is pairs per row (default 1)",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "hint": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ]
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "EmptyState": {
+        "type": "object",
+        "description": "A placeholder for a view with no data",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "Skeleton": {
+        "type": "object",
+        "description": "A loading placeholder; lines applies to the text variant (default 3)",
+        "properties": {
+          "variant": {
+            "type": "string",
+            "enum": [
+              "text",
+              "card",
+              "chart"
+            ]
+          },
+          "lines": {
+            "type": "number"
+          }
+        }
+      },
+      "CodeBlock": {
+        "type": "object",
+        "description": "Preformatted code, without syntax highlighting",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "Timeline": {
+        "type": "object",
+        "description": "Events in order, each with a title and optional time, description, status and icon name",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "time": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "icon": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "Progress": {
+        "type": "object",
+        "description": "A progress bar; value is 0 to 100",
+        "properties": {
+          "value": {
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "default",
+              "positive",
+              "negative",
+              "warning",
+              "info",
+              "accent"
+            ]
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "RadialProgress": {
+        "type": "object",
+        "description": "A progress ring; value is 0 to 100",
+        "properties": {
+          "value": {
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "default",
+              "positive",
+              "negative",
+              "warning",
+              "info",
+              "accent"
+            ]
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "Callout": {
+        "type": "object",
+        "description": "A highlighted note with a coloured edge (default info)",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "info",
+              "success",
+              "warning",
+              "error"
+            ]
+          },
+          "icon": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Alert": {
+        "type": "object",
+        "description": "A status message (default info)",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "info",
+              "success",
+              "warning",
+              "error"
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "Accordion": {
+        "type": "object",
+        "description": "Collapsible items, closed at first; each shows text or a child component. multiple lets several be open",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "child": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Column"
+                    },
+                    {
+                      "$ref": "#/$defs/Row"
+                    },
+                    {
+                      "$ref": "#/$defs/Box"
+                    },
+                    {
+                      "$ref": "#/$defs/Grid"
+                    },
+                    {
+                      "$ref": "#/$defs/GridItem"
+                    },
+                    {
+                      "$ref": "#/$defs/Card"
+                    },
+                    {
+                      "$ref": "#/$defs/Spacer"
+                    },
+                    {
+                      "$ref": "#/$defs/Divider"
+                    },
+                    {
+                      "$ref": "#/$defs/Text"
+                    },
+                    {
+                      "$ref": "#/$defs/Title"
+                    },
+                    {
+                      "$ref": "#/$defs/Heading"
+                    },
+                    {
+                      "$ref": "#/$defs/Caption"
+                    },
+                    {
+                      "$ref": "#/$defs/Label"
+                    },
+                    {
+                      "$ref": "#/$defs/Bold"
+                    },
+                    {
+                      "$ref": "#/$defs/Italic"
+                    },
+                    {
+                      "$ref": "#/$defs/Underline"
+                    },
+                    {
+                      "$ref": "#/$defs/Strikethrough"
+                    },
+                    {
+                      "$ref": "#/$defs/Badge"
+                    },
+                    {
+                      "$ref": "#/$defs/TagList"
+                    },
+                    {
+                      "$ref": "#/$defs/Link"
+                    },
+                    {
+                      "$ref": "#/$defs/Image"
+                    },
+                    {
+                      "$ref": "#/$defs/Icon"
+                    },
+                    {
+                      "$ref": "#/$defs/Stat"
+                    },
+                    {
+                      "$ref": "#/$defs/StatGroup"
+                    },
+                    {
+                      "$ref": "#/$defs/KeyValueList"
+                    },
+                    {
+                      "$ref": "#/$defs/EmptyState"
+                    },
+                    {
+                      "$ref": "#/$defs/Skeleton"
+                    },
+                    {
+                      "$ref": "#/$defs/CodeBlock"
+                    },
+                    {
+                      "$ref": "#/$defs/Timeline"
+                    },
+                    {
+                      "$ref": "#/$defs/Progress"
+                    },
+                    {
+                      "$ref": "#/$defs/RadialProgress"
+                    },
+                    {
+                      "$ref": "#/$defs/Callout"
+                    },
+                    {
+                      "$ref": "#/$defs/Alert"
+                    },
+                    {
+                      "$ref": "#/$defs/Accordion"
+                    },
+                    {
+                      "$ref": "#/$defs/Section"
+                    },
+                    {
+                      "$ref": "#/$defs/DataTable"
+                    },
+                    {
+                      "$ref": "#/$defs/LineChart"
+                    },
+                    {
+                      "$ref": "#/$defs/AreaChart"
+                    },
+                    {
+                      "$ref": "#/$defs/BarChart"
+                    },
+                    {
+                      "$ref": "#/$defs/Sparkline"
+                    },
+                    {
+                      "$ref": "#/$defs/Heatmap"
+                    },
+                    {
+                      "$ref": "#/$defs/Gauge"
+                    },
+                    {
+                      "$ref": "#/$defs/Button"
+                    },
+                    {
+                      "$ref": "#/$defs/ButtonGroup"
+                    },
+                    {
+                      "$ref": "#/$defs/TextField"
+                    },
+                    {
+                      "$ref": "#/$defs/CheckBox"
+                    },
+                    {
+                      "$ref": "#/$defs/ChoicePicker"
+                    },
+                    {
+                      "$ref": "#/$defs/Slider"
+                    },
+                    {
+                      "$ref": "#/$defs/DateTimeInput"
+                    },
+                    {
+                      "$ref": "#/$defs/Tabs"
+                    },
+                    {
+                      "$ref": "#/$defs/Modal"
+                    },
+                    {
+                      "$ref": "#/$defs/FollowUp"
+                    },
+                    {
+                      "$ref": "#/$defs/Video"
+                    },
+                    {
+                      "$ref": "#/$defs/HtmlView"
+                    },
+                    {
+                      "$ref": "#/$defs/Map"
+                    },
+                    {
+                      "$ref": "#/$defs/WorkflowGraph"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title"
+              ]
+            }
+          },
+          "multiple": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "Section": {
+        "type": "object",
+        "description": "A titled, collapsible group of children, open at first",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Column"
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                },
+                {
+                  "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/GridItem"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Spacer"
+                },
+                {
+                  "$ref": "#/$defs/Divider"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Title"
+                },
+                {
+                  "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/Caption"
+                },
+                {
+                  "$ref": "#/$defs/Label"
+                },
+                {
+                  "$ref": "#/$defs/Bold"
+                },
+                {
+                  "$ref": "#/$defs/Italic"
+                },
+                {
+                  "$ref": "#/$defs/Underline"
+                },
+                {
+                  "$ref": "#/$defs/Strikethrough"
+                },
+                {
+                  "$ref": "#/$defs/Badge"
+                },
+                {
+                  "$ref": "#/$defs/TagList"
+                },
+                {
+                  "$ref": "#/$defs/Link"
+                },
+                {
+                  "$ref": "#/$defs/Image"
+                },
+                {
+                  "$ref": "#/$defs/Icon"
+                },
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/StatGroup"
+                },
+                {
+                  "$ref": "#/$defs/KeyValueList"
+                },
+                {
+                  "$ref": "#/$defs/EmptyState"
+                },
+                {
+                  "$ref": "#/$defs/Skeleton"
+                },
+                {
+                  "$ref": "#/$defs/CodeBlock"
+                },
+                {
+                  "$ref": "#/$defs/Timeline"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/RadialProgress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/Alert"
+                },
+                {
+                  "$ref": "#/$defs/Accordion"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/DataTable"
+                },
+                {
+                  "$ref": "#/$defs/LineChart"
+                },
+                {
+                  "$ref": "#/$defs/AreaChart"
+                },
+                {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
+                  "$ref": "#/$defs/Sparkline"
+                },
+                {
+                  "$ref": "#/$defs/Heatmap"
+                },
+                {
+                  "$ref": "#/$defs/Gauge"
+                },
+                {
+                  "$ref": "#/$defs/Button"
+                },
+                {
+                  "$ref": "#/$defs/ButtonGroup"
+                },
+                {
+                  "$ref": "#/$defs/TextField"
+                },
+                {
+                  "$ref": "#/$defs/CheckBox"
+                },
+                {
+                  "$ref": "#/$defs/ChoicePicker"
+                },
+                {
+                  "$ref": "#/$defs/Slider"
+                },
+                {
+                  "$ref": "#/$defs/DateTimeInput"
+                },
+                {
+                  "$ref": "#/$defs/Tabs"
+                },
+                {
+                  "$ref": "#/$defs/Modal"
+                },
+                {
+                  "$ref": "#/$defs/FollowUp"
+                },
+                {
+                  "$ref": "#/$defs/Video"
+                },
+                {
+                  "$ref": "#/$defs/HtmlView"
+                },
+                {
+                  "$ref": "#/$defs/Map"
+                },
+                {
+                  "$ref": "#/$defs/WorkflowGraph"
+                }
+              ]
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "eyebrow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "DataTable": {
+        "type": "object",
+        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. pageSize defaults to 10",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "number",
+                    "currency",
+                    "percent",
+                    "compact",
+                    "badge",
+                    "date"
+                  ]
+                },
+                "align": {
+                  "type": "string",
+                  "enum": [
+                    "left",
+                    "center",
+                    "right"
+                  ]
+                }
+              },
+              "required": [
+                "key"
+              ]
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "searchable": {
+            "type": "boolean"
+          },
+          "pageSize": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ]
+      },
+      "LineChart": {
+        "type": "object",
+        "description": "A line per series; curve draws smooth lines. Points without series form one series; height is pixels (default 240), unit is appended to values",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "y": {
+                  "type": "number"
+                },
+                "series": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ]
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "number",
+              "currency",
+              "percent",
+              "compact"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "height": {
+            "type": "number"
+          },
+          "curve": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "AreaChart": {
+        "type": "object",
+        "description": "Filled areas per series; stacked piles them up. Points without series form one series; height is pixels (default 240), unit is appended to values",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "y": {
+                  "type": "number"
+                },
+                "series": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ]
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "number",
+              "currency",
+              "percent",
+              "compact"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "height": {
+            "type": "number"
+          },
+          "stacked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "BarChart": {
+        "type": "object",
+        "description": "Bars per x value, grouped by series. Points without series form one series; height is pixels (default 240), unit is appended to values",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "y": {
+                  "type": "number"
+                },
+                "series": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ]
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "number",
+              "currency",
+              "percent",
+              "compact"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "height": {
+            "type": "number"
+          },
+          "horizontal": {
+            "type": "boolean"
+          },
+          "stacked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "Sparkline": {
+        "type": "object",
+        "description": "A tiny trend line with an optional label, value and change",
+        "properties": {
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "delta": {
+            "type": "string"
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "default",
+              "positive",
+              "negative"
+            ]
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      "Heatmap": {
+        "type": "object",
+        "description": "A grid of cells coloured by value; height is pixels",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "y": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "value"
+              ]
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "number",
+              "currency",
+              "percent",
+              "compact"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "height": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "Gauge": {
+        "type": "object",
+        "description": "A dial from min (default 0) to max. The fill takes the tone of the highest threshold reached; warning and error are shorthand thresholds",
+        "properties": {
+          "value": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "min": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "number",
+              "currency",
+              "percent",
+              "compact"
+            ]
+          },
+          "thresholds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "tone": {
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "positive",
+                    "warning",
+                    "error"
+                  ]
+                }
+              },
+              "required": [
+                "value"
+              ]
+            }
+          },
+          "warning": {
+            "type": "number"
+          },
+          "error": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "max"
+        ]
+      },
+      "Button": {
+        "type": "object",
+        "description": "Shown as an inert chip in the preview",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "child": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Column"
+              },
+              {
+                "$ref": "#/$defs/Row"
+              },
+              {
+                "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Grid"
+              },
+              {
+                "$ref": "#/$defs/GridItem"
+              },
+              {
+                "$ref": "#/$defs/Card"
+              },
+              {
+                "$ref": "#/$defs/Spacer"
+              },
+              {
+                "$ref": "#/$defs/Divider"
+              },
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "$ref": "#/$defs/Title"
+              },
+              {
+                "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/Caption"
+              },
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "$ref": "#/$defs/Bold"
+              },
+              {
+                "$ref": "#/$defs/Italic"
+              },
+              {
+                "$ref": "#/$defs/Underline"
+              },
+              {
+                "$ref": "#/$defs/Strikethrough"
+              },
+              {
+                "$ref": "#/$defs/Badge"
+              },
+              {
+                "$ref": "#/$defs/TagList"
+              },
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "$ref": "#/$defs/Image"
+              },
+              {
+                "$ref": "#/$defs/Icon"
+              },
+              {
+                "$ref": "#/$defs/Stat"
+              },
+              {
+                "$ref": "#/$defs/StatGroup"
+              },
+              {
+                "$ref": "#/$defs/KeyValueList"
+              },
+              {
+                "$ref": "#/$defs/EmptyState"
+              },
+              {
+                "$ref": "#/$defs/Skeleton"
+              },
+              {
+                "$ref": "#/$defs/CodeBlock"
+              },
+              {
+                "$ref": "#/$defs/Timeline"
+              },
+              {
+                "$ref": "#/$defs/Progress"
+              },
+              {
+                "$ref": "#/$defs/RadialProgress"
+              },
+              {
+                "$ref": "#/$defs/Callout"
+              },
+              {
+                "$ref": "#/$defs/Alert"
+              },
+              {
+                "$ref": "#/$defs/Accordion"
+              },
+              {
+                "$ref": "#/$defs/Section"
+              },
+              {
+                "$ref": "#/$defs/DataTable"
+              },
+              {
+                "$ref": "#/$defs/LineChart"
+              },
+              {
+                "$ref": "#/$defs/AreaChart"
+              },
+              {
+                "$ref": "#/$defs/BarChart"
+              },
+              {
+                "$ref": "#/$defs/Sparkline"
+              },
+              {
+                "$ref": "#/$defs/Heatmap"
+              },
+              {
+                "$ref": "#/$defs/Gauge"
+              },
+              {
+                "$ref": "#/$defs/Button"
+              },
+              {
+                "$ref": "#/$defs/ButtonGroup"
+              },
+              {
+                "$ref": "#/$defs/TextField"
+              },
+              {
+                "$ref": "#/$defs/CheckBox"
+              },
+              {
+                "$ref": "#/$defs/ChoicePicker"
+              },
+              {
+                "$ref": "#/$defs/Slider"
+              },
+              {
+                "$ref": "#/$defs/DateTimeInput"
+              },
+              {
+                "$ref": "#/$defs/Tabs"
+              },
+              {
+                "$ref": "#/$defs/Modal"
+              },
+              {
+                "$ref": "#/$defs/FollowUp"
+              },
+              {
+                "$ref": "#/$defs/Video"
+              },
+              {
+                "$ref": "#/$defs/HtmlView"
+              },
+              {
+                "$ref": "#/$defs/Map"
+              },
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              }
+            ]
+          },
+          "variant": {
+            "type": "string"
+          }
+        }
+      },
+      "ButtonGroup": {
+        "type": "object",
+        "description": "Shown as an inert chip in the preview",
+        "properties": {
+          "options": {
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "options"
+        ]
+      },
+      "TextField": {
+        "type": "object",
+        "description": "Shown as an inert chip with its placeholder under it",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckBox": {
+        "type": "object",
+        "description": "Shown as an inert chip in the preview",
+        "properties": {
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "ChoicePicker": {
+        "type": "object",
+        "description": "Shown as an inert chip in the preview",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array"
+          },
+          "variant": {
+            "type": "string"
+          }
+        }
+      },
+      "Slider": {
+        "type": "object",
+        "description": "Shown as an inert chip in the preview",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "steps": {
+            "type": "number"
+          }
+        }
+      },
+      "DateTimeInput": {
+        "type": "object",
+        "description": "Shown as an inert chip in the preview; min and max are ISO 8601",
+        "properties": {
+          "enableDate": {
+            "type": "boolean"
+          },
+          "enableTime": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": "string"
+          },
+          "max": {
+            "type": "string"
+          }
+        }
+      },
+      "Tabs": {
+        "type": "object",
+        "description": "Shown as a chip with the first tab's child under it",
+        "properties": {
+          "tabs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "child": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Column"
+                    },
+                    {
+                      "$ref": "#/$defs/Row"
+                    },
+                    {
+                      "$ref": "#/$defs/Box"
+                    },
+                    {
+                      "$ref": "#/$defs/Grid"
+                    },
+                    {
+                      "$ref": "#/$defs/GridItem"
+                    },
+                    {
+                      "$ref": "#/$defs/Card"
+                    },
+                    {
+                      "$ref": "#/$defs/Spacer"
+                    },
+                    {
+                      "$ref": "#/$defs/Divider"
+                    },
+                    {
+                      "$ref": "#/$defs/Text"
+                    },
+                    {
+                      "$ref": "#/$defs/Title"
+                    },
+                    {
+                      "$ref": "#/$defs/Heading"
+                    },
+                    {
+                      "$ref": "#/$defs/Caption"
+                    },
+                    {
+                      "$ref": "#/$defs/Label"
+                    },
+                    {
+                      "$ref": "#/$defs/Bold"
+                    },
+                    {
+                      "$ref": "#/$defs/Italic"
+                    },
+                    {
+                      "$ref": "#/$defs/Underline"
+                    },
+                    {
+                      "$ref": "#/$defs/Strikethrough"
+                    },
+                    {
+                      "$ref": "#/$defs/Badge"
+                    },
+                    {
+                      "$ref": "#/$defs/TagList"
+                    },
+                    {
+                      "$ref": "#/$defs/Link"
+                    },
+                    {
+                      "$ref": "#/$defs/Image"
+                    },
+                    {
+                      "$ref": "#/$defs/Icon"
+                    },
+                    {
+                      "$ref": "#/$defs/Stat"
+                    },
+                    {
+                      "$ref": "#/$defs/StatGroup"
+                    },
+                    {
+                      "$ref": "#/$defs/KeyValueList"
+                    },
+                    {
+                      "$ref": "#/$defs/EmptyState"
+                    },
+                    {
+                      "$ref": "#/$defs/Skeleton"
+                    },
+                    {
+                      "$ref": "#/$defs/CodeBlock"
+                    },
+                    {
+                      "$ref": "#/$defs/Timeline"
+                    },
+                    {
+                      "$ref": "#/$defs/Progress"
+                    },
+                    {
+                      "$ref": "#/$defs/RadialProgress"
+                    },
+                    {
+                      "$ref": "#/$defs/Callout"
+                    },
+                    {
+                      "$ref": "#/$defs/Alert"
+                    },
+                    {
+                      "$ref": "#/$defs/Accordion"
+                    },
+                    {
+                      "$ref": "#/$defs/Section"
+                    },
+                    {
+                      "$ref": "#/$defs/DataTable"
+                    },
+                    {
+                      "$ref": "#/$defs/LineChart"
+                    },
+                    {
+                      "$ref": "#/$defs/AreaChart"
+                    },
+                    {
+                      "$ref": "#/$defs/BarChart"
+                    },
+                    {
+                      "$ref": "#/$defs/Sparkline"
+                    },
+                    {
+                      "$ref": "#/$defs/Heatmap"
+                    },
+                    {
+                      "$ref": "#/$defs/Gauge"
+                    },
+                    {
+                      "$ref": "#/$defs/Button"
+                    },
+                    {
+                      "$ref": "#/$defs/ButtonGroup"
+                    },
+                    {
+                      "$ref": "#/$defs/TextField"
+                    },
+                    {
+                      "$ref": "#/$defs/CheckBox"
+                    },
+                    {
+                      "$ref": "#/$defs/ChoicePicker"
+                    },
+                    {
+                      "$ref": "#/$defs/Slider"
+                    },
+                    {
+                      "$ref": "#/$defs/DateTimeInput"
+                    },
+                    {
+                      "$ref": "#/$defs/Tabs"
+                    },
+                    {
+                      "$ref": "#/$defs/Modal"
+                    },
+                    {
+                      "$ref": "#/$defs/FollowUp"
+                    },
+                    {
+                      "$ref": "#/$defs/Video"
+                    },
+                    {
+                      "$ref": "#/$defs/HtmlView"
+                    },
+                    {
+                      "$ref": "#/$defs/Map"
+                    },
+                    {
+                      "$ref": "#/$defs/WorkflowGraph"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "child"
+              ]
+            }
+          }
+        },
+        "required": [
+          "tabs"
+        ]
+      },
+      "Modal": {
+        "type": "object",
+        "description": "Shown as a chip with its content under it",
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Column"
+              },
+              {
+                "$ref": "#/$defs/Row"
+              },
+              {
+                "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Grid"
+              },
+              {
+                "$ref": "#/$defs/GridItem"
+              },
+              {
+                "$ref": "#/$defs/Card"
+              },
+              {
+                "$ref": "#/$defs/Spacer"
+              },
+              {
+                "$ref": "#/$defs/Divider"
+              },
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "$ref": "#/$defs/Title"
+              },
+              {
+                "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/Caption"
+              },
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "$ref": "#/$defs/Bold"
+              },
+              {
+                "$ref": "#/$defs/Italic"
+              },
+              {
+                "$ref": "#/$defs/Underline"
+              },
+              {
+                "$ref": "#/$defs/Strikethrough"
+              },
+              {
+                "$ref": "#/$defs/Badge"
+              },
+              {
+                "$ref": "#/$defs/TagList"
+              },
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "$ref": "#/$defs/Image"
+              },
+              {
+                "$ref": "#/$defs/Icon"
+              },
+              {
+                "$ref": "#/$defs/Stat"
+              },
+              {
+                "$ref": "#/$defs/StatGroup"
+              },
+              {
+                "$ref": "#/$defs/KeyValueList"
+              },
+              {
+                "$ref": "#/$defs/EmptyState"
+              },
+              {
+                "$ref": "#/$defs/Skeleton"
+              },
+              {
+                "$ref": "#/$defs/CodeBlock"
+              },
+              {
+                "$ref": "#/$defs/Timeline"
+              },
+              {
+                "$ref": "#/$defs/Progress"
+              },
+              {
+                "$ref": "#/$defs/RadialProgress"
+              },
+              {
+                "$ref": "#/$defs/Callout"
+              },
+              {
+                "$ref": "#/$defs/Alert"
+              },
+              {
+                "$ref": "#/$defs/Accordion"
+              },
+              {
+                "$ref": "#/$defs/Section"
+              },
+              {
+                "$ref": "#/$defs/DataTable"
+              },
+              {
+                "$ref": "#/$defs/LineChart"
+              },
+              {
+                "$ref": "#/$defs/AreaChart"
+              },
+              {
+                "$ref": "#/$defs/BarChart"
+              },
+              {
+                "$ref": "#/$defs/Sparkline"
+              },
+              {
+                "$ref": "#/$defs/Heatmap"
+              },
+              {
+                "$ref": "#/$defs/Gauge"
+              },
+              {
+                "$ref": "#/$defs/Button"
+              },
+              {
+                "$ref": "#/$defs/ButtonGroup"
+              },
+              {
+                "$ref": "#/$defs/TextField"
+              },
+              {
+                "$ref": "#/$defs/CheckBox"
+              },
+              {
+                "$ref": "#/$defs/ChoicePicker"
+              },
+              {
+                "$ref": "#/$defs/Slider"
+              },
+              {
+                "$ref": "#/$defs/DateTimeInput"
+              },
+              {
+                "$ref": "#/$defs/Tabs"
+              },
+              {
+                "$ref": "#/$defs/Modal"
+              },
+              {
+                "$ref": "#/$defs/FollowUp"
+              },
+              {
+                "$ref": "#/$defs/Video"
+              },
+              {
+                "$ref": "#/$defs/HtmlView"
+              },
+              {
+                "$ref": "#/$defs/Map"
+              },
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              }
+            ]
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Column"
+              },
+              {
+                "$ref": "#/$defs/Row"
+              },
+              {
+                "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Grid"
+              },
+              {
+                "$ref": "#/$defs/GridItem"
+              },
+              {
+                "$ref": "#/$defs/Card"
+              },
+              {
+                "$ref": "#/$defs/Spacer"
+              },
+              {
+                "$ref": "#/$defs/Divider"
+              },
+              {
+                "$ref": "#/$defs/Text"
+              },
+              {
+                "$ref": "#/$defs/Title"
+              },
+              {
+                "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/Caption"
+              },
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "$ref": "#/$defs/Bold"
+              },
+              {
+                "$ref": "#/$defs/Italic"
+              },
+              {
+                "$ref": "#/$defs/Underline"
+              },
+              {
+                "$ref": "#/$defs/Strikethrough"
+              },
+              {
+                "$ref": "#/$defs/Badge"
+              },
+              {
+                "$ref": "#/$defs/TagList"
+              },
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "$ref": "#/$defs/Image"
+              },
+              {
+                "$ref": "#/$defs/Icon"
+              },
+              {
+                "$ref": "#/$defs/Stat"
+              },
+              {
+                "$ref": "#/$defs/StatGroup"
+              },
+              {
+                "$ref": "#/$defs/KeyValueList"
+              },
+              {
+                "$ref": "#/$defs/EmptyState"
+              },
+              {
+                "$ref": "#/$defs/Skeleton"
+              },
+              {
+                "$ref": "#/$defs/CodeBlock"
+              },
+              {
+                "$ref": "#/$defs/Timeline"
+              },
+              {
+                "$ref": "#/$defs/Progress"
+              },
+              {
+                "$ref": "#/$defs/RadialProgress"
+              },
+              {
+                "$ref": "#/$defs/Callout"
+              },
+              {
+                "$ref": "#/$defs/Alert"
+              },
+              {
+                "$ref": "#/$defs/Accordion"
+              },
+              {
+                "$ref": "#/$defs/Section"
+              },
+              {
+                "$ref": "#/$defs/DataTable"
+              },
+              {
+                "$ref": "#/$defs/LineChart"
+              },
+              {
+                "$ref": "#/$defs/AreaChart"
+              },
+              {
+                "$ref": "#/$defs/BarChart"
+              },
+              {
+                "$ref": "#/$defs/Sparkline"
+              },
+              {
+                "$ref": "#/$defs/Heatmap"
+              },
+              {
+                "$ref": "#/$defs/Gauge"
+              },
+              {
+                "$ref": "#/$defs/Button"
+              },
+              {
+                "$ref": "#/$defs/ButtonGroup"
+              },
+              {
+                "$ref": "#/$defs/TextField"
+              },
+              {
+                "$ref": "#/$defs/CheckBox"
+              },
+              {
+                "$ref": "#/$defs/ChoicePicker"
+              },
+              {
+                "$ref": "#/$defs/Slider"
+              },
+              {
+                "$ref": "#/$defs/DateTimeInput"
+              },
+              {
+                "$ref": "#/$defs/Tabs"
+              },
+              {
+                "$ref": "#/$defs/Modal"
+              },
+              {
+                "$ref": "#/$defs/FollowUp"
+              },
+              {
+                "$ref": "#/$defs/Video"
+              },
+              {
+                "$ref": "#/$defs/HtmlView"
+              },
+              {
+                "$ref": "#/$defs/Map"
+              },
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              }
+            ]
+          }
+        },
+        "required": [
+          "content"
+        ]
+      },
+      "FollowUp": {
+        "type": "object",
+        "description": "Suggested follow-ups, shown as an inert chip",
+        "properties": {
+          "items": {
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "Video": {
+        "type": "object",
+        "description": "A card linking to an http or https video; it is not played",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "posterUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "HtmlView": {
+        "type": "object",
+        "description": "With url, a link card; otherwise the HTML shown as code, cut to 40 lines",
+        "properties": {
+          "html": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "Map": {
+        "type": "object",
+        "description": "A card linking to OpenStreetMap at center, or the first marker; no map is drawn",
+        "properties": {
+          "center": {
+            "type": "object",
+            "properties": {
+              "lat": {
+                "type": "number"
+              },
+              "lng": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "lat",
+              "lng"
+            ]
+          },
+          "markers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lng": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "lat",
+                "lng"
+              ]
+            }
+          },
+          "selected": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkflowGraph": {
+        "type": "object",
+        "description": "A tree of agent threads; parentId names the parent node's id, and other status words mean idle",
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "parentId": {
+                  "type": "string"
+                },
+                "sublabel": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "needs_approval",
+                    "done",
+                    "failed",
+                    "idle"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ]
+            }
+          }
+        },
+        "required": [
+          "nodes"
+        ]
+      }
+    }
+  },
+  "components": {
+    "Column": {
+      "signature": "Column(children?: any[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", disableAutoSpacing?: boolean, weight?: number)",
+      "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps; weight shares a Row's width"
+    },
+    "Row": {
+      "signature": "Row(children?: any[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", disableAutoSpacing?: boolean, weight?: number)",
+      "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps"
+    },
+    "Box": {
+      "signature": "Box(children?: any[], direction?: \"col\" | \"row\", gap?: number, padding?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", weight?: number)",
+      "description": "A flex container. gap and padding are in pixels, unlike Row and Column"
+    },
+    "Grid": {
+      "signature": "Grid(children?: any[], columns?: number)",
+      "description": "Lays children out in equal columns (default 2)"
+    },
+    "GridItem": {
+      "signature": "GridItem(child?: any)",
+      "description": "Wraps one child of a Grid"
+    },
+    "Card": {
+      "signature": "Card(child?: any, weight?: number)",
+      "description": "A bordered panel around one child; wrap several in a Column"
+    },
+    "Spacer": {
+      "signature": "Spacer(minSize?: number)",
+      "description": "Empty space of at least minSize pixels"
+    },
+    "Divider": {
+      "signature": "Divider(axis?: \"horizontal\" | \"vertical\")",
+      "description": "A thin line between sections"
+    },
+    "Text": {
+      "signature": "Text(text: string, variant?: \"body\" | \"caption\", weight?: number)",
+      "description": "Body text. weight is a flex weight in a Row, not a font weight"
+    },
+    "Title": {
+      "signature": "Title(text: string, size?: \"sm\" | \"md\" | \"lg\" | \"xl\" | \"2xl\" | \"3xl\", strong?: boolean)",
+      "description": "A page or section title (default md, strong)"
+    },
+    "Heading": {
+      "signature": "Heading(text: string, subtitle?: string)",
+      "description": "A heading with an optional subtitle under it"
+    },
+    "Caption": {
+      "signature": "Caption(text: string, size?: \"sm\" | \"md\" | \"lg\")",
+      "description": "Muted secondary text (default lg)"
+    },
+    "Label": {
+      "signature": "Label(text: string, size?: \"3xs\" | \"2xs\" | \"xs\" | \"sm\" | \"md\" | \"lg\", fontWeight?: \"normal\" | \"medium\" | \"semibold\" | \"bold\")",
+      "description": "A small label (default sm, medium)"
+    },
+    "Bold": {
+      "signature": "Bold(text: string, fontWeight?: \"normal\" | \"medium\" | \"semibold\" | \"bold\")",
+      "description": "Bold text"
+    },
+    "Italic": {
+      "signature": "Italic(text: string)",
+      "description": "Italic text"
+    },
+    "Underline": {
+      "signature": "Underline(text: string)",
+      "description": "Underlined text"
+    },
+    "Strikethrough": {
+      "signature": "Strikethrough(text: string)",
+      "description": "Struck-through text"
+    },
+    "Badge": {
+      "signature": "Badge(label: string, color?: \"secondary\" | \"success\" | \"danger\" | \"warning\" | \"info\" | \"discovery\", size?: \"sm\" | \"md\" | \"lg\")",
+      "description": "A small coloured label (default secondary, md)"
+    },
+    "TagList": {
+      "signature": "TagList(items?: string[])",
+      "description": "A row of tags, one per item"
+    },
+    "Link": {
+      "signature": "Link(text: string, href: string)",
+      "description": "A link; href must be http, https or mailto"
+    },
+    "Image": {
+      "signature": "Image(url: string, fit?: \"contain\" | \"cover\" | \"fill\" | \"none\" | \"scaleDown\", variant?: \"icon\" | \"avatar\" | \"smallFeature\" | \"mediumFeature\" | \"largeFeature\" | \"header\")",
+      "description": "An image from an http, https or data URL; no local paths"
+    },
+    "Icon": {
+      "signature": "Icon(name: string)",
+      "description": "An icon by name, for example check, warning, info, star; an unknown name shows a circle"
+    },
+    "Stat": {
+      "signature": "Stat(label: string, value: string | number, delta?: string, trend?: \"up\" | \"down\" | \"flat\", caption?: string, tone?: \"default\" | \"positive\" | \"negative\" | \"warning\" | \"info\" | \"accent\", icon?: string)",
+      "description": "One headline number with an optional change, for example Stat(\"Tests\", \"1,204\", \"+3%\", \"up\")"
+    },
+    "StatGroup": {
+      "signature": "StatGroup(items: {label: string, value: string | number, delta?: string, trend?: \"up\" | \"down\" | \"flat\"}[])",
+      "description": "Several stats sharing a row, wrapping on narrow panes"
+    },
+    "KeyValueList": {
+      "signature": "KeyValueList(items: {label: string, value: string | number, hint?: string}[], title?: string, columns?: number)",
+      "description": "Label and value pairs; columns is pairs per row (default 1)"
+    },
+    "EmptyState": {
+      "signature": "EmptyState(title: string, description?: string, icon?: string)",
+      "description": "A placeholder for a view with no data"
+    },
+    "Skeleton": {
+      "signature": "Skeleton(variant?: \"text\" | \"card\" | \"chart\", lines?: number)",
+      "description": "A loading placeholder; lines applies to the text variant (default 3)"
+    },
+    "CodeBlock": {
+      "signature": "CodeBlock(code: string, filename?: string)",
+      "description": "Preformatted code, without syntax highlighting"
+    },
+    "Timeline": {
+      "signature": "Timeline(items: {title: string, time?: string, description?: string, status?: string, icon?: string}[])",
+      "description": "Events in order, each with a title and optional time, description, status and icon name"
+    },
+    "Progress": {
+      "signature": "Progress(value: number, label?: string, caption?: string, tone?: \"default\" | \"positive\" | \"negative\" | \"warning\" | \"info\" | \"accent\")",
+      "description": "A progress bar; value is 0 to 100"
+    },
+    "RadialProgress": {
+      "signature": "RadialProgress(value: number, label?: string, tone?: \"default\" | \"positive\" | \"negative\" | \"warning\" | \"info\" | \"accent\")",
+      "description": "A progress ring; value is 0 to 100"
+    },
+    "Callout": {
+      "signature": "Callout(text: string, title?: string, tone?: \"info\" | \"success\" | \"warning\" | \"error\", icon?: string)",
+      "description": "A highlighted note with a coloured edge (default info)"
+    },
+    "Alert": {
+      "signature": "Alert(title: string, message?: string, tone?: \"info\" | \"success\" | \"warning\" | \"error\")",
+      "description": "A status message (default info)"
+    },
+    "Accordion": {
+      "signature": "Accordion(items: {title: string, text?: string, child?: any}[], multiple?: boolean)",
+      "description": "Collapsible items, closed at first; each shows text or a child component. multiple lets several be open"
+    },
+    "Section": {
+      "signature": "Section(title: string, children?: any[], description?: string, eyebrow?: string)",
+      "description": "A titled, collapsible group of children, open at first"
+    },
+    "DataTable": {
+      "signature": "DataTable(columns: {key: string, label?: string, format?: \"text\" | \"number\" | \"currency\" | \"percent\" | \"compact\" | \"badge\" | \"date\", align?: \"left\" | \"center\" | \"right\"}[], rows: Record<string, any>[], title?: string, searchable?: boolean, pageSize?: number)",
+      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. pageSize defaults to 10"
+    },
+    "LineChart": {
+      "signature": "LineChart(data: {x: string | number, y: number, series?: string}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number, curve?: boolean)",
+      "description": "A line per series; curve draws smooth lines. Points without series form one series; height is pixels (default 240), unit is appended to values"
+    },
+    "AreaChart": {
+      "signature": "AreaChart(data: {x: string | number, y: number, series?: string}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number, stacked?: boolean)",
+      "description": "Filled areas per series; stacked piles them up. Points without series form one series; height is pixels (default 240), unit is appended to values"
+    },
+    "BarChart": {
+      "signature": "BarChart(data: {x: string | number, y: number, series?: string}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number, horizontal?: boolean, stacked?: boolean)",
+      "description": "Bars per x value, grouped by series. Points without series form one series; height is pixels (default 240), unit is appended to values"
+    },
+    "Sparkline": {
+      "signature": "Sparkline(values: number[], label?: string, value?: string, delta?: string, tone?: \"default\" | \"positive\" | \"negative\")",
+      "description": "A tiny trend line with an optional label, value and change"
+    },
+    "Heatmap": {
+      "signature": "Heatmap(data: {x: string | number, y: string | number, value: number}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number)",
+      "description": "A grid of cells coloured by value; height is pixels"
+    },
+    "Gauge": {
+      "signature": "Gauge(value: number, max: number, min?: number, title?: string, label?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", thresholds?: {value: number, tone?: \"default\" | \"positive\" | \"warning\" | \"error\"}[], warning?: number, error?: number)",
+      "description": "A dial from min (default 0) to max. The fill takes the tone of the highest threshold reached; warning and error are shorthand thresholds"
+    },
+    "Button": {
+      "signature": "Button(label?: string, child?: any, variant?: string)",
+      "description": "Shown as an inert chip in the preview"
+    },
+    "ButtonGroup": {
+      "signature": "ButtonGroup(options: any[], label?: string)",
+      "description": "Shown as an inert chip in the preview"
+    },
+    "TextField": {
+      "signature": "TextField(label?: string, placeholder?: string, variant?: string)",
+      "description": "Shown as an inert chip with its placeholder under it"
+    },
+    "CheckBox": {
+      "signature": "CheckBox(label?: string)",
+      "description": "Shown as an inert chip in the preview"
+    },
+    "ChoicePicker": {
+      "signature": "ChoicePicker(label?: string, options?: any[], variant?: string)",
+      "description": "Shown as an inert chip in the preview"
+    },
+    "Slider": {
+      "signature": "Slider(label?: string, min?: number, max?: number, steps?: number)",
+      "description": "Shown as an inert chip in the preview"
+    },
+    "DateTimeInput": {
+      "signature": "DateTimeInput(enableDate?: boolean, enableTime?: boolean, min?: string, max?: string)",
+      "description": "Shown as an inert chip in the preview; min and max are ISO 8601"
+    },
+    "Tabs": {
+      "signature": "Tabs(tabs: {title: string, child: any}[])",
+      "description": "Shown as a chip with the first tab's child under it"
+    },
+    "Modal": {
+      "signature": "Modal(content: any, trigger?: any)",
+      "description": "Shown as a chip with its content under it"
+    },
+    "FollowUp": {
+      "signature": "FollowUp(items?: any[], title?: string)",
+      "description": "Suggested follow-ups, shown as an inert chip"
+    },
+    "Video": {
+      "signature": "Video(url: string, title?: string, posterUrl?: string)",
+      "description": "A card linking to an http or https video; it is not played"
+    },
+    "HtmlView": {
+      "signature": "HtmlView(html?: string, title?: string, url?: string)",
+      "description": "With url, a link card; otherwise the HTML shown as code, cut to 40 lines"
+    },
+    "Map": {
+      "signature": "Map(center?: {lat: number, lng: number}, markers?: {label?: string, lat: number, lng: number}[], selected?: string)",
+      "description": "A card linking to OpenStreetMap at center, or the first marker; no map is drawn"
+    },
+    "WorkflowGraph": {
+      "signature": "WorkflowGraph(nodes: {id: string, label: string, parentId?: string, sublabel?: string, status?: \"running\" | \"needs_approval\" | \"done\" | \"failed\" | \"idle\"}[])",
+      "description": "A tree of agent threads; parentId names the parent node's id, and other status words mean idle"
+    }
+  }
+}
