@@ -39,6 +39,33 @@ pub fn parse_report(text: &str) -> (Surface, Vec<ProtocolError>) {
     lower(&evaluate(&program, library, &CustomFunctions::new()))
 }
 
+const PROMPT_RULES: [&str; 5] = [
+    "Write OpenUI Lang: one statement per line, `name = expression`. Start with `root = ...`, the component that is the whole page, usually a Column.",
+    "Call a component by name with positional arguments in the order of its signature below. Optional arguments (marked ?) can only be left out from the end.",
+    "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
+    "Values are written as in JSON, except that object keys need no quotes: \"text\", 12.5, true, null, [1, 2] and {label: \"Runs\", value: 120}.",
+    "Save the report as a file ending in .oui, or pass the text to show_a2ui_preview. A markdown code fence around it is allowed.",
+];
+
+/// The OpenUI prompt for this library (spec `prompt.md`, section 4.4): the syntax rules,
+/// then one line per component, `signature — description`, in library order.
+pub fn prompt() -> Json {
+    let library: Json = serde_json::from_str(LIBRARY_JSON).unwrap_or_default();
+    let components: Vec<String> = library["components"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, component)| {
+            let signature = component["signature"].as_str().unwrap_or(name);
+            match component["description"].as_str() {
+                Some(description) => format!("{signature} — {description}"),
+                None => signature.to_string(),
+            }
+        })
+        .collect();
+    json!({ "rules": PROMPT_RULES, "components": components })
+}
+
 /// For text with no file name: every A2UI JSONL line is an object, while OpenUI starts
 /// with a statement such as `root = ...` or a markdown fence.
 pub fn looks_like_openui(text: &str) -> bool {
@@ -282,6 +309,21 @@ mod tests {
     fn text_without_a_root_has_no_root_component() {
         let (surface, _) = parse_report("");
         assert!(!surface.has_root());
+    }
+
+    #[test]
+    fn the_prompt_lists_every_component_on_one_line() {
+        let prompt = prompt();
+        let lines = prompt["components"].as_array().expect("a list");
+        assert_eq!(lines.len(), Catalog::with_all_components().names().len());
+        assert!(lines[0].as_str().is_some_and(
+            |line| line.starts_with("Column(children?: any[]") && line.contains(" — ")
+        ));
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.as_str().unwrap_or("\n").contains('\n'))
+        );
     }
 
     #[test]
