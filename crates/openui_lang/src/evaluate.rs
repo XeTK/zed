@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::ast::{Expr, Program, Statement};
-use crate::coerce::is_truthy;
+use crate::ast::{BinaryOp, Expr, Program, Statement, UnaryOp};
+use crate::builtins::call_builtin;
+use crate::coerce::{is_truthy, loosely_equal, to_display_string, to_number};
 use crate::library::Library;
 use crate::value::{ComponentValue, Value};
 
@@ -14,6 +15,10 @@ use crate::value::{ComponentValue, Value};
 pub type CustomFunction = Box<dyn Fn(&BTreeMap<String, Value>) -> Result<Value, String>>;
 pub type CustomFunctions = HashMap<String, CustomFunction>;
 
+const BUILTIN_FUNCTIONS: [&str; 14] = [
+    "Count", "First", "Last", "Sum", "Avg", "Min", "Max", "Filter", "Sort", "Round", "Abs",
+    "Floor", "Ceil", "Each",
+];
 const ROOT_STATEMENT: &str = "root";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,10 +110,9 @@ impl ErrorCode {
     }
 }
 
-// shortcut: custom functions are not called until the next commit.
-pub fn evaluate(program: &Program, library: &Library, _functions: &CustomFunctions) -> Evaluation {
+pub fn evaluate(program: &Program, library: &Library, functions: &CustomFunctions) -> Evaluation {
     let statements = statement_table(program);
-    let mut evaluator = Evaluator::new(&statements, library);
+    let mut evaluator = Evaluator::new(&statements, library, functions);
     evaluator.declare_state(&statements);
 
     let entry = pick_entry(&statements, library);
@@ -276,6 +280,7 @@ impl Node {
 
 struct Evaluator<'a> {
     library: &'a Library,
+    functions: &'a CustomFunctions,
     statements: HashMap<&'a str, &'a Statement>,
     state: BTreeMap<String, Value>,
     /// The statement being evaluated, which errors name.
@@ -290,9 +295,14 @@ struct Evaluator<'a> {
 }
 
 impl<'a> Evaluator<'a> {
-    fn new(statements: &[&'a Statement], library: &'a Library) -> Self {
+    fn new(
+        statements: &[&'a Statement],
+        library: &'a Library,
+        functions: &'a CustomFunctions,
+    ) -> Self {
         Self {
             library,
+            functions,
             statements: statements
                 .iter()
                 .map(|statement| (statement.name.as_str(), *statement))
@@ -575,21 +585,28 @@ impl<'a> Evaluator<'a> {
             Expr::State(name) => self.state.get(name).cloned().unwrap_or(Value::Null),
             Expr::Component { name, args } => match name.as_str() {
                 "Query" | "Mutation" => Value::Null,
-                "Action" => Value::Null,
+                "Action" => self.call(name, args, scope),
                 _ => self
                     .component(name, args, scope, false)
                     .unwrap_or(Value::Null),
             },
-            // shortcut: calls and operators are null until the next commit evaluates them.
-            Expr::Function { .. }
-            | Expr::Member { .. }
-            | Expr::Index { .. }
-            | Expr::Unary { .. }
-            | Expr::Binary { .. } => {
-                for child in children(expr) {
-                    self.computed(child, scope);
+            Expr::Function { name, args } => self.call(name, args, scope),
+            Expr::Member { object, field } => member(self.computed(object, scope), field),
+            Expr::Index { object, index } => {
+                let object = self.computed(object, scope);
+                index_value(object, self.computed(index, scope))
+            }
+            Expr::Unary { op, operand } => {
+                let operand = self.computed(operand, scope);
+                match op {
+                    UnaryOp::Not => Value::Bool(!is_truthy(&operand)),
+                    UnaryOp::Negate => Value::Number(-to_number(&operand)),
                 }
-                Value::Null
+            }
+            // Both sides are evaluated, so every reference is reached as when parsing.
+            Expr::Binary { op, left, right } => {
+                let left = self.computed(left, scope);
+                binary(*op, left, self.computed(right, scope))
             }
             Expr::Ternary {
                 condition,
@@ -648,6 +665,64 @@ impl<'a> Evaluator<'a> {
         }
         Some(component_value(name, props))
     }
+
+    /// An `@` call, or `Action(...)`.
+    fn call(&mut self, name: &str, args: &[Expr], scope: &[(String, Value)]) -> Value {
+        if name == "Each" {
+            return self.each(args, scope);
+        }
+        if name == "Action" {
+            // shortcut: actions are null until the next commit builds them.
+            return Value::Null;
+        }
+        if BUILTIN_FUNCTIONS.contains(&name) {
+            let values: Vec<Value> = args.iter().map(|arg| self.computed(arg, scope)).collect();
+            // shortcut: a built-in the stand-in table lacks is null; #268 fills the table.
+            return call_builtin(name, &values).unwrap_or(Value::Null);
+        }
+        let (functions, library) = (self.functions, self.library);
+        if let (Some(function), Some(callable)) = (functions.get(name), library.functions.get(name))
+        {
+            let mut named = BTreeMap::new();
+            for (param, arg) in callable.params.iter().zip(args) {
+                named.insert(param.name.clone(), self.computed(arg, scope));
+            }
+            return function(&named).unwrap_or(Value::Null);
+        }
+        let message = format!("Unknown function @{name}");
+        self.report(ErrorCode::UnknownFunction, name, "", message);
+        Value::Null
+    }
+
+    /// `@Each(array, varName, template)` (spec section 3.5).
+    fn each(&mut self, args: &[Expr], scope: &[(String, Value)]) -> Value {
+        let (Some(array), Some(variable), Some(template)) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Value::Array(Vec::new());
+        };
+        let items = match self.computed(array, scope) {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        let (Expr::Reference(variable) | Expr::String(variable)) = variable else {
+            return Value::Array(Vec::new());
+        };
+        let mut inner = scope.to_vec();
+        if items.is_empty() {
+            // Evaluated once anyway, so the template's references are reached.
+            inner.push((variable.clone(), Value::Null));
+            self.computed(template, &inner);
+            return Value::Array(Vec::new());
+        }
+        let mut results = Vec::new();
+        for item in items {
+            inner.push((variable.clone(), item));
+            results.push(self.computed(template, &inner));
+            inner.pop();
+        }
+        Value::Array(results)
+    }
 }
 
 fn component_value(name: &str, props: BTreeMap<String, Value>) -> Value {
@@ -658,10 +733,96 @@ fn component_value(name: &str, props: BTreeMap<String, Value>) -> Value {
     }))
 }
 
+/// Spec section 3.2.
+fn binary(op: BinaryOp, left: Value, right: Value) -> Value {
+    let numbers = |left: &Value, right: &Value| (to_number(left), to_number(right));
+    match op {
+        BinaryOp::Or => {
+            if is_truthy(&left) {
+                left
+            } else {
+                right
+            }
+        }
+        BinaryOp::And => {
+            if is_truthy(&left) {
+                right
+            } else {
+                left
+            }
+        }
+        BinaryOp::Equal => Value::Bool(loosely_equal(&left, &right)),
+        BinaryOp::NotEqual => Value::Bool(!loosely_equal(&left, &right)),
+        BinaryOp::Greater => Value::Bool(to_number(&left) > to_number(&right)),
+        BinaryOp::Less => Value::Bool(to_number(&left) < to_number(&right)),
+        BinaryOp::GreaterOrEqual => Value::Bool(to_number(&left) >= to_number(&right)),
+        BinaryOp::LessOrEqual => Value::Bool(to_number(&left) <= to_number(&right)),
+        BinaryOp::Add => {
+            if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
+                Value::String(to_display_string(&left) + &to_display_string(&right))
+            } else {
+                Value::Number(to_number(&left) + to_number(&right))
+            }
+        }
+        BinaryOp::Subtract => Value::Number(to_number(&left) - to_number(&right)),
+        BinaryOp::Multiply => Value::Number(to_number(&left) * to_number(&right)),
+        BinaryOp::Divide | BinaryOp::Remainder => {
+            let (dividend, divisor) = numbers(&left, &right);
+            if divisor == 0.0 {
+                Value::Number(0.0)
+            } else if op == BinaryOp::Divide {
+                Value::Number(dividend / divisor)
+            } else {
+                Value::Number(dividend % divisor)
+            }
+        }
+    }
+}
+
+/// Spec section 3.3.
+fn member(object: Value, field: &str) -> Value {
+    match object {
+        Value::Object(mut map) => map.remove(field).unwrap_or(Value::Null),
+        Value::Array(items) if field == "length" => Value::Number(items.len() as f64),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| match item {
+                    Value::Object(mut map) => map.remove(field).unwrap_or(Value::Null),
+                    // A digit field reads an element of a nested array, as JavaScript's `[1, 2]["0"]`.
+                    Value::Array(inner) => field
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|position| inner.into_iter().nth(position))
+                        .unwrap_or(Value::Null),
+                    _ => Value::Null,
+                })
+                .collect(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+fn index_value(object: Value, index: Value) -> Value {
+    match (object, &index) {
+        (Value::Array(items), Value::Number(position))
+            if *position >= 0.0 && position.fract() == 0.0 =>
+        {
+            items
+                .into_iter()
+                .nth(*position as usize)
+                .unwrap_or(Value::Null)
+        }
+        (Value::Object(mut map), Value::String(_) | Value::Number(_)) => map
+            .remove(&to_display_string(&index))
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::ast::BinaryOp;
     use crate::library::tests::fixture_library;
 
     pub(crate) fn program(statements: Vec<(&str, Expr)>) -> Program {
@@ -681,6 +842,13 @@ pub(crate) mod tests {
 
     pub(crate) fn call(name: &str, args: Vec<Expr>) -> Expr {
         Expr::Component {
+            name: name.to_string(),
+            args,
+        }
+    }
+
+    pub(crate) fn function(name: &str, args: Vec<Expr>) -> Expr {
+        Expr::Function {
             name: name.to_string(),
             args,
         }
@@ -729,6 +897,32 @@ pub(crate) mod tests {
             Value::Component(component) => &component.props,
             other => panic!("not a component: {other:?}"),
         }
+    }
+
+    /// The `data` of the first Col of `root = Stack([Table([Col("c", data)])])`.
+    fn column(data: Expr) -> Value {
+        let evaluation = run(vec![(
+            "root",
+            call(
+                "Stack",
+                vec![Expr::Array(vec![call(
+                    "Table",
+                    vec![Expr::Array(vec![call("Col", vec![text("c"), data])])],
+                )])],
+            ),
+        )]);
+        assert_eq!(codes(&evaluation), []);
+        let root = evaluation.root.expect("renders");
+        let Some(Value::Array(children)) = props(&root).get("children") else {
+            panic!("no children");
+        };
+        let Some(Value::Array(columns)) = props(&children[0]).get("columns") else {
+            panic!("no columns");
+        };
+        props(&columns[0])
+            .get("data")
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 
     #[test]
@@ -850,6 +1044,139 @@ pub(crate) mod tests {
         assert_eq!(unresolved_root.unresolved, ["main"]);
         assert_eq!(unresolved_root.orphans, ["other"]);
         assert_eq!(codes(&unresolved_root), [("no-root", Some("root"))]);
+    }
+
+    #[test]
+    fn operators_coerce_values() {
+        use BinaryOp::*;
+        let number = Expr::Number;
+        let data = column(Expr::Array(vec![
+            binary(Multiply, text("5"), number(2.0)),
+            binary(Add, Expr::Bool(true), number(1.0)),
+            binary(Add, text("a"), Expr::Null),
+            binary(Equal, number(5.0), text("5")),
+            binary(Equal, Expr::Null, number(0.0)),
+            binary(Divide, number(7.0), number(0.0)),
+            binary(Remainder, number(7.0), number(0.0)),
+            binary(Add, binary(Add, number(1.0), number(2.0)), text("x")),
+            binary(Or, state("$u"), text("fallback")),
+            binary(And, number(0.0), text("no")),
+            Expr::Unary {
+                op: UnaryOp::Not,
+                operand: Box::new(number(0.0)),
+            },
+            Expr::Unary {
+                op: UnaryOp::Negate,
+                operand: Box::new(text("3")),
+            },
+            binary(GreaterOrEqual, number(3.0), text("3")),
+            reference("missing"),
+        ]));
+        let expected = [
+            Value::Number(10.0),
+            Value::Number(2.0),
+            Value::String("a".into()),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Number(0.0),
+            Value::Number(0.0),
+            Value::String("3x".into()),
+            Value::String("fallback".into()),
+            Value::Number(0.0),
+            Value::Bool(true),
+            Value::Number(-3.0),
+            Value::Bool(true),
+        ];
+        assert_eq!(data, Value::Array(expected.to_vec()));
+    }
+
+    #[test]
+    fn member_access_plucks_and_indexes() {
+        let row = |name: &str, n: Option<f64>| {
+            let mut entries = vec![("name".to_string(), text(name))];
+            if let Some(n) = n {
+                entries.push(("n".to_string(), Expr::Number(n)));
+            }
+            Expr::Object(entries)
+        };
+        let rows = Expr::Array(vec![row("a", Some(1.0)), row("b", None)]);
+        let field = |object: Expr, field: &str| Expr::Member {
+            object: Box::new(object),
+            field: field.to_string(),
+        };
+        let index = |object: Expr, index: Expr| Expr::Index {
+            object: Box::new(object),
+            index: Box::new(index),
+        };
+        let object = Expr::Object(vec![("k".to_string(), text("v"))]);
+        let data = column(Expr::Array(vec![
+            field(rows.clone(), "name"),
+            field(rows.clone(), "n"),
+            field(rows.clone(), "length"),
+            field(index(rows, Expr::Number(1.0)), "name"),
+            field(
+                Expr::Array(vec![
+                    Expr::Array(vec![Expr::Number(1.0), Expr::Number(2.0)]),
+                    Expr::Array(vec![Expr::Number(3.0)]),
+                ]),
+                "0",
+            ),
+            index(object.clone(), text("k")),
+            field(Expr::Null, "field"),
+            index(object, Expr::Null),
+        ]));
+        let strings = |values: &[&str]| {
+            Value::Array(
+                values
+                    .iter()
+                    .map(|value| Value::String(value.to_string()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            data,
+            Value::Array(vec![
+                strings(&["a", "b"]),
+                Value::Array(vec![Value::Number(1.0), Value::Null]),
+                Value::Number(2.0),
+                Value::String("b".into()),
+                Value::Array(vec![Value::Number(1.0), Value::Number(3.0)]),
+                Value::String("v".into()),
+                Value::Null,
+                Value::Null,
+            ])
+        );
+    }
+
+    #[test]
+    fn each_binds_its_variable_and_functions_resolve() {
+        let rows = Expr::Array(vec![text("a"), text("b")]);
+        let template = binary(BinaryOp::Add, reference("item"), text("!"));
+        let data = column(Expr::Array(vec![
+            function("Each", vec![rows, text("item"), template]),
+            function("Each", vec![Expr::Null, text("item"), reference("item")]),
+            function("Upper", vec![text("hi")]),
+        ]));
+        assert_eq!(
+            data,
+            Value::Array(vec![
+                Value::Array(vec![Value::String("a!".into()), Value::String("b!".into())]),
+                Value::Array(Vec::new()),
+                Value::String("HI".into()),
+            ])
+        );
+
+        let unknown = run(vec![
+            (
+                "root",
+                call("Stack", vec![Expr::Array(vec![reference("t")])]),
+            ),
+            (
+                "t",
+                call("Text", vec![function("Nope", vec![Expr::Number(1.0)])]),
+            ),
+        ]);
+        assert_eq!(codes(&unknown), [("unknown-function", Some("t"))]);
     }
 
     #[test]
