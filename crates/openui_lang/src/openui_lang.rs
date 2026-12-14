@@ -8,6 +8,7 @@ pub mod ast;
 pub mod builtins;
 pub mod coerce;
 pub mod lexer;
+pub mod parser;
 pub mod source;
 pub mod value;
 
