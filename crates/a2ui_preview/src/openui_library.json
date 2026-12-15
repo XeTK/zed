@@ -175,7 +175,7 @@
     "$defs": {
       "Column": {
         "type": "object",
-        "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps; weight shares a Row's width",
+        "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps (gap 3 = 12 px); weight shares a Row's width",
         "properties": {
           "children": {
             "type": "array",
@@ -386,7 +386,7 @@
       },
       "Row": {
         "type": "object",
-        "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps",
+        "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps (gap 3 = 12 px)",
         "properties": {
           "children": {
             "type": "array",
@@ -2380,7 +2380,7 @@
       },
       "DataTable": {
         "type": "object",
-        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. pageSize defaults to 10",
+        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours passed/ok/success/done green, failed/error red and flaky/warning/pending amber. pageSize defaults to 10",
         "properties": {
           "columns": {
             "type": "array",
@@ -3749,11 +3749,11 @@
   "components": {
     "Column": {
       "signature": "Column(children?: any[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", disableAutoSpacing?: boolean, weight?: number)",
-      "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps; weight shares a Row's width"
+      "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps (gap 3 = 12 px); weight shares a Row's width"
     },
     "Row": {
       "signature": "Row(children?: any[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", disableAutoSpacing?: boolean, weight?: number)",
-      "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps"
+      "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps (gap 3 = 12 px)"
     },
     "Box": {
       "signature": "Box(children?: any[], direction?: \"col\" | \"row\", gap?: number, padding?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", weight?: number)",
@@ -3889,7 +3889,7 @@
     },
     "DataTable": {
       "signature": "DataTable(columns: {key: string, label?: string, format?: \"text\" | \"number\" | \"currency\" | \"percent\" | \"compact\" | \"badge\" | \"date\", align?: \"left\" | \"center\" | \"right\"}[], rows: Record<string, any>[], title?: string, searchable?: boolean, pageSize?: number)",
-      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. pageSize defaults to 10"
+      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours passed/ok/success/done green, failed/error red and flaky/warning/pending amber. pageSize defaults to 10"
     },
     "LineChart": {
       "signature": "LineChart(data: {x: string | number, y: number, series?: string}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number, curve?: boolean)",

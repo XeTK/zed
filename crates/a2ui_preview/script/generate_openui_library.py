@@ -55,10 +55,10 @@ def p(name, schema, required=False):
     return (name, schema, required)
 
 
-c("Column", "Stacks children top to bottom. The usual page container. gap is in 4 px steps; weight shares a Row's width",
+c("Column", "Stacks children top to bottom. The usual page container. gap is in 4 px steps (gap 3 = 12 px); weight shares a Row's width",
   p("children", arr(ALL)), p("gap", N), p("align", ALIGN), p("justify", JUSTIFY),
   p("disableAutoSpacing", B), p("weight", N))
-c("Row", "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps",
+c("Row", "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps (gap 3 = 12 px)",
   p("children", arr(ALL)), p("gap", N), p("align", ALIGN), p("justify", JUSTIFY),
   p("disableAutoSpacing", B), p("weight", N))
 c("Box", "A flex container. gap and padding are in pixels, unlike Row and Column",
@@ -116,7 +116,7 @@ c("Accordion", "Collapsible items, closed at first; each shows text or a child c
   p("items", arr(obj({"title": S, "text": S, "child": ALL}, ["title"])), True), p("multiple", B))
 c("Section", "A titled, collapsible group of children, open at first",
   p("title", S, True), p("children", arr(ALL)), p("description", S), p("eyebrow", S))
-c("DataTable", "A table. Each column's key names a field of the row objects; label defaults to the key. pageSize defaults to 10",
+c("DataTable", "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours passed/ok/success/done green, failed/error red and flaky/warning/pending amber. pageSize defaults to 10",
   p("columns", arr(obj({"key": S, "label": S,
                         "format": enum("text", "number", "currency", "percent", "compact", "badge", "date"),
                         "align": enum("left", "center", "right")}, ["key"])), True),
