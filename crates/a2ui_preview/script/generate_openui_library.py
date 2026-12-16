@@ -55,10 +55,12 @@ def p(name, schema, required=False):
     return (name, schema, required)
 
 
-c("Column", "Stacks children top to bottom. The usual page container. gap is in 4 px steps (gap 3 = 12 px); weight shares a Row's width",
+GAP_NOTE = "gap is in 4 px steps (gap 3 = 12 px)"
+
+c("Column", f"Stacks children top to bottom. The usual page container. {GAP_NOTE}; weight shares a Row's width",
   p("children", arr(ALL)), p("gap", N), p("align", ALIGN), p("justify", JUSTIFY),
   p("disableAutoSpacing", B), p("weight", N))
-c("Row", "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps (gap 3 = 12 px)",
+c("Row", f"Places children side by side; charts, tables and cards share the width equally or by weight. {GAP_NOTE}",
   p("children", arr(ALL)), p("gap", N), p("align", ALIGN), p("justify", JUSTIFY),
   p("disableAutoSpacing", B), p("weight", N))
 c("Box", "A flex container. gap and padding are in pixels, unlike Row and Column",
