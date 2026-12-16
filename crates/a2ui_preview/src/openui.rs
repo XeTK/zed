@@ -202,6 +202,7 @@ mod tests {
     use super::*;
     use crate::catalog::Catalog;
     use crate::components::data_table::badge_tone;
+    use crate::charts::format::{Format, format_value};
     use crate::components::report::Tone;
 
     fn sorted_keys(value: &Json) -> Vec<&str> {
@@ -327,6 +328,12 @@ mod tests {
                 .iter()
                 .all(|line| !line.as_str().unwrap_or("\n").contains('\n'))
         );
+    }
+
+    #[test]
+    fn the_percent_rule_matches_how_a_percent_format_shows_a_value() {
+        assert!(PROMPT_RULES.iter().any(|rule| rule.contains("write 0.41 to show 41%")));
+        assert_eq!(format_value(0.41, &Format::Percent).expect("a percent"), "41%");
     }
 
     #[test]
