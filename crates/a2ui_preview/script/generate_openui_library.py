@@ -116,7 +116,7 @@ c("Accordion", "Collapsible items, closed at first; each shows text or a child c
   p("items", arr(obj({"title": S, "text": S, "child": ALL}, ["title"])), True), p("multiple", B))
 c("Section", "A titled, collapsible group of children, open at first",
   p("title", S, True), p("children", arr(ALL)), p("description", S), p("eyebrow", S))
-c("DataTable", "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours passed/ok/success/done green, failed/error red and flaky/warning/pending amber. pageSize defaults to 10",
+c("DataTable", "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10",
   p("columns", arr(obj({"key": S, "label": S,
                         "format": enum("text", "number", "currency", "percent", "compact", "badge", "date"),
                         "align": enum("left", "center", "right")}, ["key"])), True),

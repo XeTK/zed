@@ -2380,7 +2380,7 @@
       },
       "DataTable": {
         "type": "object",
-        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours passed/ok/success/done green, failed/error red and flaky/warning/pending amber. pageSize defaults to 10",
+        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10",
         "properties": {
           "columns": {
             "type": "array",
@@ -3889,7 +3889,7 @@
     },
     "DataTable": {
       "signature": "DataTable(columns: {key: string, label?: string, format?: \"text\" | \"number\" | \"currency\" | \"percent\" | \"compact\" | \"badge\" | \"date\", align?: \"left\" | \"center\" | \"right\"}[], rows: Record<string, any>[], title?: string, searchable?: boolean, pageSize?: number)",
-      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours passed/ok/success/done green, failed/error red and flaky/warning/pending amber. pageSize defaults to 10"
+      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10"
     },
     "LineChart": {
       "signature": "LineChart(data: {x: string | number, y: number, series?: string}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number, curve?: boolean)",
