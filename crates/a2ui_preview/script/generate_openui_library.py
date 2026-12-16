@@ -55,7 +55,7 @@ def p(name, schema, required=False):
     return (name, schema, required)
 
 
-GAP_NOTE = "gap is in 4 px steps (gap 3 = 12 px)"
+GAP_NOTE = "gap is in 4 px steps, so gap 3 = 12 px, unlike Box where gap is in pixels"
 
 c("Column", f"Stacks children top to bottom. The usual page container. {GAP_NOTE}; weight shares a Row's width",
   p("children", arr(ALL)), p("gap", N), p("align", ALIGN), p("justify", JUSTIFY),

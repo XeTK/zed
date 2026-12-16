@@ -175,7 +175,7 @@
     "$defs": {
       "Column": {
         "type": "object",
-        "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps (gap 3 = 12 px); weight shares a Row's width",
+        "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps, so gap 3 = 12 px, unlike Box where gap is in pixels; weight shares a Row's width",
         "properties": {
           "children": {
             "type": "array",
@@ -386,7 +386,7 @@
       },
       "Row": {
         "type": "object",
-        "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps (gap 3 = 12 px)",
+        "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps, so gap 3 = 12 px, unlike Box where gap is in pixels",
         "properties": {
           "children": {
             "type": "array",
@@ -3749,11 +3749,11 @@
   "components": {
     "Column": {
       "signature": "Column(children?: any[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", disableAutoSpacing?: boolean, weight?: number)",
-      "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps (gap 3 = 12 px); weight shares a Row's width"
+      "description": "Stacks children top to bottom. The usual page container. gap is in 4 px steps, so gap 3 = 12 px, unlike Box where gap is in pixels; weight shares a Row's width"
     },
     "Row": {
       "signature": "Row(children?: any[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", disableAutoSpacing?: boolean, weight?: number)",
-      "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps (gap 3 = 12 px)"
+      "description": "Places children side by side; charts, tables and cards share the width equally or by weight. gap is in 4 px steps, so gap 3 = 12 px, unlike Box where gap is in pixels"
     },
     "Box": {
       "signature": "Box(children?: any[], direction?: \"col\" | \"row\", gap?: number, padding?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", weight?: number)",
