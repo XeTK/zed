@@ -44,7 +44,7 @@ const PROMPT_RULES: &[&str] = &[
     "Call a component by name with positional arguments in the order of its signature below. Optional arguments (marked ?) can only be left out from the end.",
     "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
     "Values are written as in JSON, except that object keys need no quotes: \"text\", 12.5, true, null, [1, 2] and {label: \"Runs\", value: 120}.",
-    "A \"percent\" format, in a chart or a table column, takes a fraction: 0.41 shows as 41%.",
+    "A \"percent\" format, in a chart or a table column, takes a fraction between 0 and 1, not a whole number: write 0.41 to show 41%.",
     "Save the report as a file ending in .oui, or pass the text to show_a2ui_preview. A markdown code fence around it is allowed.",
 ];
 
