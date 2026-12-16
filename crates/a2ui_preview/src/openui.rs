@@ -39,7 +39,7 @@ pub fn parse_report(text: &str) -> (Surface, Vec<ProtocolError>) {
     lower(&evaluate(&program, library, &CustomFunctions::new()))
 }
 
-const PROMPT_RULES: [&str; 6] = [
+const PROMPT_RULES: &[&str] = &[
     "Write OpenUI Lang: one statement per line, `name = expression`. Start with `root = ...`, the component that is the whole page, usually a Column.",
     "Call a component by name with positional arguments in the order of its signature below. Optional arguments (marked ?) can only be left out from the end.",
     "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
