@@ -39,11 +39,12 @@ pub fn parse_report(text: &str) -> (Surface, Vec<ProtocolError>) {
     lower(&evaluate(&program, library, &CustomFunctions::new()))
 }
 
-const PROMPT_RULES: [&str; 5] = [
+const PROMPT_RULES: &[&str] = &[
     "Write OpenUI Lang: one statement per line, `name = expression`. Start with `root = ...`, the component that is the whole page, usually a Column.",
     "Call a component by name with positional arguments in the order of its signature below. Optional arguments (marked ?) can only be left out from the end.",
     "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
     "Values are written as in JSON, except that object keys need no quotes: \"text\", 12.5, true, null, [1, 2] and {label: \"Runs\", value: 120}.",
+    "A \"percent\" format, in a chart or a table column, takes a fraction between 0 and 1, not a whole number: write 0.41 to show 41%.",
     "Save the report as a file ending in .oui, or pass the text to show_a2ui_preview. A markdown code fence around it is allowed.",
 ];
 
@@ -200,6 +201,9 @@ fn lower_error(error: &OpenUiError) -> ProtocolError {
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
+    use crate::components::data_table::badge_tone;
+    use crate::charts::format::{Format, format_value};
+    use crate::components::report::Tone;
 
     fn sorted_keys(value: &Json) -> Vec<&str> {
         let mut keys: Vec<&str> = value
@@ -324,6 +328,34 @@ mod tests {
                 .iter()
                 .all(|line| !line.as_str().unwrap_or("\n").contains('\n'))
         );
+    }
+
+    #[test]
+    fn the_percent_rule_matches_how_a_percent_format_shows_a_value() {
+        assert!(PROMPT_RULES.iter().any(|rule| rule.contains("write 0.41 to show 41%")));
+        assert_eq!(format_value(0.41, &Format::Percent).expect("a percent"), "41%");
+    }
+
+    #[test]
+    fn the_badge_words_in_the_library_get_the_tones_badge_tone_gives_them() {
+        let library: Json = serde_json::from_str(LIBRARY_JSON).expect("valid JSON");
+        let description = library["components"]["DataTable"]["description"]
+            .as_str()
+            .expect("a description");
+        let groups: [(Tone, &[&str]); 3] = [
+            (Tone::Positive, &["passed", "pass", "ok", "success", "done"]),
+            (Tone::Negative, &["failed", "fail", "error", "err"]),
+            (Tone::Warning, &["flaky", "warn", "warning", "pending"]),
+        ];
+        for (tone, words) in groups {
+            for word in words {
+                assert_eq!(badge_tone(word), tone, "{word}");
+                assert!(
+                    description.contains(&format!("'{word}'")),
+                    "{word} is not documented"
+                );
+            }
+        }
     }
 
     #[test]
