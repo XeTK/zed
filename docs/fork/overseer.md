@@ -36,6 +36,18 @@ Zed treats any thread that runs on the agent named `Overseer` as the overseer.
   only it can end its loop. The time disappears once it has.
 - **Go to a thread it names:** click the thread's name in its report.
 
+## See what it is running
+
+The graph button on the sidebar row, or **Show Workflow Graph** with the
+overseer's thread open, draws the overseer above the threads it started, claimed
+or messaged. Each is marked **started** or **existing**, and a list underneath
+gives who holds its claim and the last message the overseer sent it. A thread the
+overseer only read is left out. Click a box to open its thread.
+
+The record comes from the overseer's own tool calls, so it holds only what was
+done while its thread was open in Zed. claude-acp does not report a model to
+this view yet, and its subagents appear only if it announces them as sessions.
+
 ## Limits
 
 - The check runs for as long as the thread is loaded. Zed keeps an idle
