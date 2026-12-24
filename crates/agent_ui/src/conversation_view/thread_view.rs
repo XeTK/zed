@@ -16004,6 +16004,7 @@ mod tests {
             cx.run_until_parked();
         }
 
+        // Two entries are "Open in Browser" and "Open in Editor"; zero means no file action.
         cx.update(|_, cx| {
             for (url, entry_count) in [
                 ("my report.html:2", 2),
