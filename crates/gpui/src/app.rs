@@ -2317,6 +2317,12 @@ impl App {
         self.platform.open_with_system(path)
     }
 
+    /// Returns the path of the application [`Self::open_with_system`] would use for `path`.
+    /// Only implemented on macOS; other platforms return `None`.
+    pub fn default_app_for_path(&self, path: &Path) -> Option<PathBuf> {
+        self.platform.default_app_for_path(path)
+    }
+
     /// Returns whether the user has configured scrollbars to auto-hide at the platform level.
     pub fn should_auto_hide_scrollbars(&self) -> bool {
         self.platform.should_auto_hide_scrollbars()

@@ -1020,6 +1020,12 @@ impl Platform for MacPlatform {
             .detach();
     }
 
+    fn default_app_for_path(&self, path: &Path) -> Option<PathBuf> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let app_url = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+        Some(PathBuf::from(app_url.path()?.to_string()))
+    }
+
     fn open_with_system(&self, path: &Path) {
         let path = path.to_owned();
         self.0
