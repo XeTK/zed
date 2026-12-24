@@ -2,7 +2,9 @@
 //! permission first, and an `ask` permission waits for you in Zed.
 
 use super::claims::{self, DEFAULT_CLAIM, MAX_CLAIM};
-use super::policy::{Capability, Policy, authorize, ensure_not_denied};
+use super::policy::{
+    Approval, Capability, Policy, authorize, authorize_offering_session, ensure_not_denied,
+};
 use super::{find_thread_metadata, live_conversation_views, truncate_for_prompt};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
@@ -28,6 +30,12 @@ pub(super) fn client_of(params: &Value) -> String {
         .as_str()
         .unwrap_or("an MCP client")
         .to_string()
+}
+
+/// The bridge process that sent the request, if it said. Unlike the client's
+/// name, another program cannot guess it.
+fn session_of(params: &Value) -> Option<&str> {
+    params["_session"].as_str()
 }
 
 /// A thread another program is driving must not be changed by a different one.
@@ -428,8 +436,14 @@ pub async fn claim_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     }
     ensure_not_driven_by_another(&metadata, &raw, cx)?;
 
-    if !holds_claim(&metadata, &raw, cx) {
-        authorize(
+    let session = session_of(&raw);
+    let session_approved = session.is_some_and(|session| {
+        cx.update(|cx| claims::session_may_claim(session, metadata.thread_id, cx))
+    });
+    if holds_claim(&metadata, &raw, cx) || session_approved {
+        ensure_not_denied(Capability::ClaimThread, cx).await?;
+    } else {
+        let approval = authorize_offering_session(
             Capability::ClaimThread,
             format!(
                 "Let {client} take over \"{}\" ({}).\n\nIt will be the one sending this thread messages, and the thread's own message box is locked until it hands the thread back, you take it back, or {} minutes pass.",
@@ -437,9 +451,20 @@ pub async fn claim_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
                 describe_folders(&metadata),
                 duration.as_secs() / 60
             ),
+            session.is_some(),
             cx,
         )
         .await?;
+        if let Some(session) = session {
+            cx.update(|cx| {
+                claims::approve_session(
+                    session,
+                    metadata.thread_id,
+                    approval == Approval::ForSession,
+                    cx,
+                )
+            });
+        }
     }
 
     // Open it first, so the lock and the banner show where you are looking.

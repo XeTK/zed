@@ -25,6 +25,9 @@ pub fn run() -> Result<()> {
         // What the client called itself when it said hello. Zed shows it when it
         // asks you to approve something and when a thread is being driven.
         let mut client: Option<String> = None;
+        // Lets Zed tell this bridge apart from any other program, whatever name
+        // the client gave, so you can allow it something for as long as it runs.
+        let session = uuid::Uuid::new_v4().simple().to_string();
         for line in stdin.lock().lines() {
             let line = line?;
             if line.trim().is_empty() {
@@ -33,7 +36,7 @@ pub fn run() -> Result<()> {
             let name = client.clone();
             let Some(response) = handle_line(
                 &line,
-                &|method, params| control_call(method, params, name.as_deref()),
+                &|method, params| control_call(method, params, name.as_deref(), &session),
                 &mut client,
             ) else {
                 continue;
@@ -345,12 +348,13 @@ fn all_tools() -> Vec<Value> {
 }
 
 #[cfg(unix)]
-fn control_call(method: &str, params: Value, client: Option<&str>) -> Result<Value> {
+fn control_call(method: &str, params: Value, client: Option<&str>, session: &str) -> Result<Value> {
     call_control_server(
         &paths::data_dir().join("control.json"),
         method,
         params,
         client,
+        Some(session),
     )
 }
 
@@ -360,6 +364,7 @@ fn call_control_server(
     method: &str,
     params: Value,
     client: Option<&str>,
+    session: Option<&str>,
 ) -> Result<Value> {
     use std::os::unix::net::UnixStream;
 
@@ -395,7 +400,7 @@ fn call_control_server(
     writeln!(
         writer,
         "{}",
-        json!({ "token": token, "client": client, "method": method, "params": params })
+        json!({ "token": token, "client": client, "session": session, "method": method, "params": params })
     )?;
     let mut response = String::new();
     std::io::BufReader::new(stream).read_line(&mut response)?;
@@ -680,7 +685,7 @@ mod tests {
                 .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             let response = if request["token"] == "secret" {
-                json!({ "ok": true, "result": { "echo": request["method"], "params": request["params"], "client": request["client"] } })
+                json!({ "ok": true, "result": { "echo": request["method"], "params": request["params"], "client": request["client"], "session": request["session"] } })
             } else {
                 json!({ "ok": false, "error": "invalid token" })
             };
@@ -692,11 +697,12 @@ mod tests {
             "list_threads",
             json!({ "limit": 2 }),
             Some("Claude"),
+            Some("session-id"),
         )
         .unwrap();
         assert_eq!(
             result,
-            json!({ "echo": "list_threads", "params": { "limit": 2 }, "client": "Claude" })
+            json!({ "echo": "list_threads", "params": { "limit": 2 }, "client": "Claude", "session": "session-id" })
         );
         server.join().unwrap();
     }
@@ -725,7 +731,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let discovery = directory.path().join("control.json");
         let socket = directory.path().join("s.sock");
-        let call = || call_control_server(&discovery, "list_threads", json!({}), None);
+        let call = || call_control_server(&discovery, "list_threads", json!({}), None, None);
 
         std::fs::write(&discovery, "not json").unwrap();
         assert!(format!("{:#}", call().unwrap_err()).contains("control.json is not valid"));
@@ -767,6 +773,7 @@ mod tests {
             &directory.path().join("control.json"),
             "list_threads",
             json!({}),
+            None,
             None,
         )
         .unwrap_err();

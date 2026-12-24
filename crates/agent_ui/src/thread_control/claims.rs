@@ -8,7 +8,10 @@
 use crate::thread_metadata_store::ThreadId;
 use anyhow::{Result, bail};
 use gpui::{App, BorrowAppContext as _, Global};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 pub const DEFAULT_CLAIM: Duration = Duration::from_secs(10 * 60);
 pub const MAX_CLAIM: Duration = Duration::from_secs(60 * 60);
@@ -23,6 +26,10 @@ struct Claim {
 pub struct ThreadClaims {
     claims: HashMap<ThreadId, Claim>,
     next_generation: u64,
+    /// The bridge sessions you allowed to claim any thread, each with the threads
+    /// you have since taken back from it, which it must ask for again. Kept in
+    /// memory only, so a restart of Zed forgets them.
+    approved_sessions: HashMap<String, HashSet<ThreadId>>,
 }
 
 impl Global for ThreadClaims {}
@@ -77,7 +84,38 @@ pub fn release(thread_id: ThreadId, client: Option<&str>, cx: &mut App) -> bool 
     if held_by_someone_else {
         return false;
     }
-    cx.update_global::<ThreadClaims, _>(|claims, _| claims.claims.remove(&thread_id).is_some())
+    cx.update_global::<ThreadClaims, _>(|claims, _| {
+        let ended = claims.claims.remove(&thread_id).is_some();
+        // Claims are held by name, not by session, so every approved session
+        // asks again for a thread you took back.
+        if ended && client.is_none() {
+            for taken_back in claims.approved_sessions.values_mut() {
+                taken_back.insert(thread_id);
+            }
+        }
+        ended
+    })
+}
+
+/// Whether `session` may claim `thread_id` without asking you.
+pub fn session_may_claim(session: &str, thread_id: ThreadId, cx: &App) -> bool {
+    cx.try_global::<ThreadClaims>()
+        .and_then(|claims| claims.approved_sessions.get(session))
+        .is_some_and(|taken_back| !taken_back.contains(&thread_id))
+}
+
+/// Records that you approved `session` claiming `thread_id`, and, with
+/// `for_any_thread`, claiming any thread from now on.
+pub fn approve_session(session: &str, thread_id: ThreadId, for_any_thread: bool, cx: &mut App) {
+    cx.update_global::<ThreadClaims, _>(|claims, _| {
+        if let Some(taken_back) = claims.approved_sessions.get_mut(session) {
+            taken_back.remove(&thread_id);
+        } else if for_any_thread {
+            claims
+                .approved_sessions
+                .insert(session.to_string(), HashSet::default());
+        }
+    });
 }
 
 fn expire(thread_id: ThreadId, generation: u64, cx: &mut App) {
@@ -134,6 +172,36 @@ mod tests {
             claim(second, "other", DEFAULT_CLAIM, cx).unwrap();
             assert!(release(first, Some("claude"), cx));
             assert_eq!(holder(second, cx).as_deref(), Some("other"));
+        });
+    }
+
+    #[gpui::test]
+    fn test_an_approved_session_asks_again_only_for_threads_taken_back(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (first, second) = (ThreadId::new(), ThreadId::new());
+        cx.update(|cx| {
+            assert!(!session_may_claim("session", first, cx));
+
+            // Allowing once does not cover other threads.
+            approve_session("session", first, false, cx);
+            assert!(!session_may_claim("session", second, cx));
+
+            approve_session("session", first, true, cx);
+            assert!(session_may_claim("session", first, cx));
+            assert!(session_may_claim("session", second, cx));
+            assert!(!session_may_claim("another session", second, cx));
+
+            claim(first, "claude", DEFAULT_CLAIM, cx).unwrap();
+            claim(second, "claude", DEFAULT_CLAIM, cx).unwrap();
+            // Handing a thread back is not you taking it back.
+            assert!(release(second, Some("claude"), cx));
+            assert!(release(first, None, cx));
+            assert!(!session_may_claim("session", first, cx));
+            assert!(session_may_claim("session", second, cx));
+
+            // Approving that thread again restores it.
+            approve_session("session", first, false, cx);
+            assert!(session_may_claim("session", first, cx));
         });
     }
 

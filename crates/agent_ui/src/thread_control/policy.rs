@@ -150,20 +150,42 @@ pub async fn ensure_not_denied(capability: Capability, cx: &mut AsyncApp) -> Res
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Once,
+    ForSession,
+}
+
 /// Decides whether `capability` may go ahead. `summary` says what is about to
 /// happen, in words a person can judge, and is what an `ask` permission shows.
 pub async fn authorize(capability: Capability, summary: String, cx: &mut AsyncApp) -> Result<()> {
+    authorize_offering_session(capability, summary, false, cx)
+        .await
+        .map(|_| ())
+}
+
+/// As `authorize`, and with `offer_session` an `ask` permission also offers to
+/// allow it for the rest of the asking program's session.
+pub async fn authorize_offering_session(
+    capability: Capability,
+    summary: String,
+    offer_session: bool,
+    cx: &mut AsyncApp,
+) -> Result<Approval> {
     let permission = cx.update(|cx| Policy::current(cx).permission(capability));
     let outcome = match permission {
         ThreadControlPermission::Deny => Err(anyhow!(
             "{} is not allowed. Zed's agent.thread_control and agent.thread_control_permissions settings decide this.",
             capability.name()
         )),
-        ThreadControlPermission::Allow => Ok(()),
-        ThreadControlPermission::Ask => ask_the_user(capability, &summary, cx).await,
+        ThreadControlPermission::Allow => Ok(Approval::Once),
+        ThreadControlPermission::Ask => ask_the_user(capability, &summary, offer_session, cx).await,
     };
     match &outcome {
-        Ok(()) => log::info!("thread control: {} allowed: {summary}", capability.name()),
+        Ok(approval) => log::info!(
+            "thread control: {} allowed ({approval:?}): {summary}",
+            capability.name()
+        ),
         Err(error) => log::info!(
             "thread control: {} refused ({error}): {summary}",
             capability.name()
@@ -172,7 +194,17 @@ pub async fn authorize(capability: Capability, summary: String, cx: &mut AsyncAp
     outcome
 }
 
-async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) -> Result<()> {
+async fn ask_the_user(
+    capability: Capability,
+    summary: &str,
+    offer_session: bool,
+    cx: &mut AsyncApp,
+) -> Result<Approval> {
+    let answers: &[&str] = if offer_session {
+        &["Allow", "Allow for This Session", "Deny"]
+    } else {
+        &["Allow", "Deny"]
+    };
     let answer = cx.update(|cx| {
         let window = cx
             .active_window()
@@ -192,7 +224,7 @@ async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) 
                         _ => "Another program wants to change a Zed thread",
                     },
                     Some(summary),
-                    &["Allow", "Deny"],
+                    answers,
                     cx,
                 )
             })
@@ -205,7 +237,8 @@ async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) 
         );
     };
     match answer.await {
-        Ok(0) => Ok(()),
+        Ok(0) => Ok(Approval::Once),
+        Ok(1) if offer_session => Ok(Approval::ForSession),
         _ => bail!("you denied {} in Zed", capability.name()),
     }
 }

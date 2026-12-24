@@ -13395,6 +13395,80 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_session_allowed_to_claim_asks_again_only_after_you_take_a_thread_back(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let session = "0123456789abcdef0123456789abcdef";
+        let claim = json!({ "id": thread_id.clone(), "_client": "Claude", "_session": session });
+        let release = json!({ "id": thread_id.clone(), "_client": "Claude" });
+
+        let task = start_control_call("claim_thread", claim.clone(), &mut cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Allow for This Session");
+        task.await.unwrap();
+        control_call("release_thread", release.clone(), &mut cx)
+            .await
+            .unwrap();
+
+        // The same session claims again without asking.
+        control_call("claim_thread", claim.clone(), &mut cx)
+            .await
+            .unwrap();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(claim_holder(&thread_id, &mut cx).as_deref(), Some("Claude"));
+
+        // It does not cover anything else that program does.
+        let task = start_control_call(
+            "rename_thread",
+            json!({ "id": thread_id.clone(), "title": "x", "_client": "Claude", "_session": session }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "renaming still asks");
+        cx.simulate_prompt_answer("Deny");
+        task.await.unwrap_err();
+
+        // Taking the thread back means it must ask for this thread again.
+        cx.update(|_, cx| {
+            let thread_id = panel
+                .read(cx)
+                .active_conversation_view()
+                .unwrap()
+                .read(cx)
+                .thread_id;
+            crate::thread_control::claims::release(thread_id, None, cx);
+        });
+        let task = start_control_call("claim_thread", claim.clone(), &mut cx);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "a thread you took back asks again");
+        cx.simulate_prompt_answer("Allow");
+        task.await.unwrap();
+        control_call("release_thread", release, &mut cx)
+            .await
+            .unwrap();
+
+        // Another session of a program with the same name is asked.
+        let task = start_control_call(
+            "claim_thread",
+            json!({ "id": thread_id.clone(), "_client": "Claude", "_session": "fedcba9876543210fedcba9876543210" }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "another session asks");
+        cx.simulate_prompt_answer("Deny");
+        task.await.unwrap_err();
+    }
+
+    #[gpui::test]
     async fn test_thread_control_ask_waits_for_the_user(cx: &mut TestAppContext) {
         use settings::{ThreadControlMode, ThreadControlPermission};
         let (_panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;
