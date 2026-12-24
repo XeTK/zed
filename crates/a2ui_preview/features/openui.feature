@@ -65,3 +65,8 @@ Feature: OpenUI Lang reports
     Given the Stack report with every component registered
     When it is rendered
     Then no error is reported
+
+  Scenario: An inline header is a heading with the official argument names
+    Given an InlineHeader with a heading and a description
+    When it is rendered
+    Then it renders as a Heading with that text and subtitle

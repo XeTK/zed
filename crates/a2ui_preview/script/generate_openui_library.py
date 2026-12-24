@@ -82,6 +82,8 @@ c("Text", "Body text. weight is a flex weight in a Row, not a font weight",
 c("Title", "A page or section title (default md, strong)",
   p("text", S, True), p("size", enum("sm", "md", "lg", "xl", "2xl", "3xl")), p("strong", B))
 c("Heading", "A heading with an optional subtitle under it", p("text", S, True), p("subtitle", S))
+c("InlineHeader", "A compact heading with an optional description under it, as in the official OpenUI library",
+  p("heading", S, True), p("description", S))
 c("Caption", "Muted secondary text (default lg)", p("text", S, True), p("size", enum("sm", "md", "lg")))
 c("Label", "A small label (default sm, medium)",
   p("text", S, True), p("size", enum("3xs", "2xs", "xs", "sm", "md", "lg")), p("fontWeight", WEIGHT))

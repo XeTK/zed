@@ -39,6 +39,9 @@
       "Heading": {
         "$ref": "#/$defs/Heading"
       },
+      "InlineHeader": {
+        "$ref": "#/$defs/InlineHeader"
+      },
       "Caption": {
         "$ref": "#/$defs/Caption"
       },
@@ -219,6 +222,9 @@
                 },
                 {
                   "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/InlineHeader"
                 },
                 {
                   "$ref": "#/$defs/Caption"
@@ -435,6 +441,9 @@
                   "$ref": "#/$defs/Heading"
                 },
                 {
+                  "$ref": "#/$defs/InlineHeader"
+                },
+                {
                   "$ref": "#/$defs/Caption"
                 },
                 {
@@ -647,6 +656,9 @@
                 },
                 {
                   "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/InlineHeader"
                 },
                 {
                   "$ref": "#/$defs/Caption"
@@ -868,6 +880,9 @@
                 },
                 {
                   "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/InlineHeader"
                 },
                 {
                   "$ref": "#/$defs/Caption"
@@ -1100,6 +1115,9 @@
                   "$ref": "#/$defs/Heading"
                 },
                 {
+                  "$ref": "#/$defs/InlineHeader"
+                },
+                {
                   "$ref": "#/$defs/Caption"
                 },
                 {
@@ -1285,6 +1303,9 @@
                 "$ref": "#/$defs/Heading"
               },
               {
+                "$ref": "#/$defs/InlineHeader"
+              },
+              {
                 "$ref": "#/$defs/Caption"
               },
               {
@@ -1464,6 +1485,9 @@
               },
               {
                 "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/InlineHeader"
               },
               {
                 "$ref": "#/$defs/Caption"
@@ -1690,6 +1714,21 @@
         },
         "required": [
           "text"
+        ]
+      },
+      "InlineHeader": {
+        "type": "object",
+        "description": "A compact heading with an optional description under it, as in the official OpenUI library",
+        "properties": {
+          "heading": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "heading"
         ]
       },
       "Caption": {
@@ -2289,6 +2328,9 @@
                       "$ref": "#/$defs/Heading"
                     },
                     {
+                      "$ref": "#/$defs/InlineHeader"
+                    },
+                    {
                       "$ref": "#/$defs/Caption"
                     },
                     {
@@ -2485,6 +2527,9 @@
                 },
                 {
                   "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/InlineHeader"
                 },
                 {
                   "$ref": "#/$defs/Caption"
@@ -3091,6 +3136,9 @@
                 "$ref": "#/$defs/Heading"
               },
               {
+                "$ref": "#/$defs/InlineHeader"
+              },
+              {
                 "$ref": "#/$defs/Caption"
               },
               {
@@ -3373,6 +3421,9 @@
                       "$ref": "#/$defs/Heading"
                     },
                     {
+                      "$ref": "#/$defs/InlineHeader"
+                    },
+                    {
                       "$ref": "#/$defs/Caption"
                     },
                     {
@@ -3564,6 +3615,9 @@
                 "$ref": "#/$defs/Heading"
               },
               {
+                "$ref": "#/$defs/InlineHeader"
+              },
+              {
                 "$ref": "#/$defs/Caption"
               },
               {
@@ -3737,6 +3791,9 @@
               },
               {
                 "$ref": "#/$defs/Heading"
+              },
+              {
+                "$ref": "#/$defs/InlineHeader"
               },
               {
                 "$ref": "#/$defs/Caption"
@@ -4063,6 +4120,10 @@
     "Heading": {
       "signature": "Heading(text: string, subtitle?: string)",
       "description": "A heading with an optional subtitle under it"
+    },
+    "InlineHeader": {
+      "signature": "InlineHeader(heading: string, description?: string)",
+      "description": "A compact heading with an optional description under it, as in the official OpenUI library"
     },
     "Caption": {
       "signature": "Caption(text: string, size?: \"sm\" | \"md\" | \"lg\")",
