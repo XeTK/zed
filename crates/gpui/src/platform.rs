@@ -497,6 +497,10 @@ pub trait Platform: 'static {
     fn can_select_mixed_files_and_dirs(&self) -> bool;
     fn reveal_path(&self, path: &Path);
     fn open_with_system(&self, path: &Path);
+    /// The application `open_with_system` would use for `path`, where the platform can tell.
+    fn default_app_for_path(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_reopen(&self, callback: Box<dyn FnMut()>);

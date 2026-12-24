@@ -107,6 +107,13 @@
       "pr": 39
     },
     {
+      "section": "projects",
+      "title": "Open a tab's file in its default app",
+      "details": [
+        "Right-click an editor tab to open its file in its default app, such as **Open in Safari**. The entry is hidden when that app is Zed."
+      ]
+    },
+    {
       "section": "agent",
       "title": "Elapsed time on tool calls",
       "details": [
