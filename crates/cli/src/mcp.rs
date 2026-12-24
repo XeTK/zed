@@ -277,9 +277,23 @@ fn all_tools() -> Vec<Value> {
                 "properties": {
                     "project": { "type": "string", "description": "A folder that is open in Zed, as listed by list_projects." },
                     "text": { "type": "string", "description": "The first message." },
+                    "model": { "type": "string", "description": "The model to run on, by its value or name. Zed's own agent takes provider/model-id; other agents take what get_thread lists in model_choices for one of their threads. An unavailable model is an error that lists the choices, and nothing is sent. Leave out for the agent's default." },
                     "agent": { "type": "string", "description": "The agent to use. The Zed agent when left out." },
                 },
                 "required": ["project", "text"],
+            },
+            "annotations": changes_a_thread,
+        }),
+        json!({
+            "name": "set_model",
+            "description": "Change the model of an open, idle Zed thread, from its next turn. It does not change the person's default model. The choices are in get_thread's model_choices. If the result's status is waiting_for_approval, call set_model again with the same arguments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "A thread id from list_threads." },
+                    "model": { "type": "string", "description": "A value or name from get_thread's model_choices." },
+                },
+                "required": ["id", "model"],
             },
             "annotations": changes_a_thread,
         }),
@@ -572,7 +586,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());

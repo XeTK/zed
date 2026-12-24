@@ -16,6 +16,7 @@ pub(crate) mod actions;
 pub(crate) mod approval;
 pub(crate) mod claims;
 mod handoff;
+pub(crate) mod model;
 pub(crate) mod policy;
 mod preview;
 
@@ -286,7 +287,7 @@ pub(crate) async fn handle_request(
         "get_handoff" => get_handoff(params, cx).await,
         "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
-        "claim_thread" | "create_thread" => wait_for_answer(method, params, cx).await,
+        "claim_thread" | "create_thread" | "set_model" => wait_for_answer(method, params, cx).await,
         "release_thread" => actions::release_thread(params, cx).await,
         "send_message" => actions::send_message(params, cx).await,
         "cancel_turn" => actions::cancel_turn(params, cx).await,
@@ -321,10 +322,10 @@ async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Resu
             .spawn({
                 let method = method.to_string();
                 async move |cx| {
-                    let result = if method == "claim_thread" {
-                        actions::claim_thread(params, cx).await
-                    } else {
-                        actions::create_thread(params, cx).await
+                    let result = match method.as_str() {
+                        "claim_thread" => actions::claim_thread(params, cx).await,
+                        "set_model" => actions::set_model(params, cx).await,
+                        _ => actions::create_thread(params, cx).await,
                     };
                     result.map_err(|error| format!("{error:#}"))
                 }
@@ -357,7 +358,7 @@ async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Resu
         Either::Right(_) => Ok(json!({
             "status": "waiting_for_approval",
             "message": format!(
-                "The person has not answered in Zed yet. Call {method} again with the same arguments to keep waiting: that will not ask them twice{}.",
+                "Not done yet: waiting for the person to answer in Zed, or for the agent. Call {method} again with the same arguments to keep waiting: that will not ask them twice{}.",
                 if method == "create_thread" { " or start a second thread" } else { "" }
             ),
         })),
@@ -516,6 +517,7 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
         .unwrap_or(DEFAULT_THREAD_LIMIT)
         .min(MAX_THREAD_LIMIT);
     let statuses = live_statuses(cx);
+    let live_views = live_conversation_views(cx);
     let lineage = ThreadLineage::try_global(cx);
     let policy = Policy::current(cx);
     let store = ThreadMetadataStore::global(cx).read(cx);
@@ -558,6 +560,12 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
                 "draft": metadata.is_draft(),
                 "archived": metadata.archived,
                 "claimed_by": claims::holder(metadata.thread_id, cx),
+                "model": model::current_or_unknown(
+                    live_views
+                        .iter()
+                        .find(|(_, view)| view.read(cx).thread_id == metadata.thread_id)
+                        .and_then(|(_, view)| model::current(view, cx)),
+                ),
                 "created_at": metadata.created_at,
                 "updated_at": metadata.updated_at,
                 "last_interacted_at": metadata.interacted_at,
@@ -902,7 +910,7 @@ async fn get_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         .skip(params.offset)
         .take(limit)
         .collect();
-    Ok(json!({
+    let mut result = json!({
         "id": metadata.thread_id.to_key_string(),
         "title": metadata.display_title(),
         "agent": metadata.agent_id.to_string(),
@@ -912,7 +920,9 @@ async fn get_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         "total_entries": total_entries,
         "offset": params.offset,
         "entries": entries,
-    }))
+    });
+    cx.update(|cx| model::report(metadata.thread_id, &mut result, cx));
+    Ok(result)
 }
 
 enum Source {
@@ -1020,6 +1030,7 @@ pub(crate) async fn handoff_json(
             .map(|path| path.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
     );
+    cx.update(|cx| model::report(metadata.thread_id, &mut value, cx));
     Ok(value)
 }
 

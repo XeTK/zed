@@ -1219,6 +1219,7 @@ impl AcpConnection {
         let session_id = session_id.clone();
         let config_options = config_options.clone();
         let connection = self.connection.clone();
+        config_options.applying_defaults.set(true);
         cx.spawn(async move |_| {
             let mut attempted_defaults = Vec::new();
             loop {
@@ -1296,6 +1297,7 @@ impl AcpConnection {
                     .await
                     .log_err();
             }
+            config_options.applying_defaults.set(false);
         })
     }
 }
@@ -10477,6 +10479,10 @@ impl acp_thread::AgentSessionConfigOptions for AcpSessionConfigOptions {
 
     fn watch(&self, _cx: &mut App) -> Option<watch::Receiver<()>> {
         Some(self.config_options.rx.clone())
+    }
+
+    fn is_applying_defaults(&self) -> bool {
+        self.config_options.applying_defaults.get()
     }
 }
 

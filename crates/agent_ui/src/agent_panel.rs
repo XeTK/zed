@@ -11967,6 +11967,7 @@ mod tests {
                         send_message: Some(permission),
                         create_thread: Some(permission),
                         cancel_turn: Some(permission),
+                        set_model: Some(permission),
                         archive_thread: Some(permission),
                         rename_thread: Some(permission),
                         open_preview: Some(permission),
@@ -13577,6 +13578,255 @@ mod tests {
         assert_eq!(created_later["created"], true);
         assert!(pending_approval(&mut cx).is_none());
         assert_eq!(threads_started_with_it(&mut cx), 2);
+    }
+
+    /// Makes `modelled`, an external agent with these models, available to the panel.
+    fn connect_model_agent(
+        panel: &Entity<AgentPanel>,
+        models: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> StubAgentConnection {
+        let connection = StubAgentConnection::new().with_model_option(models);
+        panel.update(cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                store.restart_connection(
+                    Agent::Custom {
+                        id: "modelled".into(),
+                    },
+                    Rc::new(StubAgentServer::new(connection.clone())),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        connection
+    }
+
+    fn user_messages(panel: &Entity<AgentPanel>, id: &str, cx: &mut VisualTestContext) -> usize {
+        panel.read_with(cx, |panel, cx| {
+            panel
+                .conversation_views()
+                .into_iter()
+                .filter(|view| view.read(cx).thread_id.to_key_string() == id)
+                .filter_map(|view| view.read(cx).root_thread(cx))
+                .flat_map(|thread| {
+                    thread
+                        .read(cx)
+                        .entries()
+                        .iter()
+                        .filter(|entry| {
+                            matches!(entry, acp_thread::AgentThreadEntry::UserMessage(_))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .count()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_creates_and_changes_threads_on_a_chosen_model(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, native_id) = setup_panel_with_thread(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        connect_model_agent(&panel, &["big", "small", "broken"], &mut cx);
+
+        // A create that cannot have its model leaves no thread and sends nothing.
+        let threads = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+        };
+        let before = threads(&mut cx);
+        for (model, expected) in [("tiny", "big (BIG), small (SMALL)"), ("broken", "refused")] {
+            let error = control_call(
+                "create_thread",
+                json!({ "project": "/project", "agent": "modelled", "model": model, "text": "go" }),
+                &mut cx,
+            )
+            .await
+            .unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains(expected), "{error}");
+            assert!(error.contains("nothing was sent"), "{error}");
+            assert_eq!(threads(&mut cx), before);
+        }
+
+        let created = control_call(
+            "create_thread",
+            json!({ "project": "/project", "agent": "modelled", "model": "SMALL", "text": "go" }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(created["model"], "small");
+        let id = created["id"].as_str().expect("an id").to_string();
+        assert_eq!(user_messages(&panel, &id, &mut cx), 1);
+
+        // It is still running its first turn.
+        let change = json!({ "id": id.clone(), "model": "big", "_client": "Claude" });
+        let error = control_call("set_model", change.clone(), &mut cx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("busy"), "{error}");
+        control_call("cancel_turn", json!({ "id": id.clone() }), &mut cx)
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let changed = control_call("set_model", change.clone(), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(changed["model"], "big");
+        for (model, expected) in [("tiny", "not available"), ("broken", "refused")] {
+            let error = control_call(
+                "set_model",
+                json!({ "id": id.clone(), "model": model }),
+                &mut cx,
+            )
+            .await
+            .unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+        let read = control_call("get_thread", json!({ "id": id.clone() }), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(read["model"], "big", "failed changes keep the model");
+        assert_eq!(read["model_choices"][1]["value"], "small");
+        let listed = control_call("list_threads", json!({}), &mut cx)
+            .await
+            .unwrap();
+        assert!(
+            listed["threads"]
+                .as_array()
+                .expect("threads")
+                .iter()
+                .any(|thread| thread["id"] == id.as_str() && thread["model"] == "big")
+        );
+        let notices = panel.read_with(&cx, |panel, cx| {
+            panel
+                .conversation_views()
+                .into_iter()
+                .filter(|view| view.read(cx).thread_id.to_key_string() == id)
+                .filter_map(|view| view.read(cx).root_thread(cx))
+                .map(|thread| format!("{:?}", thread.read(cx).notices()))
+                .collect::<String>()
+        });
+        assert!(
+            notices.contains("Claude set this thread's model to BIG"),
+            "{notices}"
+        );
+
+        // Unclaimed, it asks. Claimed, only its holder may, without being asked.
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let task = start_control_call("set_model", change, &mut cx);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Deny");
+        task.await.unwrap_err();
+
+        let task = start_control_call(
+            "claim_thread",
+            json!({ "id": id.clone(), "_client": "Claude" }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut cx);
+        task.await.unwrap();
+        let by_holder = control_call(
+            "set_model",
+            json!({ "id": id.clone(), "model": "small", "_client": "Claude" }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_holder["model"], "small");
+        let error = control_call(
+            "set_model",
+            json!({ "id": id.clone(), "model": "big", "_client": "Other" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("being driven by Claude"),
+            "{error}"
+        );
+        assert!(!cx.has_pending_prompt());
+
+        // The thread of an agent with no model option.
+        let error = control_call(
+            "set_model",
+            json!({ "id": native_id, "model": "small" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("doesn't let Zed choose its model"),
+            "{error}"
+        );
+
+        // Zed's own agent: an unknown model is refused before you are asked.
+        let error = control_call(
+            "create_thread",
+            json!({ "project": "/project", "model": "no-such/model", "text": "go" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("The choices are"), "{error}");
+        assert!(pending_approval(&mut cx).is_none());
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_says_when_an_agent_has_no_model_option(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, _thread_id) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        panel.update(&mut cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                store.restart_connection(
+                    Agent::Custom {
+                        id: "modelled".into(),
+                    },
+                    Rc::new(StubAgentServer::new(StubAgentConnection::new())),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let error = control_call(
+            "create_thread",
+            json!({ "project": "/project", "agent": "modelled", "model": "small", "text": "go" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("doesn't let Zed choose its model"),
+            "{error}"
+        );
+        assert!(error.contains("nothing was sent"), "{error}");
     }
 
     #[gpui::test]

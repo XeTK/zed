@@ -17,17 +17,19 @@ pub enum Capability {
     SendMessage,
     CreateThread,
     CancelTurn,
+    SetModel,
     ArchiveThread,
     RenameThread,
     OpenPreview,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 7] = [
+    pub const ALL: [Capability; 8] = [
         Capability::ClaimThread,
         Capability::SendMessage,
         Capability::CreateThread,
         Capability::CancelTurn,
+        Capability::SetModel,
         Capability::ArchiveThread,
         Capability::RenameThread,
         Capability::OpenPreview,
@@ -41,6 +43,7 @@ impl Capability {
             Capability::SendMessage => "send_message",
             Capability::CreateThread => "create_thread",
             Capability::CancelTurn => "cancel_turn",
+            Capability::SetModel => "set_model",
             Capability::ArchiveThread => "archive_thread",
             Capability::RenameThread => "rename_thread",
             Capability::OpenPreview => "open_preview",
@@ -93,6 +96,7 @@ impl Policy {
             Capability::SendMessage => self.permissions.send_message,
             Capability::CreateThread => self.permissions.create_thread,
             Capability::CancelTurn => self.permissions.cancel_turn,
+            Capability::SetModel => self.permissions.set_model,
             Capability::ArchiveThread => self.permissions.archive_thread,
             Capability::RenameThread => self.permissions.rename_thread,
             Capability::OpenPreview => self.permissions.open_preview,
@@ -295,6 +299,7 @@ mod tests {
                 send_message: ThreadControlPermission::Allow,
                 create_thread: ThreadControlPermission::Deny,
                 cancel_turn: ThreadControlPermission::Ask,
+                set_model: ThreadControlPermission::Ask,
                 archive_thread: ThreadControlPermission::Allow,
                 rename_thread: ThreadControlPermission::Deny,
                 open_preview: ThreadControlPermission::Allow,
@@ -312,6 +317,7 @@ mod tests {
                 ("send_message", ThreadControlPermission::Allow),
                 ("create_thread", ThreadControlPermission::Deny),
                 ("cancel_turn", ThreadControlPermission::Ask),
+                ("set_model", ThreadControlPermission::Ask),
                 ("archive_thread", ThreadControlPermission::Allow),
                 ("rename_thread", ThreadControlPermission::Deny),
                 ("open_preview", ThreadControlPermission::Allow),

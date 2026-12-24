@@ -1486,6 +1486,8 @@
       "create_thread": "ask",
       // Stop the agent that is running in a thread.
       "cancel_turn": "ask",
+      // Change the model of an idle thread. Your default model is not changed.
+      "set_model": "ask",
       // Archive or restore a thread.
       "archive_thread": "ask",
       // Change a thread's title.

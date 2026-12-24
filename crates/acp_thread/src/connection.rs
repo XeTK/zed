@@ -462,6 +462,12 @@ pub trait AgentSessionConfigOptions {
         false
     }
 
+    /// Whether the user's default options are still being applied to a new
+    /// session. A value set meanwhile may be overwritten by them.
+    fn is_applying_defaults(&self) -> bool {
+        false
+    }
+
     /// Set a config option value
     /// Returns the full updated list of config options
     fn set_config_option(
@@ -1056,6 +1062,7 @@ mod test_support {
         shutdown_calls: Arc<AtomicUsize>,
         next_cancel_error: Arc<Mutex<Option<anyhow::Error>>>,
         supports_receipt_submissions: bool,
+        model_option: Option<StubModelOption>,
         supports_retry: bool,
         supports_load_session: bool,
         supports_close_session: bool,
@@ -1086,6 +1093,50 @@ mod test_support {
         }
     }
 
+    #[derive(Clone)]
+    struct StubModelOption {
+        current: Arc<Mutex<String>>,
+        values: Vec<String>,
+    }
+
+    impl AgentSessionConfigOptions for StubModelOption {
+        fn config_options(&self) -> Vec<acp_v2::SessionConfigOption> {
+            let choices = self
+                .values
+                .iter()
+                .map(|value| {
+                    acp_v2::SessionConfigSelectOption::new(value.clone(), value.to_uppercase())
+                })
+                .collect::<Vec<_>>();
+            vec![
+                acp_v2::SessionConfigOption::select(
+                    "model",
+                    "Model",
+                    self.current.lock().clone(),
+                    choices,
+                )
+                .category(acp_v2::SessionConfigOptionCategory::Model),
+            ]
+        }
+
+        fn set_config_option(
+            &self,
+            _config_id: acp_v2::SessionConfigId,
+            value: acp_v2::SessionConfigOptionValue,
+            _cx: &mut App,
+        ) -> Task<Result<Vec<acp_v2::SessionConfigOption>>> {
+            match value {
+                acp_v2::SessionConfigOptionValue::Id { value, .. }
+                    if value.0.as_ref() != "broken" =>
+                {
+                    *self.current.lock() = value.0.to_string();
+                    Task::ready(Ok(self.config_options()))
+                }
+                _ => Task::ready(Err(anyhow::anyhow!("that model is broken"))),
+            }
+        }
+    }
+
     impl StubAgentConnection {
         pub fn new() -> Self {
             Self {
@@ -1108,6 +1159,7 @@ mod test_support {
                 permission_requests: HashMap::default(),
                 sessions: Arc::default(),
                 supports_receipt_submissions: false,
+                model_option: None,
                 supports_retry: false,
                 supports_load_session: false,
                 supports_close_session: false,
@@ -1304,6 +1356,16 @@ mod test_support {
             self
         }
 
+        /// Offers a `model` session option with these values, the first current.
+        /// Setting the value `broken` fails.
+        pub fn with_model_option(mut self, values: &[&str]) -> Self {
+            self.model_option = Some(StubModelOption {
+                current: Arc::new(Mutex::new(values.first().unwrap_or(&"").to_string())),
+                values: values.iter().map(|value| value.to_string()).collect(),
+            });
+            self
+        }
+
         pub fn with_telemetry_id(mut self, telemetry_id: SharedString) -> Self {
             self.telemetry_id = telemetry_id;
             self
@@ -1402,6 +1464,15 @@ mod test_support {
             _session_id: &acp_v2::SessionId,
         ) -> Option<Rc<dyn AgentModelSelector>> {
             Some(self.model_selector_impl())
+        }
+
+        fn session_config_options(
+            &self,
+            _session_id: &acp_v2::SessionId,
+            _cx: &App,
+        ) -> Option<Rc<dyn AgentSessionConfigOptions>> {
+            let option = self.model_option.clone()?;
+            Some(Rc::new(option))
         }
 
         fn new_session(
