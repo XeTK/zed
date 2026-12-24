@@ -48,6 +48,17 @@ The record comes from the overseer's own tool calls, so it holds only what was
 done while its thread was open in Zed. claude-acp does not report a model to
 this view yet, and its subagents appear only if it announces them as sessions.
 
+## Follow
+
+**Follow** on the sidebar row (or **agent: follow overseer**) shows whichever
+thread the overseer last started, claimed or messaged, and the file and line its
+agent is working on. The workflow view has a **Follow** button for each thread
+too. The status bar says what is followed. Any key or click stops it.
+
+It uses Zed's own "follow the agent", so it sees only what the agent reports.
+claude-acp reports a file and line for reads and edits, a file alone for some
+writes, and nothing for commands. An edit made by a shell command is invisible.
+
 ## Limits
 
 - The check runs for as long as the thread is loaded. Zed keeps an idle
