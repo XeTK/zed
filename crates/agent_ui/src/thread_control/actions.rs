@@ -681,9 +681,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_workspaces_keeps_a_window_without_an_agent_panel(
-        cx: &mut TestAppContext,
-    ) {
+    async fn test_open_workspaces_keeps_a_window_without_an_agent_panel(cx: &mut TestAppContext) {
         crate::test_support::init_test(cx);
         let fs = fs::FakeFs::new(cx.executor());
         fs.insert_tree("/code/zed", json!({})).await;
@@ -691,7 +689,11 @@ mod tests {
         open_window(&fs, "/code/zed", false, cx).await;
 
         let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
-        assert_eq!(open.len(), 2, "the window without a panel still has the folder");
+        assert_eq!(
+            open.len(),
+            2,
+            "the window without a panel still has the folder"
+        );
         assert_eq!(open.iter().filter(|open| open.panel.is_some()).count(), 1);
     }
 
@@ -711,9 +713,14 @@ mod tests {
         assert!(chosen.is_ok(), "one machine needs no host");
 
         let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
-        let error = choose_host("/code/zed", Some("laptop"), open, |open| open.host.as_ref())
-            .err()
-            .expect("no open window is on a host called laptop");
+        let error = choose_host(
+            "/code/zed",
+            Some("laptop"),
+            open,
+            |open| open.host.as_ref(),
+        )
+        .err()
+        .expect("no open window is on a host called laptop");
         assert!(
             error.to_string().contains("not open in Zed on laptop"),
             "{error}"
