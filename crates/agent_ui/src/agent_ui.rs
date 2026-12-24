@@ -21,6 +21,7 @@ mod mode_selector;
 mod model_search;
 mod model_selector;
 mod model_selector_popover;
+pub mod overseer;
 mod profile_selector;
 mod system_notifications;
 mod terminal_codegen;
@@ -446,6 +447,10 @@ actions!(
         ShowWorkflowGraph,
         /// Shows every multi-agent workflow used in the last 24 hours, by project, as live graphs.
         ShowAgentsOverview,
+        /// Opens the overseer's thread, starting it if there is none.
+        OpenOverseer,
+        /// Asks the overseer to stop its repeating check.
+        StopOverseerChecks,
         /// Copies the current thread to the clipboard as JSON for debugging.
         CopyThreadToClipboard,
         /// Loads a thread from the clipboard JSON for debugging.
@@ -813,6 +818,7 @@ pub fn init(
     thread_metadata_store::init(cx);
     thread_lineage::init(cx);
     workflow_graph_view::init(cx);
+    overseer::init(cx);
     thread_control::init(cx);
     terminal_thread_metadata_store::init(cx);
 

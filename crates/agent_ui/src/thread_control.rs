@@ -22,7 +22,7 @@ use crate::AgentPanel;
 use crate::conversation_view::ConversationView;
 use crate::thread_lineage::ThreadLineage;
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
-use acp_thread::{AcpThread, AgentThreadEntry, ThreadStatus, ToolCallStatus};
+use acp_thread::{AcpThread, AgentThreadEntry, MentionUri, ThreadStatus, ToolCallStatus};
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
@@ -281,7 +281,7 @@ pub(crate) async fn handle_request(
 }
 
 /// The conversations open in an agent panel, with the window each is in.
-fn live_conversation_views(
+pub(crate) fn live_conversation_views(
     cx: &App,
 ) -> Vec<(gpui::WindowHandle<MultiWorkspace>, Entity<ConversationView>)> {
     let mut views = Vec::new();
@@ -304,17 +304,23 @@ fn live_conversation_views(
     views
 }
 
-/// A thread by id. A thread outside the folders thread control is limited to
-/// looks exactly like one that does not exist.
+/// Whether programs may see and act on a thread. The overseer is a program that
+/// uses these tools, so its own thread is out of reach: it can never list, claim
+/// or message itself.
+fn is_in_reach(metadata: &ThreadMetadata, policy: &Policy) -> bool {
+    !crate::overseer::is_overseer(&metadata.agent_id)
+        && policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
+}
+
+/// A thread by id. A thread out of reach looks exactly like one that does not
+/// exist.
 fn find_thread_metadata(id: &str, cx: &App) -> Result<ThreadMetadata> {
     let policy = Policy::current(cx);
     ThreadMetadataStore::global(cx)
         .read(cx)
         .entries()
         .find(|metadata| metadata.thread_id.to_key_string() == id)
-        .filter(|metadata| {
-            policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
-        })
+        .filter(|metadata| is_in_reach(metadata, &policy))
         .cloned()
         .with_context(|| format!("no thread with id {id}"))
 }
@@ -429,9 +435,7 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
     let mut threads: Vec<&ThreadMetadata> = store
         .entries()
         .filter(|metadata| params.include_archived || !metadata.archived)
-        .filter(|metadata| {
-            policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
-        })
+        .filter(|metadata| is_in_reach(metadata, &policy))
         .filter(|metadata| {
             params.project.as_ref().is_none_or(|project| {
                 metadata
@@ -454,6 +458,10 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
             json!({
                 "id": metadata.thread_id.to_key_string(),
                 "title": metadata.display_title(),
+                "link": metadata.session_id.clone().map(|id| {
+                    let name = metadata.display_title().to_string();
+                    MentionUri::Thread { id, name }.to_uri().to_string()
+                }),
                 "agent": metadata.agent_id.to_string(),
                 "status": statuses.get(&metadata.thread_id).copied().unwrap_or("idle"),
                 "open": statuses.contains_key(&metadata.thread_id),
@@ -489,9 +497,7 @@ fn get_workflow(params: Value, cx: &App) -> Result<Value> {
         serde_json::from_value(params).context("get_workflow needs an id")?;
     let metadata = find_thread_metadata(&params.id, cx)?;
     let policy = Policy::current(cx);
-    let include = |metadata: &ThreadMetadata| {
-        policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
-    };
+    let include = |metadata: &ThreadMetadata| is_in_reach(metadata, &policy);
     Ok(workflow(metadata.thread_id, &include, cx))
 }
 
@@ -1280,6 +1286,60 @@ mod tests {
         assert_eq!(thread["status"], "idle");
         assert_eq!(thread["open"], false);
         assert_eq!(thread["agent"], agent::ZED_AGENT_ID.to_string());
+    }
+
+    #[gpui::test]
+    async fn test_the_overseer_cannot_reach_its_own_thread(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(r#"{"agent": {"thread_control": "read_write"}}"#, cx)
+                    .unwrap();
+            });
+        });
+        let overseer = save_thread("Overseer", "/code/zed", false, cx);
+        let other = save_thread("Fix the bug", "/code/zed", false, cx);
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                let mut metadata = store.entry(overseer).unwrap().clone();
+                metadata.agent_id = crate::overseer::OVERSEER_AGENT_ID.into();
+                store.save(metadata, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let listed = handle_request_in_test("list_threads", json!({}), cx)
+            .await
+            .unwrap();
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["threads"][0]["id"], other.to_key_string());
+        assert_eq!(
+            listed["threads"][0]["link"],
+            "zed:///agent/thread/Fix%20the%20bug?name=Fix+the+bug"
+        );
+
+        let id = overseer.to_key_string();
+        for (method, params) in [
+            ("get_thread", json!({ "id": id })),
+            ("get_handoff", json!({ "id": id })),
+            ("get_workflow", json!({ "id": id })),
+            ("claim_thread", json!({ "id": id })),
+            ("release_thread", json!({ "id": id })),
+            ("send_message", json!({ "id": id, "text": "Hello" })),
+            ("cancel_turn", json!({ "id": id })),
+            ("archive_thread", json!({ "id": id })),
+            ("rename_thread", json!({ "id": id, "title": "Mine" })),
+        ] {
+            let error = handle_request_in_test(method, params, cx)
+                .await
+                .expect_err(method);
+            assert!(
+                error.to_string().contains("no thread with id"),
+                "{method}: {error}"
+            );
+        }
     }
 
     #[gpui::test]
