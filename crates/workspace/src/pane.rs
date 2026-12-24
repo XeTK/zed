@@ -3439,9 +3439,7 @@ impl Pane {
                                     })
                                 })
                                 .when_some(default_app_entry, |menu, (label, path)| {
-                                    menu.entry(label, None, move |_, cx| {
-                                        cx.open_with_system(&path)
-                                    })
+                                    menu.entry(label, None, move |_, cx| cx.open_with_system(&path))
                                 })
                                 .map(pin_tab_entries)
                                 .when(visible_in_project_panel, |menu| {
