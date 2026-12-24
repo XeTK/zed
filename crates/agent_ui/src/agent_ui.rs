@@ -197,7 +197,9 @@ pub(crate) enum FileLinkAction {
     /// Use the browser for `agent.open_in_browser` extensions when the link has no line
     /// and the file is on this machine. Otherwise use the editor.
     Open,
+    /// Always open in the editor.
     OpenInEditor,
+    /// Open in the system's default app, even if the extension isn't in `agent.open_in_browser`.
     OpenInBrowser,
 }
 
