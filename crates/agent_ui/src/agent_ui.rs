@@ -194,7 +194,8 @@ pub(crate) fn project_path_for_file_link(
 /// What to do with a file linked from the agent panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileLinkAction {
-    /// Use the browser for `agent.open_in_browser` extensions, and the editor otherwise.
+    /// Use the browser for `agent.open_in_browser` extensions when the link has no line
+    /// and the file is on this machine. Otherwise use the editor.
     Open,
     OpenInEditor,
     OpenInBrowser,
