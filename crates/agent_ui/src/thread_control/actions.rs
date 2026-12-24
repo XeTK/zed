@@ -229,15 +229,16 @@ struct CreateThreadParams {
     agent: Option<String>,
 }
 
-/// An agent panel in a window, with the machine its project is on.
-struct OpenAgentPanel {
+/// A workspace with the project open, and the machine it is on. `panel` is
+/// `None` when the workspace has no agent panel.
+struct OpenWorkspace {
     host: Option<RemoteConnectionOptions>,
     window: WindowHandle<MultiWorkspace>,
-    panel: WeakEntity<AgentPanel>,
+    panel: Option<WeakEntity<AgentPanel>>,
 }
 
-fn open_agent_panels(project: &Path, cx: &App) -> Vec<OpenAgentPanel> {
-    let mut panels = Vec::new();
+fn open_workspaces(project: &Path, cx: &App) -> Vec<OpenWorkspace> {
+    let mut open = Vec::new();
     for window in cx.windows() {
         let Some(window) = window.downcast::<MultiWorkspace>() else {
             continue;
@@ -254,21 +255,19 @@ fn open_agent_panels(project: &Path, cx: &App) -> Vec<OpenAgentPanel> {
             {
                 continue;
             }
-            if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                let host = workspace
-                    .project()
-                    .read(cx)
-                    .remote_connection_options(cx)
-                    .cloned();
-                panels.push(OpenAgentPanel {
-                    host,
-                    window,
-                    panel: panel.downgrade(),
-                });
-            }
+            let host = workspace
+                .project()
+                .read(cx)
+                .remote_connection_options(cx)
+                .cloned();
+            open.push(OpenWorkspace {
+                host,
+                window,
+                panel: workspace.panel::<AgentPanel>(cx).map(|panel| panel.downgrade()),
+            });
         }
     }
-    panels
+    open
 }
 
 /// Picks which of the machines `project` is open on to use, refusing to guess
@@ -329,8 +328,8 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
 
     ensure_not_denied(Capability::CreateThread, cx).await?;
     // Chosen before asking, so the thread starts on the machine the person approved.
-    let open = cx.update(|cx| open_agent_panels(&project, cx));
-    let OpenAgentPanel {
+    let open = cx.update(|cx| open_workspaces(&project, cx));
+    let OpenWorkspace {
         host,
         window,
         panel,
@@ -340,6 +339,13 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         open,
         |open| open.host.as_ref(),
     )?;
+    let Some(panel) = panel else {
+        bail!(
+            "{} is open on {}, but Zed has no agent panel for it there",
+            params.project,
+            host_name(host.as_ref())
+        );
+    };
 
     authorize(
         Capability::CreateThread,
@@ -608,7 +614,9 @@ pub async fn release_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestAppContext;
     use remote::SshConnectionOptions;
+    use std::sync::Arc;
 
     fn ssh(host: &str, nickname: Option<&str>) -> Option<RemoteConnectionOptions> {
         Some(RemoteConnectionOptions::Ssh(SshConnectionOptions {
@@ -647,5 +655,43 @@ mod tests {
         let same_name = || vec![ssh("10.0.0.1", Some("mac")), ssh("10.0.0.2", Some("mac"))];
         let error = choose(Some("mac"), same_name()).unwrap_err();
         assert!(error.contains("nicknames"), "{error}");
+    }
+
+    /// Opens `root` in a window of its own, with an agent panel when `panel`.
+    async fn open_window(
+        fs: &Arc<fs::FakeFs>,
+        root: &str,
+        panel: bool,
+        cx: &mut TestAppContext,
+    ) -> WindowHandle<MultiWorkspace> {
+        let project = project::Project::test(fs.clone(), [Path::new(root)], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        if panel {
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    let workspace = multi_workspace.workspace().clone();
+                    workspace.update(cx, |workspace, cx| {
+                        let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+                        workspace.add_panel(panel, window, cx);
+                    });
+                })
+                .unwrap();
+        }
+        window
+    }
+
+    #[gpui::test]
+    async fn test_open_workspaces_keeps_a_window_without_an_agent_panel(
+        cx: &mut TestAppContext,
+    ) {
+        crate::test_support::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/code/zed", json!({})).await;
+        open_window(&fs, "/code/zed", true, cx).await;
+        open_window(&fs, "/code/zed", false, cx).await;
+
+        let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
+        assert_eq!(open.len(), 2, "the window without a panel still has the folder");
+        assert_eq!(open.iter().filter(|open| open.panel.is_some()).count(), 1);
     }
 }
