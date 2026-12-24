@@ -995,7 +995,7 @@ mod tests {
 /// Inserts a list of images into the editor as context mentions.
 /// This is the shared implementation used by both paste and file picker operations.
 pub(crate) async fn insert_images_as_context(
-    images: Vec<(gpui::Image, SharedString)>,
+    images: Vec<(gpui::Image, MentionUri)>,
     editor: Entity<Editor>,
     mention_set: Entity<MentionSet>,
     workspace: WeakEntity<Workspace>,
@@ -1005,9 +1005,19 @@ pub(crate) async fn insert_images_as_context(
         return;
     }
 
-    for (image, name) in images {
-        let mention_uri = MentionUri::PastedImage {
-            name: name.to_string(),
+    let on_this_machine = workspace
+        .read_with(cx, |workspace, cx| {
+            crate::project_files_are_on_this_machine(workspace.project().read(cx), cx)
+        })
+        .unwrap_or(false);
+
+    for (image, mention_uri) in images {
+        let name = mention_uri.name();
+        // A path on this machine means nothing to a project on another one.
+        let mention_uri = if on_this_machine {
+            mention_uri
+        } else {
+            MentionUri::PastedImage { name: name.clone() }
         };
         let replacement_text = mention_uri.as_link().to_string();
         let Some((text_anchor, multibuffer_anchor)) = editor
@@ -1040,11 +1050,11 @@ pub(crate) async fn insert_images_as_context(
             insert_crease_for_mention(
                 text_anchor,
                 content_len,
-                name.clone(),
+                name.into(),
                 IconName::Image.path().into(),
                 None,
-                None,
-                None,
+                Some(mention_uri.clone()),
+                Some(workspace.clone()),
                 Some(Task::ready(Ok(image.clone())).shared()),
                 editor.clone(),
                 window,
@@ -1072,15 +1082,7 @@ pub(crate) async fn insert_images_as_context(
             .shared();
 
         mention_set.update(cx, |mention_set, cx| {
-            mention_set.insert_mention(
-                crease_id,
-                MentionUri::PastedImage {
-                    name: name.to_string(),
-                },
-                task.clone(),
-                crease_entity,
-                cx,
-            )
+            mention_set.insert_mention(crease_id, mention_uri, task.clone(), crease_entity, cx)
         });
 
         if task
@@ -1115,6 +1117,18 @@ fn image_format_from_external_content(format: image::ImageFormat) -> Option<Imag
     }
 }
 
+pub(crate) fn load_external_image_from_path(path: &Path) -> Option<(Image, MentionUri)> {
+    let content = std::fs::read(path).ok()?;
+    let format = image::guess_format(&content)
+        .ok()
+        .and_then(image_format_from_external_content)?;
+    let mention_uri = MentionUri::File {
+        abs_path: path.to_path_buf(),
+    };
+
+    Some((Image::from_bytes(format, content), mention_uri))
+}
+
 // Case-insensitive so that e.g. `foo.PNG` is recognized the same as `foo.png`.
 // SVG is excluded because it is handled separately.
 fn is_raster_image_path(path: &Path) -> bool {
@@ -1127,23 +1141,6 @@ fn is_raster_image_path(path: &Path) -> bool {
     Img::extensions()
         .iter()
         .any(|known| known.eq_ignore_ascii_case(extension))
-}
-
-pub(crate) fn load_external_image_from_path(
-    path: &Path,
-    default_name: &SharedString,
-) -> Option<(Image, SharedString)> {
-    let content = std::fs::read(path).ok()?;
-    let format = image::guess_format(&content)
-        .ok()
-        .and_then(image_format_from_external_content)?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| SharedString::from(name.to_owned()))
-        .unwrap_or_else(|| default_name.clone());
-
-    Some((Image::from_bytes(format, content), name))
 }
 
 pub(crate) fn paste_images_as_context(
@@ -1171,11 +1168,15 @@ pub(crate) fn paste_images_as_context(
 
     Some(window.spawn(cx, async move |mut cx| {
         use itertools::Itertools;
-        let default_name: SharedString = "Image".into();
-        let (mut images, paths): (Vec<(gpui::Image, SharedString)>, Vec<_>) = clipboard
+        let (mut images, paths): (Vec<(gpui::Image, MentionUri)>, Vec<_>) = clipboard
             .into_entries()
             .filter_map(|entry| match entry {
-                ClipboardEntry::Image(image) => Some(Either::Left((image, default_name.clone()))),
+                ClipboardEntry::Image(image) => Some(Either::Left((
+                    image,
+                    MentionUri::PastedImage {
+                        name: "Image".into(),
+                    },
+                ))),
                 ClipboardEntry::ExternalPaths(paths) => Some(Either::Right(paths)),
                 _ => None,
             })
@@ -1189,7 +1190,7 @@ pub(crate) fn paste_images_as_context(
                     paths
                         .into_iter()
                         .flat_map(|paths| paths.paths().to_owned())
-                        .filter_map(|path| load_external_image_from_path(&path, &default_name))
+                        .filter_map(|path| load_external_image_from_path(&path))
                         .collect::<Vec<_>>()
                 })
                 .await;

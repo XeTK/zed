@@ -22233,8 +22233,8 @@ pub(crate) mod tests {
 
         let text = message_editor(&conversation_view, cx).update(cx, |editor, cx| editor.text(cx));
         let image_name = image_file.path().file_name().unwrap().to_string_lossy();
-        let expected_uri = acp_thread::MentionUri::PastedImage {
-            name: image_name.to_string(),
+        let expected_uri = acp_thread::MentionUri::File {
+            abs_path: image_file.path().to_path_buf(),
         }
         .to_uri()
         .to_string();
