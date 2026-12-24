@@ -212,6 +212,8 @@ pub(crate) fn project_files_are_on_this_machine(project: &Project, cx: &App) -> 
         )
 }
 
+/// Whether `path`'s extension is listed in `agent.open_in_browser`. Entries may be
+/// written with or without the leading dot.
 fn opens_in_browser(path: &Path, cx: &App) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
