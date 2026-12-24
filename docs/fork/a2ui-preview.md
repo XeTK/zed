@@ -237,7 +237,7 @@ component not listed below. They share equally without a `weight`, and in propor
 with one, so `weight: 2` is twice as wide as a child without one. A gauge scales down to fit
 its share. A chart with less than a pixel per bar shows "Too narrow to draw".
 
-Text, `Title`, `Heading`, `Caption`, `Label`, the inline text styles, `Icon`, `Badge`,
+Text, `Title`, `Heading`, `InlineHeader`, `Caption`, `Label`, the inline text styles, `Icon`, `Badge`,
 `TagList`, `Link`, `Button`, `CheckBox` and the other interactive chips keep their own width,
 and long text wraps. A `weight` makes them share too. Dividers and spacers are placed as they
 are. A row whose `justify` is not `start` keeps every child at its own width, so

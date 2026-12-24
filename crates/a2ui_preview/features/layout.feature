@@ -131,3 +131,8 @@ Feature: Layout containers
     When the surface is rendered
     Then a "PARSE_ERROR" is reported
     And the stack's children are still rendered
+
+  Scenario: A wrapping row stack gives a chart a width to draw in
+    Given a Stack with direction "row" and wrap on, holding two cards that each hold a chart
+    When the surface is laid out 600 pixels wide
+    Then each card's cell is 300 pixels wide on one line, and no chart says it is too narrow

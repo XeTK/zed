@@ -31,6 +31,7 @@ const COLUMN_GAP: f32 = 12.0;
 /// The surface's top-level column separates report sections, so it leaves more room.
 const ROOT_COLUMN_GAP: f32 = 20.0;
 const GAP_STEP: f32 = 4.0;
+const WRAP_FILL_BASIS: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Justify {
@@ -429,6 +430,7 @@ const CONTENT_SIZED: &[&str] = &[
     "Text",
     "Title",
     "Heading",
+    "InlineHeader",
     "Caption",
     "Label",
     "Bold",
@@ -550,6 +552,25 @@ fn row_element(
     row.children(cells).into_any_element()
 }
 
+/// A child that fills has no width of its own, and a chart in one collapses to nothing in a row
+/// that wraps. Its cell grows from a minimum width, so the row wraps before the child gets narrow.
+fn wrapping_cell(share: Share, index: usize, child: AnyElement) -> AnyElement {
+    let grow = match share {
+        Share::Fill => 1.0,
+        Share::Weight(weight) => weight as f32,
+        Share::Content | Share::Own => return child,
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .flex_grow(grow)
+        .flex_basis(px(WRAP_FILL_BASIS))
+        .debug_selector(|| format!("a2ui-wrap-cell-{index}"))
+        .child(child)
+        .into_any_element()
+}
+
 /// The `Stack` of the official OpenUI library. It lays out as `Column` or `Row` does, with a
 /// row sharing its width in the same way. A wrapping stack lets every child keep its own width,
 /// because children that fill have no width to wrap at.
@@ -574,6 +595,20 @@ pub fn render_stack(
             let element = match props.direction {
                 Direction::Column => div().flex().flex_col(),
                 Direction::Row => div().flex().flex_row(),
+            };
+            let children: Vec<AnyElement> = match props.direction {
+                Direction::Column => children,
+                Direction::Row => children
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, child)| {
+                        wrapping_cell(
+                            shares.get(index).copied().unwrap_or(Share::Fill),
+                            index,
+                            child,
+                        )
+                    })
+                    .collect(),
             };
             apply_stack(element.flex_wrap(), &props.stack)
                 .gap(px(props.gap))
@@ -1149,12 +1184,13 @@ mod tests {
     fn each_row_child_takes_the_share_its_kind_and_weight_give() {
         let mut surface = Surface::new("test");
         for component in [
-            json!({"id": "row", "component": "Row", "children": ["d", "s", "z", "w", "e", "later"]}),
+            json!({"id": "row", "component": "Row", "children": ["d", "s", "z", "w", "e", "later", "h"]}),
             json!({"id": "d", "component": "Divider", "axis": "vertical"}),
             json!({"id": "s", "component": "Spacer"}),
             json!({"id": "z", "component": "Text", "weight": 0}),
             json!({"id": "w", "component": "Text", "weight": {"@path": "/weight"}}),
             json!({"id": "e", "component": "Text", "weight": "heavy"}),
+            json!({"id": "h", "component": "InlineHeader", "heading": "Runs"}),
         ] {
             surface
                 .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
@@ -1173,7 +1209,8 @@ mod tests {
                 Share::Content,
                 Share::Weight(3.0),
                 Share::Content,
-                Share::Fill
+                Share::Fill,
+                Share::Content
             ]
         );
     }
@@ -1432,13 +1469,13 @@ mod tests {
         }
         let mut catalog = Catalog::new();
         register(&mut catalog);
-        catalog.register("Wide", wide);
+        catalog.register("Badge", wide);
         render_at_width(cx, surface, catalog, ROOT_COMPONENT_ID, width)
     }
 
     fn wide_probes(ids: &[&str]) -> Vec<Value> {
         ids.iter()
-            .map(|id| json!({"id": id, "component": "Wide"}))
+            .map(|id| json!({"id": id, "component": "Badge"}))
             .collect()
     }
 
@@ -1578,5 +1615,39 @@ mod tests {
         let cx = render_at_width(cx, surface, catalog(), ROOT_COMPONENT_ID, 300.);
         assert!(cx.debug_bounds("probe-a").is_some());
         assert!(cx.debug_bounds("probe-b").is_some());
+    }
+
+    #[gpui::test]
+    fn scenario_a_wrapping_row_stack_gives_a_chart_a_width_to_draw_in(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "root", "component": "Stack", "direction": "row", "wrap": true,
+                   "gap": "none", "children": ["a", "b"]}),
+            json!({"id": "a", "component": "Card", "child": "chart-a"}),
+            json!({"id": "b", "component": "Card", "child": "chart-b"}),
+            json!({"id": "chart-a", "component": "BarChart",
+                   "data": [{"x": "Mon", "y": 3}, {"x": "Tue", "y": 1}]}),
+            json!({"id": "chart-b", "component": "BarChart",
+                   "data": [{"x": "Mon", "y": 2}, {"x": "Tue", "y": 4}]}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let cx = render_at_width(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            ROOT_COMPONENT_ID,
+            600.,
+        );
+        let (first, second) = (
+            bounds_of(cx, "a2ui-wrap-cell-0"),
+            bounds_of(cx, "a2ui-wrap-cell-1"),
+        );
+        assert_eq!(first.size.width, px(300.));
+        assert_eq!(second.size.width, px(300.));
+        assert_eq!(second.left(), first.right(), "both fit on one line");
+        assert!(cx.debug_bounds("a2ui-chart-too-narrow").is_none());
     }
 }
