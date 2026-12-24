@@ -7205,6 +7205,7 @@ mod tests {
         active_session_id, active_thread_id, open_thread_with_connection,
         open_thread_with_custom_connection, register_test_sidebar, send_message,
     };
+    use crate::thread_control::policy::Approval;
     use acp_thread::{AgentConnection, StubAgentConnection, ThreadStatus};
     use action_log::ActionLog;
     use agent_client_protocol::v1::schema as acp;
@@ -12230,6 +12231,26 @@ mod tests {
         })
     }
 
+    fn pending_approval(
+        cx: &mut VisualTestContext,
+    ) -> Option<Entity<crate::thread_control::approval::ApprovalModal>> {
+        cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()?
+                .read(cx)
+                .workspace()
+                .read(cx)
+                .active_modal(cx)
+        })
+    }
+
+    fn answer_approval(approval: Option<Approval>, cx: &mut VisualTestContext) {
+        let modal = pending_approval(cx).expect("Zed is asking");
+        cx.update(|_, cx| modal.update(cx, |modal, cx| modal.answer(approval, cx)));
+        cx.run_until_parked();
+    }
+
     fn claim_holder(thread_id: &str, cx: &mut VisualTestContext) -> Option<String> {
         cx.update(|_, cx| {
             let thread_id = ThreadMetadataStore::global(cx)
@@ -13338,8 +13359,7 @@ mod tests {
             &mut cx,
         );
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Allow");
+        answer_approval(Some(Approval::Once), &mut cx);
         task.await.unwrap();
 
         // Another program is turned away from everything that changes the thread.
@@ -13395,11 +13415,11 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_a_session_allowed_to_claim_asks_again_only_after_you_take_a_thread_back(
+    async fn test_a_session_allowed_to_claim_and_start_threads_asks_again_only_after_you_take_one_back(
         cx: &mut TestAppContext,
     ) {
         use settings::{ThreadControlMode, ThreadControlPermission};
-        let (panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;
+        let (_panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;
         cx.update(|_, cx| crate::thread_control::claims::init(cx));
         set_thread_control(
             ThreadControlMode::ReadWrite,
@@ -13413,18 +13433,30 @@ mod tests {
 
         let task = start_control_call("claim_thread", claim.clone(), &mut cx);
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Allow for This Session");
+        answer_approval(Some(Approval::ForSession), &mut cx);
         task.await.unwrap();
         control_call("release_thread", release.clone(), &mut cx)
             .await
             .unwrap();
 
-        // The same session claims again without asking.
+        // The same session claims again, and starts a thread, without asking.
         control_call("claim_thread", claim.clone(), &mut cx)
             .await
             .unwrap();
-        assert!(!cx.has_pending_prompt());
+        assert!(pending_approval(&mut cx).is_none());
         assert_eq!(claim_holder(&thread_id, &mut cx).as_deref(), Some("Claude"));
+        control_call("release_thread", release.clone(), &mut cx)
+            .await
+            .unwrap();
+        let created = control_call(
+            "create_thread",
+            json!({ "project": "/project", "text": "go", "_client": "Claude", "_session": session }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["created"], true);
+        assert!(pending_approval(&mut cx).is_none());
 
         // It does not cover anything else that program does.
         let task = start_control_call(
@@ -13437,35 +13469,114 @@ mod tests {
         cx.simulate_prompt_answer("Deny");
         task.await.unwrap_err();
 
-        // Taking the thread back means it must ask for this thread again.
+        // Taking a thread back means it must ask for that thread again.
+        control_call("claim_thread", claim.clone(), &mut cx)
+            .await
+            .unwrap();
         cx.update(|_, cx| {
-            let thread_id = panel
+            let thread_id = ThreadMetadataStore::global(cx)
                 .read(cx)
-                .active_conversation_view()
-                .unwrap()
-                .read(cx)
-                .thread_id;
+                .entries()
+                .find(|metadata| metadata.thread_id.to_key_string() == thread_id)
+                .map(|metadata| metadata.thread_id)
+                .expect("thread is saved");
             crate::thread_control::claims::release(thread_id, None, cx);
         });
         let task = start_control_call("claim_thread", claim.clone(), &mut cx);
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt(), "a thread you took back asks again");
-        cx.simulate_prompt_answer("Allow");
+        answer_approval(Some(Approval::Once), &mut cx);
         task.await.unwrap();
         control_call("release_thread", release, &mut cx)
             .await
             .unwrap();
+        control_call("claim_thread", claim, &mut cx).await.unwrap();
+        assert!(
+            pending_approval(&mut cx).is_none(),
+            "approving it again covers it again"
+        );
 
         // Another session of a program with the same name is asked.
         let task = start_control_call(
-            "claim_thread",
-            json!({ "id": thread_id.clone(), "_client": "Claude", "_session": "fedcba9876543210fedcba9876543210" }),
+            "create_thread",
+            json!({ "project": "/project", "text": "go", "_client": "Claude", "_session": "fedcba9876543210fedcba9876543210" }),
             &mut cx,
         );
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt(), "another session asks");
-        cx.simulate_prompt_answer("Deny");
-        task.await.unwrap_err();
+        answer_approval(None, &mut cx);
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("denied"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn test_a_call_waiting_for_your_answer_returns_and_a_retry_picks_it_up(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, _thread_id) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let long_message = format!("# Plan\n\n{}", "Do the next step. ".repeat(100));
+        let create =
+            json!({ "project": "/project", "text": long_message.clone(), "_client": "Claude" });
+        let threads_started_with_it = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .conversation_views()
+                    .into_iter()
+                    .filter(|view| {
+                        view.read(cx).root_thread(cx).is_some_and(|thread| {
+                            thread.read(cx).entries().iter().any(|entry| {
+                                matches!(entry, acp_thread::AgentThreadEntry::UserMessage(message)
+                                    if message.content.to_markdown(cx).contains("Do the next step."))
+                            })
+                        })
+                    })
+                    .count()
+            })
+        };
+
+        let task = start_control_call("create_thread", create.clone(), &mut cx);
+        cx.run_until_parked();
+        let modal = pending_approval(&mut cx).expect("Zed is asking");
+        assert_eq!(
+            cx.update(|_, cx| modal.read(cx).message().map(str::to_string)),
+            Some(long_message.trim().to_string()),
+            "the whole message is shown"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(46));
+        cx.run_until_parked();
+        let waiting = task.await.unwrap();
+        assert_eq!(waiting["status"], "waiting_for_approval");
+        assert!(pending_approval(&mut cx).is_some(), "it is still asking");
+
+        // Calling again waits for the same answer instead of asking twice.
+        let task = start_control_call("create_thread", create.clone(), &mut cx);
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut cx);
+        let created = task.await.unwrap();
+        assert_eq!(created["created"], true);
+        assert!(pending_approval(&mut cx).is_none());
+        assert_eq!(threads_started_with_it(&mut cx), 1, "one thread");
+
+        // An answer that came after the caller gave up is kept for its retry.
+        let task = start_control_call("create_thread", create.clone(), &mut cx);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(46));
+        cx.run_until_parked();
+        assert_eq!(task.await.unwrap()["status"], "waiting_for_approval");
+        answer_approval(Some(Approval::Once), &mut cx);
+        let created_later = control_call("create_thread", create, &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(created_later["created"], true);
+        assert!(pending_approval(&mut cx).is_none());
+        assert_eq!(threads_started_with_it(&mut cx), 2);
     }
 
     #[gpui::test]

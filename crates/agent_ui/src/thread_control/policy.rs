@@ -1,8 +1,9 @@
 //! What other programs are allowed to do through the control server.
 
+use super::approval::{self, ApprovalRequest};
 use agent_settings::{AgentSettings, ThreadControlPermissions};
 use anyhow::{Result, anyhow, bail};
-use gpui::{App, AsyncApp, PromptLevel};
+use gpui::{App, AsyncApp, PromptLevel, WindowHandle};
 use serde_json::{Value, json};
 use settings::{Settings as _, ThreadControlMode, ThreadControlPermission};
 use std::path::{Path, PathBuf};
@@ -156,32 +157,15 @@ pub enum Approval {
     ForSession,
 }
 
-/// Decides whether `capability` may go ahead. `summary` says what is about to
-/// happen, in words a person can judge, and is what an `ask` permission shows.
-pub async fn authorize(capability: Capability, summary: String, cx: &mut AsyncApp) -> Result<()> {
-    authorize_offering_session(capability, summary, false, cx)
-        .await
-        .map(|_| ())
+fn not_allowed(capability: Capability) -> anyhow::Error {
+    anyhow!(
+        "{} is not allowed. Zed's agent.thread_control and agent.thread_control_permissions settings decide this.",
+        capability.name()
+    )
 }
 
-/// As `authorize`, and with `offer_session` an `ask` permission also offers to
-/// allow it for the rest of the asking program's session.
-pub async fn authorize_offering_session(
-    capability: Capability,
-    summary: String,
-    offer_session: bool,
-    cx: &mut AsyncApp,
-) -> Result<Approval> {
-    let permission = cx.update(|cx| Policy::current(cx).permission(capability));
-    let outcome = match permission {
-        ThreadControlPermission::Deny => Err(anyhow!(
-            "{} is not allowed. Zed's agent.thread_control and agent.thread_control_permissions settings decide this.",
-            capability.name()
-        )),
-        ThreadControlPermission::Allow => Ok(Approval::Once),
-        ThreadControlPermission::Ask => ask_the_user(capability, &summary, offer_session, cx).await,
-    };
-    match &outcome {
+fn log_outcome<T: std::fmt::Debug>(capability: Capability, summary: &str, outcome: &Result<T>) {
+    match outcome {
         Ok(approval) => log::info!(
             "thread control: {} allowed ({approval:?}): {summary}",
             capability.name()
@@ -191,30 +175,57 @@ pub async fn authorize_offering_session(
             capability.name()
         ),
     }
+}
+
+/// Decides whether `capability` may go ahead. `summary` says what is about to
+/// happen, in words a person can judge, and is what an `ask` permission shows.
+pub async fn authorize(capability: Capability, summary: String, cx: &mut AsyncApp) -> Result<()> {
+    let permission = cx.update(|cx| Policy::current(cx).permission(capability));
+    let outcome = match permission {
+        ThreadControlPermission::Deny => Err(not_allowed(capability)),
+        ThreadControlPermission::Allow => Ok(()),
+        ThreadControlPermission::Ask => ask_the_user(capability, &summary, cx).await,
+    };
+    log_outcome(capability, &summary, &outcome);
     outcome
 }
 
-async fn ask_the_user(
+/// As `authorize`, but an `ask` permission shows Zed's own prompt, which shows
+/// the whole request and may offer to allow it for the rest of the session.
+pub async fn authorize_in_modal(
     capability: Capability,
-    summary: &str,
-    offer_session: bool,
+    request: ApprovalRequest,
     cx: &mut AsyncApp,
 ) -> Result<Approval> {
-    let answers: &[&str] = if offer_session {
-        &["Allow", "Allow for This Session", "Deny"]
-    } else {
-        &["Allow", "Deny"]
+    let permission = cx.update(|cx| Policy::current(cx).permission(capability));
+    let summary = request.summary.clone();
+    let outcome = match permission {
+        ThreadControlPermission::Deny => Err(not_allowed(capability)),
+        ThreadControlPermission::Allow => Ok(Approval::Once),
+        ThreadControlPermission::Ask => match approval::ask(request, cx).await {
+            Ok(Some(approval)) => Ok(approval),
+            Ok(None) => Err(anyhow!("you denied {} in Zed", capability.name())),
+            Err(error) => Err(error.context(format!("{} was refused", capability.name()))),
+        },
     };
+    log_outcome(capability, &summary, &outcome);
+    outcome
+}
+
+/// The window to ask in: the active one, or else any Zed window.
+pub(super) fn prompt_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+    cx.active_window()
+        .and_then(|window| window.downcast::<MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MultiWorkspace>())
+        })
+}
+
+async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) -> Result<()> {
     let answer = cx.update(|cx| {
-        let window = cx
-            .active_window()
-            .and_then(|window| window.downcast::<MultiWorkspace>())
-            .or_else(|| {
-                cx.windows()
-                    .into_iter()
-                    .find_map(|window| window.downcast::<MultiWorkspace>())
-            });
-        let window = window?;
+        let window = prompt_window(cx)?;
         window
             .update(cx, |_, window, cx| {
                 window.prompt(
@@ -224,7 +235,7 @@ async fn ask_the_user(
                         _ => "Another program wants to change a Zed thread",
                     },
                     Some(summary),
-                    answers,
+                    &["Allow", "Deny"],
                     cx,
                 )
             })
@@ -237,8 +248,7 @@ async fn ask_the_user(
         );
     };
     match answer.await {
-        Ok(0) => Ok(Approval::Once),
-        Ok(1) if offer_session => Ok(Approval::ForSession),
+        Ok(0) => Ok(()),
         _ => bail!("you denied {} in Zed", capability.name()),
     }
 }

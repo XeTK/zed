@@ -232,7 +232,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "claim_thread",
-            "description": "Take over a Zed agent thread. Zed asks the person first, shows that you are driving it, and locks the thread's own message box so you do not both write to the same session. The result includes where the thread stands (as get_handoff does), so you can carry on the work yourself, or you can drive its agent with send_message. Each message you send keeps the claim alive for 10 minutes. Call release_thread when you are done.",
+            "description": "Take over a Zed agent thread. Zed asks the person first, shows that you are driving it, and locks the thread's own message box so you do not both write to the same session. The result includes where the thread stands (as get_handoff does), so you can carry on the work yourself, or you can drive its agent with send_message. Each message you send keeps the claim alive for 10 minutes. Call release_thread when you are done. If the result's status is waiting_for_approval, the person has not answered yet: call claim_thread again with the same arguments to keep waiting.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -271,7 +271,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "create_thread",
-            "description": "Start a new Zed agent thread in a project that is open in Zed, with a first message. The agent starts working on it, so Zed may ask the user to approve it.",
+            "description": "Start a new Zed agent thread in a project that is open in Zed, with a first message. The agent starts working on it, so Zed may ask the user to approve it. If the result's status is waiting_for_approval, the person has not answered yet: call create_thread again with the same arguments to keep waiting. That does not start a second thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -403,7 +403,16 @@ fn call_control_server(
         json!({ "token": token, "client": client, "session": session, "method": method, "params": params })
     )?;
     let mut response = String::new();
-    std::io::BufReader::new(stream).read_line(&mut response)?;
+    std::io::BufReader::new(stream)
+        .read_line(&mut response)
+        .map_err(|error| match error.kind() {
+            // A read timeout shows up as "Resource temporarily unavailable" on macOS.
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => anyhow::anyhow!(
+                "Zed did not answer {method} within {} seconds",
+                timeout.map_or(0, |timeout| timeout.as_secs())
+            ),
+            _ => error.into(),
+        })?;
     let response: Value = serde_json::from_str(&response).context("Zed sent an invalid reply")?;
     if response["ok"] == true {
         Ok(response["result"].clone())

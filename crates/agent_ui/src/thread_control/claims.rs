@@ -26,7 +26,7 @@ struct Claim {
 pub struct ThreadClaims {
     claims: HashMap<ThreadId, Claim>,
     next_generation: u64,
-    /// The bridge sessions you allowed to claim any thread, each with the threads
+    /// The bridge sessions you allowed to claim and start threads, each with the threads
     /// you have since taken back from it, which it must ask for again. Kept in
     /// memory only, so a restart of Zed forgets them.
     approved_sessions: HashMap<String, HashSet<ThreadId>>,
@@ -97,6 +97,12 @@ pub fn release(thread_id: ThreadId, client: Option<&str>, cx: &mut App) -> bool 
     })
 }
 
+/// Whether you allowed `session` to claim and start threads without asking.
+pub fn session_is_approved(session: &str, cx: &App) -> bool {
+    cx.try_global::<ThreadClaims>()
+        .is_some_and(|claims| claims.approved_sessions.contains_key(session))
+}
+
 /// Whether `session` may claim `thread_id` without asking you.
 pub fn session_may_claim(session: &str, thread_id: ThreadId, cx: &App) -> bool {
     cx.try_global::<ThreadClaims>()
@@ -104,16 +110,22 @@ pub fn session_may_claim(session: &str, thread_id: ThreadId, cx: &App) -> bool {
         .is_some_and(|taken_back| !taken_back.contains(&thread_id))
 }
 
-/// Records that you approved `session` claiming `thread_id`, and, with
-/// `for_any_thread`, claiming any thread from now on.
-pub fn approve_session(session: &str, thread_id: ThreadId, for_any_thread: bool, cx: &mut App) {
+/// Lets `session` claim and start threads without asking from now on.
+pub fn approve_session(session: &str, cx: &mut App) {
+    cx.update_global::<ThreadClaims, _>(|claims, _| {
+        claims
+            .approved_sessions
+            .entry(session.to_string())
+            .or_default();
+    });
+}
+
+/// After you approve `session` claiming a thread you took back from it, it may
+/// claim that thread without asking again.
+pub fn allow_thread_again(session: &str, thread_id: ThreadId, cx: &mut App) {
     cx.update_global::<ThreadClaims, _>(|claims, _| {
         if let Some(taken_back) = claims.approved_sessions.get_mut(session) {
             taken_back.remove(&thread_id);
-        } else if for_any_thread {
-            claims
-                .approved_sessions
-                .insert(session.to_string(), HashSet::default());
         }
     });
 }
@@ -181,12 +193,14 @@ mod tests {
         let (first, second) = (ThreadId::new(), ThreadId::new());
         cx.update(|cx| {
             assert!(!session_may_claim("session", first, cx));
+            assert!(!session_is_approved("session", cx));
 
-            // Allowing once does not cover other threads.
-            approve_session("session", first, false, cx);
+            // Approving one thread does not approve the session.
+            allow_thread_again("session", first, cx);
             assert!(!session_may_claim("session", second, cx));
 
-            approve_session("session", first, true, cx);
+            approve_session("session", cx);
+            assert!(session_is_approved("session", cx));
             assert!(session_may_claim("session", first, cx));
             assert!(session_may_claim("session", second, cx));
             assert!(!session_may_claim("another session", second, cx));
@@ -198,9 +212,16 @@ mod tests {
             assert!(release(first, None, cx));
             assert!(!session_may_claim("session", first, cx));
             assert!(session_may_claim("session", second, cx));
+            assert!(
+                session_is_approved("session", cx),
+                "it may still start threads"
+            );
 
-            // Approving that thread again restores it.
-            approve_session("session", first, false, cx);
+            // Approving that thread again restores it, and approving the session
+            // again does not forget what you took back.
+            approve_session("session", cx);
+            assert!(!session_may_claim("session", first, cx));
+            allow_thread_again("session", first, cx);
             assert!(session_may_claim("session", first, cx));
         });
     }

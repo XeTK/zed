@@ -13,9 +13,10 @@
 //! ```
 
 pub(crate) mod actions;
+pub(crate) mod approval;
 pub(crate) mod claims;
 mod handoff;
-mod policy;
+pub(crate) mod policy;
 mod preview;
 
 use crate::AgentPanel;
@@ -28,7 +29,11 @@ use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Utc};
-use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
+use futures::{
+    AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, StreamExt as _,
+    future::{Either, Shared},
+    io::BufReader,
+};
 use gpui::{App, AsyncApp, Entity, Global, SharedString, Task};
 use net::async_net::{UnixListener, UnixStream};
 use policy::Policy;
@@ -47,6 +52,11 @@ const DEFAULT_ENTRY_LIMIT: usize = 50;
 const MAX_ENTRY_LIMIT: usize = 500;
 const MAX_ENTRY_CHARS: usize = 20_000;
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+/// How long a request that may need your answer waits before telling the caller
+/// to call again. Shorter than the bridge's 60-second read timeout.
+const WAIT_FOR_ANSWER: std::time::Duration = std::time::Duration::from_secs(45);
+/// How long an answer nobody called back for is kept.
+const KEEP_UNCOLLECTED_ANSWER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub fn init(cx: &mut App) {
     claims::init(cx);
@@ -276,10 +286,9 @@ pub(crate) async fn handle_request(
         "get_handoff" => get_handoff(params, cx).await,
         "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
-        "claim_thread" => actions::claim_thread(params, cx).await,
+        "claim_thread" | "create_thread" => wait_for_answer(method, params, cx).await,
         "release_thread" => actions::release_thread(params, cx).await,
         "send_message" => actions::send_message(params, cx).await,
-        "create_thread" => actions::create_thread(params, cx).await,
         "cancel_turn" => actions::cancel_turn(params, cx).await,
         "archive_thread" => actions::archive_thread(params, cx).await,
         "rename_thread" => actions::rename_thread(params, cx).await,
@@ -287,6 +296,81 @@ pub(crate) async fn handle_request(
         "show_a2ui_preview" => preview::show_a2ui_preview(params, cx).await,
         "get_openui_prompt" => Ok(a2ui_preview::openui::prompt()),
         other => Err(anyhow!("unknown method {other:?}")),
+    }
+}
+
+type PendingRequest = Shared<Task<Result<Value, String>>>;
+
+/// Requests that are, or were, waiting for your answer, by caller and arguments.
+#[derive(Default)]
+struct PendingRequests(HashMap<String, PendingRequest>);
+
+impl Global for PendingRequests {}
+
+/// Runs a request that may ask you, but answers the caller within
+/// `WAIT_FOR_ANSWER` either way. A request still waiting for you keeps waiting,
+/// and the same call again picks it up instead of asking twice or doing it twice.
+async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Result<Value> {
+    // The arguments include who is calling, so nobody else can pick up the answer.
+    let key = format!("{method} {params}");
+    let request = cx.update(|cx| {
+        if let Some(request) = cx.default_global::<PendingRequests>().0.get(&key) {
+            return request.clone();
+        }
+        let request = cx
+            .spawn({
+                let method = method.to_string();
+                async move |cx| {
+                    let result = if method == "claim_thread" {
+                        actions::claim_thread(params, cx).await
+                    } else {
+                        actions::create_thread(params, cx).await
+                    };
+                    result.map_err(|error| format!("{error:#}"))
+                }
+            })
+            .shared();
+        cx.default_global::<PendingRequests>()
+            .0
+            .insert(key.clone(), request.clone());
+        cx.spawn({
+            let request = request.clone();
+            let key = key.clone();
+            async move |cx| {
+                request.clone().await.ok();
+                cx.background_executor()
+                    .timer(KEEP_UNCOLLECTED_ANSWER)
+                    .await;
+                cx.update(|cx| forget_request(&key, &request, cx));
+            }
+        })
+        .detach();
+        request
+    });
+
+    let timeout = cx.background_executor().timer(WAIT_FOR_ANSWER);
+    match futures::future::select(request.clone(), std::pin::pin!(timeout)).await {
+        Either::Left((result, _)) => {
+            cx.update(|cx| forget_request(&key, &request, cx));
+            result.map_err(|error| anyhow!(error))
+        }
+        Either::Right(_) => Ok(json!({
+            "status": "waiting_for_approval",
+            "message": format!(
+                "The person has not answered in Zed yet. Call {method} again with the same arguments to keep waiting: that will not ask them twice{}.",
+                if method == "create_thread" { " or start a second thread" } else { "" }
+            ),
+        })),
+    }
+}
+
+fn forget_request(key: &str, request: &PendingRequest, cx: &mut App) {
+    let requests = &mut cx.default_global::<PendingRequests>().0;
+    if requests
+        .get(key)
+        .is_some_and(|pending| pending.ptr_eq(request))
+    {
+        requests.remove(key);
     }
 }
 

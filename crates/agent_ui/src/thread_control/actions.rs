@@ -1,9 +1,10 @@
 //! The things the control server can do to threads. Every one checks its
 //! permission first, and an `ask` permission waits for you in Zed.
 
+use super::approval::ApprovalRequest;
 use super::claims::{self, DEFAULT_CLAIM, MAX_CLAIM};
 use super::policy::{
-    Approval, Capability, Policy, authorize, authorize_offering_session, ensure_not_denied,
+    Approval, Capability, Policy, authorize, authorize_in_modal, ensure_not_denied,
 };
 use super::{find_thread_metadata, live_conversation_views, truncate_for_prompt};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
@@ -233,8 +234,10 @@ struct CreateThreadParams {
     agent: Option<String>,
 }
 
-pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
-    let params: CreateThreadParams = parse(params, "create_thread")?;
+pub async fn create_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: CreateThreadParams = parse(raw.clone(), "create_thread")?;
+    let client = client_of(&raw);
+    let session = session_of(&raw);
     let text = check_text(&params.text, "the message")?;
     let project = std::path::PathBuf::from(&params.project);
     if !cx.update(|cx| Policy::current(cx).includes([project.as_path()])) {
@@ -244,21 +247,35 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         );
     }
 
-    authorize(
-        Capability::CreateThread,
-        format!(
-            "Start a new thread in {}{}:\n\n{}",
-            params.project,
-            params
-                .agent
-                .as_deref()
-                .map(|agent| format!(" with the agent \"{agent}\""))
-                .unwrap_or_default(),
-            truncate_for_prompt(&text)
-        ),
-        cx,
-    )
-    .await?;
+    if session.is_some_and(|session| cx.update(|cx| claims::session_is_approved(session, cx))) {
+        ensure_not_denied(Capability::CreateThread, cx).await?;
+    } else {
+        let approval = authorize_in_modal(
+            Capability::CreateThread,
+            ApprovalRequest {
+                headline: "Another program wants to start a Zed thread",
+                summary: format!(
+                    "{client} wants to start a new thread in {}{}, with this first message. Its agent starts working on it straight away.",
+                    params.project,
+                    params
+                        .agent
+                        .as_deref()
+                        .map(|agent| format!(" with the agent \"{agent}\""))
+                        .unwrap_or_default(),
+                ),
+                message: Some(text.clone()),
+                client: client.clone(),
+                offer_session: session.is_some(),
+            },
+            cx,
+        )
+        .await?;
+        if let Some(session) = session
+            && approval == Approval::ForSession
+        {
+            cx.update(|cx| claims::approve_session(session, cx));
+        }
+    }
 
     let agent = match params.agent {
         Some(agent) => Agent::from(AgentId::new(agent)),
@@ -443,26 +460,29 @@ pub async fn claim_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     if holds_claim(&metadata, &raw, cx) || session_approved {
         ensure_not_denied(Capability::ClaimThread, cx).await?;
     } else {
-        let approval = authorize_offering_session(
+        let approval = authorize_in_modal(
             Capability::ClaimThread,
-            format!(
-                "Let {client} take over \"{}\" ({}).\n\nIt will be the one sending this thread messages, and the thread's own message box is locked until it hands the thread back, you take it back, or {} minutes pass.",
-                metadata.display_title(),
-                describe_folders(&metadata),
-                duration.as_secs() / 60
-            ),
-            session.is_some(),
+            ApprovalRequest {
+                headline: "Another program wants to take over a Zed thread",
+                summary: format!(
+                    "{client} wants to take over \"{}\" ({}). It will be the one sending this thread messages, and the thread's own message box is locked until it hands the thread back, you take it back, or {} minutes pass.",
+                    metadata.display_title(),
+                    describe_folders(&metadata),
+                    duration.as_secs() / 60
+                ),
+                message: None,
+                client: client.clone(),
+                offer_session: session.is_some(),
+            },
             cx,
         )
         .await?;
         if let Some(session) = session {
             cx.update(|cx| {
-                claims::approve_session(
-                    session,
-                    metadata.thread_id,
-                    approval == Approval::ForSession,
-                    cx,
-                )
+                if approval == Approval::ForSession {
+                    claims::approve_session(session, cx);
+                }
+                claims::allow_thread_again(session, metadata.thread_id, cx);
             });
         }
     }
