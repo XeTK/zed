@@ -520,6 +520,12 @@ pub struct AgentSettingsContent {
     ///
     /// Default: on_hover
     pub message_timestamps: Option<MessageTimestamps>,
+    /// Extensions of files that open in the browser instead of the editor when you click a
+    /// link or mention of them in the agent panel. Links to a specific line, and files that
+    /// are not on this machine, always open in the editor.
+    ///
+    /// Default: ["html", "htm"]
+    pub open_in_browser: Option<Vec<String>>,
     /// Whether other programs on this machine, such as an MCP bridge started with
     /// `zed --mcp`, may use the agent threads in this Zed. They need the token that
     /// Zed writes to `control.json` in its data directory.

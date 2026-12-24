@@ -19,7 +19,7 @@ use editor::{
     EditorStyle, Inlay, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset,
     actions::{Copy, Cut, Paste},
     code_context_menus::CodeContextMenu,
-    display_map::{CreaseId, CreaseSnapshot},
+    display_map::{CreaseId, CreaseSnapshot, DisplaySnapshot},
     scroll::Autoscroll,
 };
 use futures::{FutureExt as _, future::join_all};
@@ -504,6 +504,7 @@ impl MessageEditor {
         let language_registry = project
             .upgrade()
             .map(|project| project.read(cx).languages().clone());
+        let mention_set = cx.new(|_cx| MentionSet::new(project, thread_store.clone()));
 
         let editor = cx.new(|cx| {
             let buffer = cx.new(|cx| {
@@ -530,24 +531,58 @@ impl MessageEditor {
             });
             editor.register_addon(MessageEditorAddon::new());
 
-            editor.set_custom_context_menu(|editor, _point, window, cx| {
-                let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
+            editor.set_custom_context_menu({
+                let mention_set = mention_set.clone();
+                let workspace = workspace.clone();
+                move |editor, point, window, cx| {
+                    let display_snapshot = editor.display_snapshot(cx);
+                    let has_selection = editor.has_non_empty_selection(&display_snapshot);
+                    let offset = point.to_offset(&display_snapshot, text::Bias::Left);
+                    let file_entries =
+                        mention_at_offset(offset, &display_snapshot, mention_set.read(cx))
+                            .and_then(|uri| match &uri {
+                                MentionUri::File { abs_path } => Some((abs_path.clone(), uri)),
+                                _ => None,
+                            })
+                            .map(|(abs_path, uri)| {
+                                crate::file_link_menu_entries(
+                                    &[abs_path],
+                                    &workspace,
+                                    {
+                                        let workspace = workspace.clone();
+                                        move |action, window, cx| {
+                                            crate::ui::open_mention_uri(
+                                                uri.clone(),
+                                                action,
+                                                &workspace,
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                    },
+                                    cx,
+                                )
+                            })
+                            .unwrap_or_default();
 
-                Some(ContextMenu::build(window, cx, |menu, _, _| {
-                    menu.action("Cut", Box::new(editor::actions::Cut))
-                        .action_disabled_when(
-                            !has_selection,
-                            "Copy",
-                            Box::new(editor::actions::Copy),
-                        )
-                        .action("Paste", Box::new(editor::actions::Paste))
-                        .action("Paste as Plain Text", Box::new(PasteRaw))
-                }))
+                    Some(ContextMenu::build(window, cx, |menu, _, _| {
+                        let has_file_entries = !file_entries.is_empty();
+                        menu.extend(file_entries)
+                            .when(has_file_entries, |menu| menu.separator())
+                            .action("Cut", Box::new(editor::actions::Cut))
+                            .action_disabled_when(
+                                !has_selection,
+                                "Copy",
+                                Box::new(editor::actions::Copy),
+                            )
+                            .action("Paste", Box::new(editor::actions::Paste))
+                            .action("Paste as Plain Text", Box::new(PasteRaw))
+                    }))
+                }
             });
 
             editor
         });
-        let mention_set = cx.new(|_cx| MentionSet::new(project, thread_store.clone()));
         let local_commands: SharedLocalCommands = Arc::new(RwLock::new(Vec::new()));
         let completion_provider = Rc::new(PromptCompletionProvider::new(
             MessageEditorCompletionDelegate {
@@ -2237,6 +2272,22 @@ fn build_chunks_from_creases(
         }
     }
     (chunks, tracked_buffers)
+}
+
+fn mention_at_offset(
+    offset: MultiBufferOffset,
+    display_snapshot: &DisplaySnapshot,
+    mention_set: &MentionSet,
+) -> Option<MentionUri> {
+    let snapshot = display_snapshot.buffer_snapshot();
+    display_snapshot
+        .crease_snapshot
+        .crease_items_with_offsets(snapshot)
+        .into_iter()
+        .filter(|(_, range)| {
+            (range.start.to_offset(snapshot)..range.end.to_offset(snapshot)).contains(&offset)
+        })
+        .find_map(|(crease_id, _)| mention_set.mention_uri_for_crease(&crease_id))
 }
 
 fn image_preview_task_for_mention(

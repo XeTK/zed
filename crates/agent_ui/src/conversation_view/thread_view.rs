@@ -1,8 +1,8 @@
 use crate::{
-    CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
+    CycleResponseSpeed, DEFAULT_THREAD_TITLE, FileLinkAction, SelectPermissionGranularity,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
-    open_abs_path_at_point, project_path_for_file_link,
+    open_abs_path_at_point, open_file_link_target, project_path_for_file_link,
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
@@ -9457,6 +9457,11 @@ impl ThreadView {
                     let markdown = markdown.as_ref().map(|markdown| markdown.read(cx));
                     let context_menu_link =
                         markdown.and_then(|markdown| markdown.context_menu_link().cloned());
+                    let has_link = context_menu_link.is_some();
+                    let link_entries = context_menu_link
+                        .clone()
+                        .map(|url| link_menu_entries(url, &workspace, cx))
+                        .unwrap_or_default();
                     let selected_text = markdown
                         .and_then(|markdown| markdown.context_menu_selected_text().cloned());
                     let selected_markdown = markdown
@@ -9517,8 +9522,9 @@ impl ThreadView {
                             menu.entry("Copy Link", None, move |_, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
                             })
-                            .separator()
                         })
+                        .extend(link_entries)
+                        .when(has_link, |menu| menu.separator())
                         .when_some(selected_text, |menu, selected_text| {
                             menu.entry("Copy", Some(Box::new(markdown::Copy)), move |_, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -14922,15 +14928,22 @@ pub(crate) fn open_link(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_link_with(url, FileLinkAction::Open, workspace, window, cx);
+}
+
+fn open_link_with(
+    url: SharedString,
+    action: FileLinkAction,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(workspace) = workspace.upgrade() else {
         return;
     };
 
     let path_style = workspace.read(cx).path_style(cx);
-    let path_url = url
-        .strip_prefix('`')
-        .and_then(|path| path.strip_suffix('`'))
-        .unwrap_or(&url);
+    let path_url = strip_link_backticks(&url);
     if let Some((path, fragment)) = file_link_parts(path_url, path_style) {
         if !path.is_empty() {
             let fragment_point = fragment
@@ -15030,9 +15043,10 @@ pub(crate) fn open_link(
                     };
                     let Some(task) = workspace
                         .update_in(cx, |workspace, window, cx| {
-                            workspace.open_resolved_path(target, window, cx)
+                            open_file_link_target(workspace, target, point, action, window, cx)
                         })
                         .ok()
+                        .flatten()
                     else {
                         return Ok(());
                     };
@@ -15082,7 +15096,7 @@ pub(crate) fn open_link(
         };
         workspace.update(cx, |workspace, cx| match mention {
             MentionUri::File { abs_path } => {
-                open_abs_path_at_point(workspace, abs_path, None, window, cx);
+                open_abs_path_at_point(workspace, abs_path, None, action, window, cx);
             }
             MentionUri::PastedImage { .. } => {}
             MentionUri::Directory { abs_path } => {
@@ -15107,6 +15121,7 @@ pub(crate) fn open_link(
                     workspace,
                     path,
                     Some(Point::new(*line_range.start(), 0)),
+                    action,
                     window,
                     cx,
                 );
@@ -15120,6 +15135,7 @@ pub(crate) fn open_link(
                     workspace,
                     path,
                     Some(Point::new(*line_range.start(), column.unwrap_or(0))),
+                    action,
                     window,
                     cx,
                 );
@@ -15163,6 +15179,48 @@ pub(crate) fn open_link(
             workspace.open_url_or_file(&url, None, window, cx);
         });
     }
+}
+
+fn strip_link_backticks(url: &str) -> &str {
+    url.strip_prefix('`')
+        .and_then(|path| path.strip_suffix('`'))
+        .unwrap_or(url)
+}
+
+/// Context menu entries for `url`, or none if it doesn't link to a file with any.
+fn link_menu_entries(
+    url: SharedString,
+    workspace: &WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<ContextMenuEntry> {
+    let Some(path_style) = workspace
+        .upgrade()
+        .map(|workspace| workspace.read(cx).path_style(cx))
+    else {
+        return Vec::new();
+    };
+    let paths = match file_link_parts(strip_link_backticks(&url), path_style) {
+        Some((path, _)) => file_link_candidates(path, None, path_style)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>(),
+        None => MentionUri::parse_hyperlink(&url, path_style)
+            .ok()
+            .and_then(|mention| mention.abs_path().map(Path::to_path_buf))
+            .into_iter()
+            .collect(),
+    };
+    crate::file_link_menu_entries(
+        &paths,
+        workspace,
+        {
+            let workspace = workspace.clone();
+            move |action, window, cx| {
+                open_link_with(url.clone(), action, &workspace, window, cx);
+            }
+        },
+        cx,
+    )
 }
 
 /// The first markdown heading, used as the collapsed summary of a markdown plan.
@@ -15878,6 +15936,92 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_open_link_in_browser(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({"my report.html": "<p>\n</p>", "main.rs": ""}),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |workspace, _| workspace.workspace().clone());
+        let workspace_weak = workspace.downgrade();
+        let expected_url = Url::from_file_path(path!("/project/my report.html"))
+            .expect("absolute path")
+            .to_string();
+
+        multi_workspace.update_in(cx, |_, window, cx| {
+            open_link("my%20report.html".into(), &workspace_weak, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), Some(expected_url));
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+
+        // `.rs` is not in `open_in_browser`, so this only passes if the explicit action wins.
+        multi_workspace.update_in(cx, |_, window, cx| {
+            open_link_with(
+                "main.rs".into(),
+                FileLinkAction::OpenInBrowser,
+                &workspace_weak,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url(),
+            Some(
+                Url::from_file_path(path!("/project/main.rs"))
+                    .expect("absolute path")
+                    .to_string()
+            )
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+
+        for (url, action) in [
+            ("my report.html#L2", FileLinkAction::Open),
+            ("my report.html", FileLinkAction::OpenInEditor),
+        ] {
+            multi_workspace.update_in(cx, |_, window, cx| {
+                open_link_with(url.into(), action, &workspace_weak, window, cx);
+            });
+            cx.run_until_parked();
+            workspace.update_in(cx, |workspace, window, cx| {
+                assert!(workspace.active_item(cx).is_some(), "{url} should open");
+                workspace.active_pane().update(cx, |pane, cx| {
+                    pane.close_active_item(&Default::default(), window, cx)
+                        .detach_and_log_err(cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+
+        // Two entries are "Open in Browser" and "Open in Editor"; zero means no file action.
+        cx.update(|_, cx| {
+            for (url, entry_count) in [
+                ("my report.html:2", 2),
+                ("`my report.html`", 2),
+                ("main.rs", 0),
+                ("https://example.com/index.html", 0),
+            ] {
+                assert_eq!(
+                    link_menu_entries(url.into(), &workspace_weak, cx).len(),
+                    entry_count,
+                    "{url}"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
     async fn test_open_link_external_urls(cx: &mut gpui::TestAppContext) {
         crate::test_support::init_test(cx);
 
@@ -16111,7 +16255,14 @@ mod tests {
                 multi_workspace.update_in(cx, |_, window, cx| {
                     if use_absolute_helper {
                         workspace.update(cx, |workspace, cx| {
-                            open_abs_path_at_point(workspace, PathBuf::from(url), None, window, cx);
+                            open_abs_path_at_point(
+                                workspace,
+                                PathBuf::from(url),
+                                None,
+                                FileLinkAction::Open,
+                                window,
+                                cx,
+                            );
                         });
                     } else {
                         open_link(SharedString::from(url), &workspace_weak, window, cx);

@@ -14,7 +14,7 @@ use theme_settings::ThemeSettings;
 use ui::{ButtonLike, TintColor, Tooltip, prelude::*, utils::replace_control_characters};
 use workspace::{OpenOptions, Workspace};
 
-use crate::open_abs_path_at_point;
+use crate::{FileLinkAction, open_abs_path_at_point};
 
 #[derive(IntoElement)]
 pub struct MentionCrease {
@@ -109,7 +109,13 @@ impl RenderOnce for MentionCrease {
                 self.mention_uri.clone().zip(self.workspace.clone()),
                 |this, (mention_uri, workspace)| {
                     this.on_click(move |_event, window, cx| {
-                        open_mention_uri(mention_uri.clone(), &workspace, window, cx);
+                        open_mention_uri(
+                            mention_uri.clone(),
+                            FileLinkAction::Open,
+                            &workspace,
+                            window,
+                            cx,
+                        );
                     })
                 },
             )
@@ -152,8 +158,9 @@ impl RenderOnce for MentionCrease {
     }
 }
 
-fn open_mention_uri(
+pub(crate) fn open_mention_uri(
     mention_uri: MentionUri,
+    action: FileLinkAction,
     workspace: &WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
@@ -164,7 +171,7 @@ fn open_mention_uri(
 
     workspace.update(cx, |workspace, cx| match mention_uri {
         MentionUri::File { abs_path } => {
-            open_abs_path_at_point(workspace, abs_path, None, window, cx);
+            open_abs_path_at_point(workspace, abs_path, None, action, window, cx);
         }
         MentionUri::Symbol {
             abs_path,
@@ -175,6 +182,7 @@ fn open_mention_uri(
                 workspace,
                 abs_path,
                 Some(Point::new(*line_range.start(), 0)),
+                action,
                 window,
                 cx,
             );
@@ -188,6 +196,7 @@ fn open_mention_uri(
                 workspace,
                 abs_path,
                 Some(Point::new(*line_range.start(), column.unwrap_or(0))),
+                action,
                 window,
                 cx,
             );

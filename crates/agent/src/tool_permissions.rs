@@ -641,6 +641,7 @@ mod tests {
             threads_sidebar_archive_after_days: 0,
             thinking_display: Default::default(),
             message_timestamps: Default::default(),
+            open_in_browser: Default::default(),
             thread_control: Default::default(),
             thread_control_permissions: Default::default(),
             thread_control_projects: Default::default(),

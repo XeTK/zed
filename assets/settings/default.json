@@ -1460,6 +1460,10 @@
     //
     // Default: on_hover
     "message_timestamps": "on_hover",
+    // Extensions of files that open in the browser instead of the editor when you click a
+    // link or mention of them in the agent panel. Links to a specific line, and files that
+    // are not on this machine, always open in the editor. Right-click a link to choose.
+    "open_in_browser": ["html", "htm"],
     // Whether other programs on this machine, such as an MCP bridge started with
     // `zed --mcp`, may use the agent threads in this Zed. May be one of:
     //  - "off": nothing is listening

@@ -113,6 +113,21 @@ To always show the time next to each message, set `agent.message_timestamps` to 
 }
 ```
 
+### Opening Files in the Browser {#open-in-browser}
+
+Clicking a link to an HTML file in a thread opens it in your browser. Links to a specific line, and files in remote projects, still open in the editor.
+Right-click the link to choose between **Open in Browser** and **Open in Editor**.
+
+Set `agent.open_in_browser` to the file extensions that should open this way, or to `[]` to always use the editor:
+
+```json [settings]
+{
+  "agent": {
+    "open_in_browser": ["html", "htm", "svg"]
+  }
+}
+```
+
 ### Keeping the System Awake {#prevent-idle-sleep}
 
 While an agent thread is running, Zed asks the operating system not to idle-sleep, so long-running turns are not interrupted when you step away.
