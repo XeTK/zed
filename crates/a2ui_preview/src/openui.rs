@@ -201,8 +201,8 @@ fn lower_error(error: &OpenUiError) -> ProtocolError {
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
-    use crate::components::data_table::badge_tone;
     use crate::charts::format::{Format, format_value};
+    use crate::components::data_table::badge_tone;
     use crate::components::report::Tone;
 
     fn sorted_keys(value: &Json) -> Vec<&str> {
@@ -309,6 +309,93 @@ mod tests {
         );
     }
 
+    const STACK_REPORT: &str = include_str!("../fixtures/stack-root.oui");
+
+    #[test]
+    fn scenario_a_stack_can_be_the_root_of_an_oui_file() {
+        let (surface, errors) = parse_report(STACK_REPORT);
+        assert_eq!(errors, []);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.component, "Stack");
+        assert_eq!(
+            root.prop("children"),
+            Some(&json!(["header", "stats", "panels", "tags"]))
+        );
+        assert_eq!(root.prop("direction"), Some(&json!("column")));
+        assert_eq!(root.prop("gap"), Some(&json!("l")));
+        assert_eq!(component(&surface, "stats").component, "Stack");
+        assert_eq!(component(&surface, "tags").prop("wrap"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn scenario_stack_arguments_are_positional_in_the_official_order() {
+        let (surface, errors) = parse_report(
+            "root = Stack([Text(\"a\")], \"row\", \"xl\", \"baseline\", \"around\", true)",
+        );
+        assert_eq!(errors, []);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.prop("children"), Some(&json!(["Text#1"])));
+        assert_eq!(root.prop("direction"), Some(&json!("row")));
+        assert_eq!(root.prop("gap"), Some(&json!("xl")));
+        assert_eq!(root.prop("align"), Some(&json!("baseline")));
+        assert_eq!(root.prop("justify"), Some(&json!("around")));
+        assert_eq!(root.prop("wrap"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn scenario_a_stack_with_only_children_leaves_every_other_prop_unset() {
+        let (surface, errors) = parse_report("root = Stack([Text(\"a\")])");
+        assert_eq!(errors, []);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        for prop in ["direction", "gap", "align", "justify", "wrap"] {
+            assert_eq!(root.prop(prop), None, "{prop}");
+        }
+    }
+
+    #[test]
+    fn scenario_an_invalid_stack_value_is_dropped_and_reported() {
+        let (surface, errors) = parse_report(
+            "root = Stack([Text(\"a\")], \"diagonal\", \"huge\", \"start\", \"spaceBetween\")",
+        );
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.component, "Stack");
+        assert_eq!(root.prop("direction"), None);
+        assert_eq!(root.prop("gap"), None);
+        assert_eq!(root.prop("justify"), None);
+        assert_eq!(root.prop("align"), Some(&json!("start")));
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.code == ErrorCode::IntegrityError
+                    && error.message.starts_with("type-mismatch in root at /")),
+            "{errors:?}"
+        );
+
+        let (surface, errors) = parse_report("root = Stack()");
+        assert!(!surface.has_root());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.starts_with("missing-required in root")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn scenario_a_stack_report_that_is_still_being_written_renders_at_every_length() {
+        for (length, _) in STACK_REPORT.char_indices() {
+            let (surface, _) = parse_report(&STACK_REPORT[..length]);
+            if surface.has_root() {
+                assert_eq!(
+                    component(&surface, ROOT_COMPONENT_ID).component,
+                    "Stack",
+                    "after {length} bytes"
+                );
+            }
+        }
+    }
+
     #[test]
     fn text_without_a_root_has_no_root_component() {
         let (surface, _) = parse_report("");
@@ -332,8 +419,15 @@ mod tests {
 
     #[test]
     fn the_percent_rule_matches_how_a_percent_format_shows_a_value() {
-        assert!(PROMPT_RULES.iter().any(|rule| rule.contains("write 0.41 to show 41%")));
-        assert_eq!(format_value(0.41, &Format::Percent).expect("a percent"), "41%");
+        assert!(
+            PROMPT_RULES
+                .iter()
+                .any(|rule| rule.contains("write 0.41 to show 41%"))
+        );
+        assert_eq!(
+            format_value(0.41, &Format::Percent).expect("a percent"),
+            "41%"
+        );
     }
 
     #[test]

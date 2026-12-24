@@ -79,3 +79,55 @@ Feature: Layout containers
     Given a row of two buttons in a wide pane
     When the surface is laid out 1200 pixels wide
     Then each button keeps its own width instead of half the row
+
+  Scenario: A stack is a column with a medium gap unless it says otherwise
+    Given a Stack without props
+    When its props are read
+    Then it is a column with a 12 pixel gap, starting at the start and stretching across
+
+  Scenario: A stack reads direction, gap, align, justify and wrap
+    Given a Stack for each official value of those props
+    When its props are read
+    Then each value is read, with gap names in pixels from none to 2xl
+
+  Scenario: A wrapping stack treats between as start
+    Given a Stack with wrap on and justify "between"
+    When its props are read
+    Then it packs children at the start, while evenly stays evenly and a stack without wrap keeps between
+
+  Scenario: A stack rejects the words of column and row
+    Given a Stack given "col", "spaceBetween" or a numeric gap
+    When its props are read
+    Then each is a PARSE_ERROR, and a wrap that is not true or false is an EXPRESSION_ERROR
+
+  Scenario: A column stack puts its gap between its children
+    Given a Stack with three children, and one with gap "2xl"
+    When the surface is laid out
+    Then the first leaves 12 pixels and the second 36 pixels
+
+  Scenario: A row stack shares its width like a row
+    Given a Stack with direction "row" and three children and gap "none"
+    When the surface is laid out
+    Then the children are the same width
+    And a Stack with the default gap leaves 12 pixels between neighbours
+
+  Scenario: A row stack keeps text at its own width beside a card
+    Given a Stack with direction "row" of an icon and a card
+    When the surface is laid out 400 pixels wide
+    Then the icon keeps its own width and the card takes the rest
+
+  Scenario: A wrapping row stack wraps children at their own width
+    Given a Stack with direction "row", wrap on and three 60 pixel children in 150 pixels
+    When the surface is laid out
+    Then the children keep 60 pixels and the third wraps onto a new line
+
+  Scenario: A row stack that sets justify keeps its children at their own width
+    Given a Stack with direction "row" and justify "between"
+    When the surface is laid out
+    Then its children keep their own width and the last one ends at the right edge
+
+  Scenario: An invalid stack value is reported and the children still render
+    Given a Stack whose gap is not a known name
+    When the surface is rendered
+    Then a "PARSE_ERROR" is reported
+    And the stack's children are still rendered

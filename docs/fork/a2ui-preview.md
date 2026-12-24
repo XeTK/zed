@@ -170,6 +170,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Column` | `children`, `justify` [start] (start, center, end, spaceBetween, spaceAround, spaceEvenly, stretch), `align` [stretch] (start, center, end, stretch), `gap` [3, or 5 for the root] (4 px steps), `disableAutoSpacing` [false], `weight` | https://a2ui.open.bot/components/Column |
 | `Row` | `children`, `justify` [start], `align` [stretch], `gap` [4] (4 px steps), `disableAutoSpacing` [false], `weight` (same values as Column) | https://a2ui.open.bot/components/Row |
 | `Box` | `children`, `direction` [col] (col, row), `justify`, `align`, `gap`, `padding`, `weight` | https://a2ui.open.bot/components/Box |
+| `Stack` | `children`*, `direction` [column] (row, column), `gap` [m] (none 0 px, xs 6, s 8, m 12, l 20, xl 24, 2xl 36), `align` [stretch] (start, center, end, stretch, baseline), `justify` [start] (start, center, end, between, around, evenly), `wrap` [false]. The root component of the official OpenUI library, so its props are named as there and are not those of `Column`. A row shares its width like `Row`. With `wrap` the children keep their own width and `between` acts as `start`. | https://github.com/thesysdev/openui |
 | `Grid` | `children`, `columns` [2] (whole number, 1 or more) | https://a2ui.open.bot/components/Grid |
 | `GridItem` | `child` | https://a2ui.open.bot/components/Grid |
 | `Card` | `child` (one component ID), `weight` | https://a2ui.open.bot/components/Card |
@@ -224,12 +225,12 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Map` | `center` (`lat`, `lng`), `markers` (list of `label`, `lat`, `lng`), `selected`. Fallback card with an OpenStreetMap link; no map is drawn. Top-level `lat` and `lng` are not read. | https://a2ui.open.bot/components/Map |
 | `WorkflowGraph` | `nodes`* (list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status` (running, needs_approval, done, failed, idle; any other word is idle), `action`). **Fork extension** ([#223](https://gitea.xetk.co.uk/xetk-forks/zed/issues/223)): a tree of agent threads, one row per depth, each parent centred over its children. A node whose parent is missing, or that sits in a parent cycle, is drawn as a root with a warning. Running nodes pulse. A graph wider than the pane scrolls sideways. `action` is kept but nodes are not clickable yet. | None. No A2UI catalog has a graph, so the fork defines this one. |
 
-That is 56 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
+That is 57 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
 registered component is missing from this table.
 
 ### Row width and gaps
 
-A `Row` shares its width between the children that fill: charts, `Gauge`, `DataTable`, `Card`,
+A `Row`, and a `Stack` with `direction` `row`, shares its width between the children that fill: charts, `Gauge`, `DataTable`, `Card`,
 `Column`, `Row`, `KeyValueList`, `Timeline`, `Tabs`, `Image`, the fallback cards and any
 component not listed below. They share equally without a `weight`, and in proportion to it
 with one, so `weight: 2` is twice as wide as a child without one. A gauge scales down to fit

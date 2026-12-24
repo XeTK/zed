@@ -66,6 +66,11 @@ c("Row", f"Places children side by side; charts, tables and cards share the widt
 c("Box", "A flex container. gap and padding are in pixels, unlike Row and Column",
   p("children", arr(ALL)), p("direction", enum("col", "row")), p("gap", N), p("padding", N),
   p("align", ALIGN), p("justify", JUSTIFY), p("weight", N))
+c("Stack", "The official OpenUI root: a flex container. direction defaults to column and gap to m (12 px: none 0, xs 6, s 8, m 12, l 20, xl 24, 2xl 36). A row shares its width as Row does, unless wrap is on, which also makes between act as start",
+  p("children", arr(ALL), True),
+  p("direction", enum("row", "column")), p("gap", enum("none", "xs", "s", "m", "l", "xl", "2xl")),
+  p("align", enum("start", "center", "end", "stretch", "baseline")),
+  p("justify", enum("start", "center", "end", "between", "around", "evenly")), p("wrap", B))
 c("Grid", "Lays children out in equal columns (default 2)",
   p("children", arr(ALL)), p("columns", N))
 c("GridItem", "Wraps one child of a Grid", p("child", ALL))

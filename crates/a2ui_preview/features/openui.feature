@@ -33,3 +33,35 @@ Feature: OpenUI Lang reports
     When a file named "report.oui" is created in the project
     Then its preview opens
     And a file named "report.jsonl" does not open one
+
+  Scenario: A Stack can be the root of an oui file
+    Given a file whose root is a Stack of a title, nested Stacks, a Card and a chart
+    When the report is evaluated
+    Then no errors are listed
+    And the root is a Stack with its children, direction and gap
+
+  Scenario: Stack arguments are positional in the official order
+    Given a Stack written with children, direction, gap, align, justify and wrap
+    When the report is evaluated
+    Then each argument becomes the prop of that name
+
+  Scenario: A Stack with only children leaves every other prop unset
+    Given a Stack written with only children
+    When the report is evaluated
+    Then direction, gap, align, justify and wrap are not set, and the renderer's defaults apply
+
+  Scenario: An invalid Stack value is dropped and reported
+    Given a Stack with a direction, gap and justify outside the official values
+    When the report is evaluated
+    Then each is reported as a type-mismatch and left out, and the Stack still renders
+    And a Stack with no children is reported as missing-required
+
+  Scenario: A Stack report that is still being written renders at every length
+    Given the Stack report cut off after every character
+    When each prefix is evaluated
+    Then any prefix that has a root has a Stack as its root
+
+  Scenario: A Stack report renders without errors
+    Given the Stack report with every component registered
+    When it is rendered
+    Then no error is reported

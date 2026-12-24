@@ -12,6 +12,9 @@
       "Box": {
         "$ref": "#/$defs/Box"
       },
+      "Stack": {
+        "$ref": "#/$defs/Stack"
+      },
       "Grid": {
         "$ref": "#/$defs/Grid"
       },
@@ -189,6 +192,9 @@
                 },
                 {
                   "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Stack"
                 },
                 {
                   "$ref": "#/$defs/Grid"
@@ -402,6 +408,9 @@
                   "$ref": "#/$defs/Box"
                 },
                 {
+                  "$ref": "#/$defs/Stack"
+                },
+                {
                   "$ref": "#/$defs/Grid"
                 },
                 {
@@ -613,6 +622,9 @@
                   "$ref": "#/$defs/Box"
                 },
                 {
+                  "$ref": "#/$defs/Stack"
+                },
+                {
                   "$ref": "#/$defs/Grid"
                 },
                 {
@@ -813,6 +825,236 @@
           }
         }
       },
+      "Stack": {
+        "type": "object",
+        "description": "The official OpenUI root: a flex container. direction defaults to column and gap to m (12 px: none 0, xs 6, s 8, m 12, l 20, xl 24, 2xl 36). A row shares its width as Row does, unless wrap is on, which also makes between act as start",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Column"
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                },
+                {
+                  "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Stack"
+                },
+                {
+                  "$ref": "#/$defs/Grid"
+                },
+                {
+                  "$ref": "#/$defs/GridItem"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Spacer"
+                },
+                {
+                  "$ref": "#/$defs/Divider"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Title"
+                },
+                {
+                  "$ref": "#/$defs/Heading"
+                },
+                {
+                  "$ref": "#/$defs/Caption"
+                },
+                {
+                  "$ref": "#/$defs/Label"
+                },
+                {
+                  "$ref": "#/$defs/Bold"
+                },
+                {
+                  "$ref": "#/$defs/Italic"
+                },
+                {
+                  "$ref": "#/$defs/Underline"
+                },
+                {
+                  "$ref": "#/$defs/Strikethrough"
+                },
+                {
+                  "$ref": "#/$defs/Badge"
+                },
+                {
+                  "$ref": "#/$defs/TagList"
+                },
+                {
+                  "$ref": "#/$defs/Link"
+                },
+                {
+                  "$ref": "#/$defs/Image"
+                },
+                {
+                  "$ref": "#/$defs/Icon"
+                },
+                {
+                  "$ref": "#/$defs/Stat"
+                },
+                {
+                  "$ref": "#/$defs/StatGroup"
+                },
+                {
+                  "$ref": "#/$defs/KeyValueList"
+                },
+                {
+                  "$ref": "#/$defs/EmptyState"
+                },
+                {
+                  "$ref": "#/$defs/Skeleton"
+                },
+                {
+                  "$ref": "#/$defs/CodeBlock"
+                },
+                {
+                  "$ref": "#/$defs/Timeline"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/RadialProgress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/Alert"
+                },
+                {
+                  "$ref": "#/$defs/Accordion"
+                },
+                {
+                  "$ref": "#/$defs/Section"
+                },
+                {
+                  "$ref": "#/$defs/DataTable"
+                },
+                {
+                  "$ref": "#/$defs/LineChart"
+                },
+                {
+                  "$ref": "#/$defs/AreaChart"
+                },
+                {
+                  "$ref": "#/$defs/BarChart"
+                },
+                {
+                  "$ref": "#/$defs/Sparkline"
+                },
+                {
+                  "$ref": "#/$defs/Heatmap"
+                },
+                {
+                  "$ref": "#/$defs/Gauge"
+                },
+                {
+                  "$ref": "#/$defs/Button"
+                },
+                {
+                  "$ref": "#/$defs/ButtonGroup"
+                },
+                {
+                  "$ref": "#/$defs/TextField"
+                },
+                {
+                  "$ref": "#/$defs/CheckBox"
+                },
+                {
+                  "$ref": "#/$defs/ChoicePicker"
+                },
+                {
+                  "$ref": "#/$defs/Slider"
+                },
+                {
+                  "$ref": "#/$defs/DateTimeInput"
+                },
+                {
+                  "$ref": "#/$defs/Tabs"
+                },
+                {
+                  "$ref": "#/$defs/Modal"
+                },
+                {
+                  "$ref": "#/$defs/FollowUp"
+                },
+                {
+                  "$ref": "#/$defs/Video"
+                },
+                {
+                  "$ref": "#/$defs/HtmlView"
+                },
+                {
+                  "$ref": "#/$defs/Map"
+                },
+                {
+                  "$ref": "#/$defs/WorkflowGraph"
+                }
+              ]
+            }
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "row",
+              "column"
+            ]
+          },
+          "gap": {
+            "type": "string",
+            "enum": [
+              "none",
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl",
+              "2xl"
+            ]
+          },
+          "align": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "stretch",
+              "baseline"
+            ]
+          },
+          "justify": {
+            "type": "string",
+            "enum": [
+              "start",
+              "center",
+              "end",
+              "between",
+              "around",
+              "evenly"
+            ]
+          },
+          "wrap": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "children"
+        ]
+      },
       "Grid": {
         "type": "object",
         "description": "Lays children out in equal columns (default 2)",
@@ -829,6 +1071,9 @@
                 },
                 {
                   "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Stack"
                 },
                 {
                   "$ref": "#/$defs/Grid"
@@ -1013,6 +1258,9 @@
                 "$ref": "#/$defs/Box"
               },
               {
+                "$ref": "#/$defs/Stack"
+              },
+              {
                 "$ref": "#/$defs/Grid"
               },
               {
@@ -1189,6 +1437,9 @@
               },
               {
                 "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Stack"
               },
               {
                 "$ref": "#/$defs/Grid"
@@ -2011,6 +2262,9 @@
                       "$ref": "#/$defs/Box"
                     },
                     {
+                      "$ref": "#/$defs/Stack"
+                    },
+                    {
                       "$ref": "#/$defs/Grid"
                     },
                     {
@@ -2204,6 +2458,9 @@
                 },
                 {
                   "$ref": "#/$defs/Box"
+                },
+                {
+                  "$ref": "#/$defs/Stack"
                 },
                 {
                   "$ref": "#/$defs/Grid"
@@ -2807,6 +3064,9 @@
                 "$ref": "#/$defs/Box"
               },
               {
+                "$ref": "#/$defs/Stack"
+              },
+              {
                 "$ref": "#/$defs/Grid"
               },
               {
@@ -3086,6 +3346,9 @@
                       "$ref": "#/$defs/Box"
                     },
                     {
+                      "$ref": "#/$defs/Stack"
+                    },
+                    {
                       "$ref": "#/$defs/Grid"
                     },
                     {
@@ -3274,6 +3537,9 @@
                 "$ref": "#/$defs/Box"
               },
               {
+                "$ref": "#/$defs/Stack"
+              },
+              {
                 "$ref": "#/$defs/Grid"
               },
               {
@@ -3444,6 +3710,9 @@
               },
               {
                 "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Stack"
               },
               {
                 "$ref": "#/$defs/Grid"
@@ -3758,6 +4027,10 @@
     "Box": {
       "signature": "Box(children?: any[], direction?: \"col\" | \"row\", gap?: number, padding?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"spaceBetween\" | \"spaceAround\" | \"spaceEvenly\" | \"stretch\", weight?: number)",
       "description": "A flex container. gap and padding are in pixels, unlike Row and Column"
+    },
+    "Stack": {
+      "signature": "Stack(children: any[], direction?: \"row\" | \"column\", gap?: \"none\" | \"xs\" | \"s\" | \"m\" | \"l\" | \"xl\" | \"2xl\", align?: \"start\" | \"center\" | \"end\" | \"stretch\" | \"baseline\", justify?: \"start\" | \"center\" | \"end\" | \"between\" | \"around\" | \"evenly\", wrap?: boolean)",
+      "description": "The official OpenUI root: a flex container. direction defaults to column and gap to m (12 px: none 0, xs 6, s 8, m 12, l 20, xl 24, 2xl 36). A row shares its width as Row does, unless wrap is on, which also makes between act as start"
     },
     "Grid": {
       "signature": "Grid(children?: any[], columns?: number)",

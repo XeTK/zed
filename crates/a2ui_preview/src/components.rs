@@ -68,6 +68,22 @@ mod tests {
         assert_eq!(errors, Vec::new());
     }
 
+    /// A Stack-rooted `.oui` report. Every component in it has a renderer.
+    #[gpui::test]
+    fn scenario_a_stack_report_renders_without_errors(cx: &mut TestAppContext) {
+        init(cx);
+        let (surface, errors) =
+            crate::openui::parse_report(include_str!("../fixtures/stack-root.oui"));
+        assert_eq!(errors, Vec::new());
+        let errors = render_in_view(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
+        );
+        assert_eq!(errors, Vec::new());
+    }
+
     fn weather_surface() -> crate::surface::Surface {
         let mut store = SurfaceStore::default();
         assert!(
