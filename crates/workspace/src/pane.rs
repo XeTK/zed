@@ -5125,8 +5125,12 @@ impl Render for DraggedTab {
 /// The label for opening a file in its default app, or `None` if that app is Zed.
 fn open_in_default_app_label(app: Option<&Path>) -> Option<SharedString> {
     let Some(name) = app.and_then(|app| app.file_stem()) else {
-        // Only macOS reports the app, and there a missing one means nothing can open the file.
-        return (!cfg!(target_os = "macos")).then(|| "Open in Default App".into());
+        // Only macOS reports the app. There, no app means nothing can open the file, so hide the
+        // entry. Elsewhere the platform opens the file without naming an app, so show it.
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        return Some("Open in Default App".into());
     };
     let name = name.to_string_lossy();
     // Every release channel counts as Zed, e.g. `Zed.app` and `Zed Preview.app`.
@@ -5221,6 +5225,13 @@ mod tests {
         assert_eq!(label("/Applications/Zed.app"), None);
         assert_eq!(label("/Applications/Zed Preview.app"), None);
         assert!(label("/Applications/Zedly.app").is_some());
+        // Only macOS reports the app, so a missing one hides the entry there alone.
+        let without_app = if cfg!(target_os = "macos") {
+            None
+        } else {
+            Some("Open in Default App")
+        };
+        assert_eq!(open_in_default_app_label(None).as_deref(), without_app);
     }
 
     #[gpui::test]
