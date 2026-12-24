@@ -8,15 +8,17 @@ use std::time::Duration;
 
 use a2ui_preview::preview_view::A2uiPreviewView;
 use a2ui_preview::{ActionEvent, ActionHandler};
-use anyhow::{Context as _, Result};
-use gpui::{App, Context, Entity, Global, WeakEntity, Window};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{App, Context, Entity, Global, WeakEntity, Window, WindowHandle};
 use language::Buffer;
 use serde_json::{Value, json};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace};
 
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
-use crate::{Agent, AgentPanel, AgentThreadSource, ShowAgentsOverview, ShowWorkflowGraph};
+use crate::{
+    Agent, AgentPanel, AgentThreadSource, ConversationView, ShowAgentsOverview, ShowWorkflowGraph,
+};
 
 const SURFACE_ID: &str = "workflow";
 const OVERVIEW_HOURS: i64 = 24;
@@ -93,7 +95,7 @@ pub(crate) fn show_graph(
         project.create_local_buffer(&text, None, false, cx)
     });
     let view = A2uiPreviewView::new(buffer.clone(), cx);
-    let handler = open_thread_handler(cx.weak_entity());
+    let handler = open_thread_handler();
     view.update(cx, |view, cx| view.set_action_handler(Some(handler), cx));
     cx.default_global::<OpenWorkflowGraphs>().0.insert(
         key,
@@ -254,71 +256,124 @@ fn graph_status(status: &str) -> &'static str {
     }
 }
 
-fn open_thread_handler(workspace: WeakEntity<Workspace>) -> ActionHandler {
-    Rc::new(
-        move |event: &ActionEvent, window: &mut Window, cx: &mut App| {
-            if event.name != "open_thread" {
-                return;
-            }
-            let Some(thread_key) = event.context.get("thread_id").and_then(Value::as_str) else {
-                return;
-            };
-            open_thread(&workspace, thread_key, window, cx).log_err();
-        },
-    )
+fn open_thread_handler() -> ActionHandler {
+    Rc::new(|event: &ActionEvent, window: &mut Window, cx: &mut App| {
+        if event.name != "open_thread" {
+            return;
+        }
+        let Some(thread_key) = event.context.get("thread_id").and_then(Value::as_str) else {
+            return;
+        };
+        let thread_id = ThreadMetadataStore::global(cx)
+            .read(cx)
+            .entries()
+            .map(|metadata| metadata.thread_id)
+            .find(|thread_id| thread_id.to_key_string() == thread_key);
+        match thread_id {
+            Some(thread_id) => open_thread(thread_id, window, cx),
+            None => log::error!("no thread with id {thread_key}"),
+        }
+    })
 }
 
-/// Opens the thread in the agent panel of the workspace that holds its
-/// folders, which may be another workspace in this window (for example one
-/// `create_thread` made in a new git worktree).
-fn open_thread(
-    workspace: &WeakEntity<Workspace>,
-    thread_key: &str,
-    window: &mut Window,
+/// Opens the thread where it already is, in any window, as a tab or in an agent panel. Otherwise
+/// loads it in the workspace that holds its folders, or in this window's current one.
+pub(crate) fn open_thread(thread_id: ThreadId, window: &mut Window, cx: &mut App) {
+    let Some(current) = window.window_handle().downcast::<MultiWorkspace>() else {
+        return;
+    };
+    // Deferred because the current window is being updated, and cannot be read until that ends.
+    cx.defer(move |cx| {
+        open_thread_in_its_window(thread_id, current, cx).log_err();
+    });
+}
+
+pub(crate) fn open_thread_in_its_window(
+    thread_id: ThreadId,
+    current: WindowHandle<MultiWorkspace>,
     cx: &mut App,
 ) -> Result<()> {
     let metadata = ThreadMetadataStore::global(cx)
         .read(cx)
-        .entries()
-        .find(|metadata| metadata.thread_id.to_key_string() == thread_key)
-        .cloned()
-        .with_context(|| format!("no thread with id {thread_key}"))?;
-    let multi_workspace = window.root::<MultiWorkspace>().flatten();
-    let target = multi_workspace
-        .as_ref()
-        .and_then(|multi_workspace| {
-            multi_workspace.read(cx).workspace_for_paths(
+        .entry(thread_id)
+        .cloned();
+
+    let other_windows = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter(|window| *window != current);
+    let mut open_in = None;
+    let mut belongs_in = None;
+    for window in std::iter::once(current).chain(other_windows) {
+        let Ok(multi_workspace) = window.read(cx) else {
+            continue;
+        };
+        for workspace in multi_workspace.workspaces() {
+            let is_thread = |view: &Entity<ConversationView>| view.read(cx).thread_id == thread_id;
+            let tab = workspace
+                .read(cx)
+                .items_of_type::<ConversationView>(cx)
+                .find(is_thread);
+            let in_panel = workspace
+                .read(cx)
+                .panel::<AgentPanel>(cx)
+                .is_some_and(|panel| panel.read(cx).conversation_views().iter().any(is_thread));
+            if open_in.is_none() && (tab.is_some() || in_panel) {
+                open_in = Some((window, workspace.clone(), tab));
+            }
+        }
+        belongs_in = belongs_in.or_else(|| {
+            let metadata = metadata.as_ref()?;
+            let workspace = multi_workspace.workspace_for_paths(
                 metadata.folder_paths(),
                 metadata.remote_connection.as_ref(),
                 cx,
-            )
-        })
-        .or_else(|| workspace.upgrade())
-        .context("the workspace was closed")?;
-    if let Some(multi_workspace) = multi_workspace {
-        let source = workspace.clone();
-        multi_workspace.update(cx, |multi_workspace, cx| {
-            multi_workspace.activate(target.clone(), Some(source), window, cx)
+            )?;
+            Some((window, workspace, None))
         });
     }
-    target.update(cx, |workspace, cx| {
-        let panel = workspace
-            .focus_panel::<AgentPanel>(window, cx)
-            .context("the agent panel is not loaded")?;
-        panel.update(cx, |panel, cx| {
-            panel.load_agent_thread(
-                Agent::from(metadata.agent_id.clone()),
-                metadata.thread_id,
-                None,
-                None,
-                true,
-                AgentThreadSource::AgentPanel,
-                window,
-                cx,
-            )
-        });
-        anyhow::Ok(())
-    })
+    ensure!(
+        metadata.is_some() || open_in.is_some(),
+        "the thread no longer exists"
+    );
+    // Not used when the thread is already open.
+    let agent = metadata
+        .as_ref()
+        .map(|metadata| Agent::from(metadata.agent_id.clone()))
+        .unwrap_or_default();
+    let (window, workspace, tab) = match open_in.or(belongs_in) {
+        Some(target) => target,
+        None => (current, current.read(cx)?.workspace().clone(), None),
+    };
+
+    window.update(cx, |multi_workspace, window, cx| {
+        window.activate_window();
+        multi_workspace.activate(workspace.clone(), None, window, cx);
+        multi_workspace.retain_active_workspace(cx);
+        workspace.update(cx, |workspace, cx| {
+            if let Some(tab) = tab {
+                workspace.activate_item(&tab, true, true, window, cx);
+                return Ok(());
+            }
+            let panel = workspace
+                .focus_panel::<AgentPanel>(window, cx)
+                .context("the agent panel is not loaded")?;
+            panel.update(cx, |panel, cx| {
+                panel.load_agent_thread(
+                    agent,
+                    thread_id,
+                    None,
+                    None,
+                    true,
+                    AgentThreadSource::AgentPanel,
+                    window,
+                    cx,
+                )
+            });
+            Ok(())
+        })
+    })?
 }
 
 #[cfg(test)]

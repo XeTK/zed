@@ -370,36 +370,22 @@ fn reveal_in_project_panel(
     });
 }
 
-fn open_thread(
+pub(crate) fn open_thread(
     workspace: &mut Workspace,
     id: acp::SessionId,
     name: String,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    use crate::{Agent, AgentPanel, AgentThreadSource, thread_metadata_store::ThreadMetadataStore};
+    use crate::{AgentPanel, thread_metadata_store::ThreadMetadataStore};
 
-    let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
-        return;
-    };
-
-    // Right now we only support loading threads in the native agent.
-    panel.update(cx, |panel, cx| {
-        let thread_id = ThreadMetadataStore::try_global(cx)
-            .and_then(|store| store.read(cx).entry_by_session(&id).map(|m| m.thread_id));
-        if let Some(thread_id) = thread_id {
-            panel.load_agent_thread(
-                Agent::NativeAgent,
-                thread_id,
-                None,
-                Some(name.into()),
-                true,
-                AgentThreadSource::AgentPanel,
-                window,
-                cx,
-            );
-        } else {
-            panel.open_thread(id, None, Some(name.into()), window, cx);
-        }
-    });
+    let thread_id = ThreadMetadataStore::try_global(cx)
+        .and_then(|store| store.read(cx).entry_by_session(&id).map(|m| m.thread_id));
+    if let Some(thread_id) = thread_id {
+        crate::workflow_graph_view::open_thread(thread_id, window, cx);
+    } else if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+        panel.update(cx, |panel, cx| {
+            panel.open_thread(id, None, Some(name.into()), window, cx)
+        });
+    }
 }

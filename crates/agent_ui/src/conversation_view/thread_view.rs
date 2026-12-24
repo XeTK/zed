@@ -15161,11 +15161,7 @@ fn open_link_with(
             }
             MentionUri::Selection { abs_path: None, .. } => {}
             MentionUri::Thread { id, name } => {
-                if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                    panel.update(cx, |panel, cx| {
-                        panel.open_thread(id, None, Some(name.into()), window, cx)
-                    });
-                }
+                crate::ui::open_thread(workspace, id, name, window, cx);
             }
             MentionUri::Fetch { url } => {
                 cx.open_url(url.as_str());
