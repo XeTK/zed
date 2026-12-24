@@ -549,6 +549,42 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_component_in_a_table_cell_or_an_untyped_list_is_left_empty() {
+        let (surface, errors) = parse_report(
+            "root = Column([DataTable([{key: \"status\"}, {key: \"n\"}], [{status: Tag(\"ok\"), n: 1}]), ButtonGroup([Tag(\"x\"), \"keep\"])])",
+        );
+        assert_eq!(unknown_component_errors(&errors), 2, "{errors:?}");
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        let table = surface
+            .components
+            .values()
+            .find(|component| component.component == "DataTable")
+            .expect("a table");
+        assert_eq!(table.prop("rows"), Some(&json!([{"status": null, "n": 1}])));
+        let group = surface
+            .components
+            .values()
+            .find(|component| component.component == "ButtonGroup")
+            .expect("a button group");
+        assert_eq!(group.prop("options"), Some(&json!(["keep"])));
+        assert!(
+            surface
+                .components
+                .values()
+                .all(|component| component.component != "Tag"),
+            "no component was made for the Tag"
+        );
+    }
+
+    #[test]
+    fn an_unknown_component_in_a_typed_data_slot_is_reported_once() {
+        let (_, errors) =
+            parse_report("root = Column([DataTable([Tag(\"x\"), {key: \"a\"}], [{a: 1}])])");
+        assert_eq!(unknown_component_errors(&errors), 1, "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    #[test]
     fn text_without_a_root_has_no_root_component() {
         let (surface, _) = parse_report("");
         assert!(!surface.has_root());

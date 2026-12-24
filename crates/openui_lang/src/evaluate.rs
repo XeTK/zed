@@ -1236,7 +1236,10 @@ fn validate(
             // Only the position of a component is checked here: its own props already were.
             let data_slot =
                 !is_composite(schema) && (leaf_type.is_some() || enum_values(schema).is_some());
-            return if data_slot {
+            return if data_slot && is_kept_unknown(&node) {
+                // Already reported as unknown; a second error about its place adds nothing.
+                None
+            } else if data_slot {
                 mismatch(issues, path, leaf_type.unwrap_or("a literal value"))
             } else {
                 Some(node)
@@ -1254,7 +1257,7 @@ fn validate(
     match (leaf_type, node) {
         (Some("array"), Node::List(items)) => {
             let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) else {
-                return Some(Node::List(items));
+                return without_unknown(Node::List(items));
             };
             let items = items
                 .into_iter()
@@ -1299,6 +1302,33 @@ fn validate(
                 mismatch(issues, path, leaf_type.unwrap_or_default())
             }
         }
+    }
+}
+
+fn is_kept_unknown(node: &Node) -> bool {
+    matches!(node, Node::Data(Value::Component(component)) if component.unknown_arguments.is_some())
+}
+
+/// A kept unknown component only has a place in a component slot. Anywhere else it is what
+/// it would be without `keep_unknown_components`: left out of a list, null in an object.
+fn without_unknown(node: Node) -> Option<Node> {
+    match node {
+        node if is_kept_unknown(&node) => None,
+        Node::List(items) => Some(Node::List(
+            items.into_iter().filter_map(without_unknown).collect(),
+        )),
+        Node::Map(entries) => Some(Node::Map(
+            entries
+                .into_iter()
+                .map(|(key, node)| {
+                    (
+                        key,
+                        without_unknown(node).unwrap_or(Node::Data(Value::Null)),
+                    )
+                })
+                .collect(),
+        )),
+        node => Some(node),
     }
 }
 
@@ -1353,6 +1383,7 @@ fn validate_object(
     let mut checked = Vec::new();
     for (key, node) in entries {
         let Some(property) = properties.and_then(|properties| properties.get(&key)) else {
+            let node = without_unknown(node).unwrap_or(Node::Data(Value::Null));
             checked.push((key, node));
             continue;
         };
