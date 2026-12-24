@@ -84,6 +84,29 @@ mod tests {
         assert_eq!(errors, Vec::new());
     }
 
+    /// The report has a `Carousel`, which the library lacks: it is listed once, by the
+    /// evaluator, and the renderers add nothing.
+    #[gpui::test]
+    fn scenario_a_report_with_an_unknown_component_renders_everything_around_it(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let (surface, parse_errors) =
+            crate::openui::parse_report(include_str!("../fixtures/stack-unknown.oui"));
+        assert_eq!(parse_errors.len(), 1, "{parse_errors:?}");
+        assert_eq!(
+            parse_errors[0].code,
+            crate::error::ErrorCode::UnknownComponent
+        );
+        let errors = render_in_view(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            &[ROOT_COMPONENT_ID],
+        );
+        assert_eq!(errors, Vec::new());
+    }
+
     fn weather_surface() -> crate::surface::Surface {
         let mut store = SurfaceStore::default();
         assert!(

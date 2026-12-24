@@ -113,9 +113,27 @@ impl ErrorCode {
     }
 }
 
+/// Choices the spec leaves to the client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The spec drops an unknown component from its parent (section 8.4). With this on it
+    /// stays in the tree, with its arguments in `ComponentValue::unknown_arguments`, so a
+    /// client can show where it was. It is reported either way, once.
+    pub keep_unknown_components: bool,
+}
+
 pub fn evaluate(program: &Program, library: &Library, functions: &CustomFunctions) -> Evaluation {
+    evaluate_with(program, library, functions, Options::default())
+}
+
+pub fn evaluate_with(
+    program: &Program,
+    library: &Library,
+    functions: &CustomFunctions,
+    options: Options,
+) -> Evaluation {
     let statements = statement_table(program);
-    let mut evaluator = Evaluator::new(&statements, library, functions);
+    let mut evaluator = Evaluator::new(&statements, library, functions, options);
     evaluator.declare_state(&statements);
 
     let entry = pick_entry(&statements, library);
@@ -299,6 +317,7 @@ struct Evaluator<'a> {
     /// A state default is evaluated before the client exists: custom functions,
     /// actions, and query and mutation results are null (spec section 5.1).
     for_state_default: bool,
+    options: Options,
 }
 
 impl<'a> Evaluator<'a> {
@@ -306,10 +325,12 @@ impl<'a> Evaluator<'a> {
         statements: &[&'a Statement],
         library: &'a Library,
         functions: &'a CustomFunctions,
+        options: Options,
     ) -> Self {
         Self {
             library,
             functions,
+            options,
             statements: statements
                 .iter()
                 .map(|statement| (statement.name.as_str(), *statement))
@@ -335,7 +356,8 @@ impl<'a> Evaluator<'a> {
             if kind_of(statement) != Kind::State {
                 continue;
             }
-            let mut defaults = Evaluator::new(statements, self.library, self.functions);
+            let mut defaults =
+                Evaluator::new(statements, self.library, self.functions, self.options);
             defaults.for_state_default = true;
             defaults.state = self.state.clone();
             let client_only = defaults.reaches(&statement.value, &mut Vec::new(), &|expr| {
@@ -785,13 +807,24 @@ impl<'a> Evaluator<'a> {
         let Some(definition) = library.components.get(name) else {
             let message = format!("Unknown component {name}");
             self.report(ErrorCode::UnknownComponent, name, "", message);
-            if checked {
+            let keep = self.options.keep_unknown_components;
+            if checked && !keep {
                 return None;
             }
+            let mut arguments = Vec::new();
             for arg in args {
-                self.computed(arg, scope);
+                let value = if checked {
+                    self.value_node(arg, scope).map(Node::into_value)
+                } else {
+                    Some(self.computed(arg, scope))
+                };
+                arguments.extend(value);
             }
-            return Some(component_value(name, BTreeMap::new()));
+            let mut unknown = component_value(name, BTreeMap::new());
+            if let Value::Component(component) = &mut unknown {
+                component.unknown_arguments = keep.then_some(arguments);
+            }
+            return Some(unknown);
         };
         let mut props = BTreeMap::new();
         let mut null_required = Vec::new();
@@ -1397,6 +1430,7 @@ fn component_value(name: &str, props: BTreeMap<String, Value>) -> Value {
         type_name: name.to_string(),
         props,
         statement_id: None,
+        unknown_arguments: None,
     }))
 }
 
@@ -1877,6 +1911,102 @@ pub(crate) mod tests {
         assert_eq!(children.len(), 3);
         assert_eq!(children[1], Value::Null);
         assert_eq!(evaluation.unresolved, ["missing"]);
+    }
+
+    fn run_keeping_unknown(statements: Vec<(&str, Expr)>) -> Evaluation {
+        evaluate_with(
+            &program(statements),
+            &fixture_library(),
+            &CustomFunctions::new(),
+            Options {
+                keep_unknown_components: true,
+            },
+        )
+    }
+
+    fn unknown_arguments(value: &Value) -> Option<&Vec<Value>> {
+        match value {
+            Value::Component(component) => component.unknown_arguments.as_ref(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_unknown_component_is_dropped_unless_asked_to_keep_it() {
+        let statements = || {
+            vec![(
+                "root",
+                stack(vec![
+                    call("Text", vec![text("a")]),
+                    call("Chart", vec![call("Text", vec![text("inside")])]),
+                ]),
+            )]
+        };
+        let dropped = run(statements());
+        assert_eq!(children_of(&dropped).len(), 1);
+        assert_eq!(codes(&dropped), [("unknown-component", Some("root"))]);
+
+        let kept = run_keeping_unknown(statements());
+        let children = children_of(&kept);
+        assert_eq!(children.len(), 2);
+        assert_eq!(codes(&kept), [("unknown-component", Some("root"))]);
+        let Value::Component(chart) = &children[1] else {
+            panic!("not a component: {:?}", children[1]);
+        };
+        assert_eq!(chart.type_name, "Chart");
+        assert!(chart.props.is_empty());
+        let arguments = chart.unknown_arguments.as_ref().expect("kept arguments");
+        assert!(matches!(
+            arguments.as_slice(),
+            [Value::Component(inside)] if inside.type_name == "Text"
+        ));
+        assert_eq!(unknown_arguments(&children[0]), None);
+    }
+
+    #[test]
+    fn a_kept_unknown_component_can_be_the_root_and_holds_its_arguments() {
+        let statements = || {
+            vec![(
+                "root",
+                call(
+                    "Chart",
+                    vec![
+                        text("literal"),
+                        Expr::Array(vec![call("Text", vec![text("a")]), reference("missing")]),
+                        call("Chart", vec![call("Text", vec![text("b")])]),
+                    ],
+                ),
+            )]
+        };
+        assert_eq!(run(statements()).root, None);
+
+        let kept = run_keeping_unknown(statements());
+        assert_eq!(
+            codes(&kept),
+            [
+                ("unknown-component", Some("root")),
+                ("unknown-component", Some("root"))
+            ]
+        );
+        let root = kept.root.expect("the unknown root is kept");
+        let arguments = unknown_arguments(&root).expect("arguments");
+        assert_eq!(arguments.len(), 3);
+        assert_eq!(arguments[0], Value::String("literal".into()));
+        assert!(matches!(&arguments[1], Value::Array(items) if items.len() == 1));
+        assert_eq!(kept.unresolved, ["missing"]);
+    }
+
+    #[test]
+    fn a_kept_unknown_component_used_twice_is_reported_once() {
+        let kept = run_keeping_unknown(vec![
+            (
+                "root",
+                stack(vec![reference("mystery"), reference("mystery")]),
+            ),
+            ("mystery", call("Chart", vec![])),
+        ]);
+        assert_eq!(children_of(&kept).len(), 2);
+        assert_eq!(codes(&kept), [("unknown-component", Some("mystery"))]);
     }
 
     fn stack(children: Vec<Expr>) -> Expr {

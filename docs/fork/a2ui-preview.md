@@ -286,6 +286,10 @@ The same file is in `crates/a2ui_preview/fixtures/minimal.oui`.
   statement in the message, such as `UNKNOWN_COMPONENT unknown-component in root: ...`.
   They have no line number.
 - Actions are view-only, as in A2UI.
+- A component the preview does not have, such as `Carousel` from the official OpenUI library, does not
+  stop the report. A small warning, `Unknown component Carousel`, shows where it would be, and the
+  components written in its arguments show under the warning. Everything around it renders, and this
+  holds when it is the root. The error is listed once.
 
 An agent connected through `zed --mcp` gets the rules and one signature line per component
 from the `get_openui_prompt` tool. It works whenever thread control is on, and changes
@@ -296,7 +300,7 @@ nothing. The library behind it is `crates/a2ui_preview/src/openui_library.json`.
 - **View only.** The preview cannot send anything back to the agent.
 - **No function calls inside `formatString`.** Only `${/path}` works: [#96](https://gitea.xetk.co.uk/xetk/zed/issues/96).
 - **No local image paths.** `Image` takes http, https or data URLs. Relative and local paths are refused: [#118](https://gitea.xetk.co.uk/xetk/zed/issues/118).
-- **Not registered.** `AudioPlayer` and any component not in the table above. They show "not supported yet" and an `UNKNOWN_COMPONENT` error.
+- **Not registered.** `AudioPlayer` and any component not in the table above. In an A2UI file they show "not supported yet" and an `UNKNOWN_COMPONENT` error. In a `.oui` file they show the warning described under [OpenUI Lang](#openui-lang), with the same error.
 - **Fallbacks, not behaviour.** `Video`, `HtmlView` and `Map` show a card with a link out, not the media or map itself. The interactive components show a chip and do not respond to input: [#157](https://gitea.xetk.co.uk/xetk/zed/issues/157).
 - **Props documented but not rendered.** Text markdown, Box `background`, `border`, `radius` and sizing, Badge `variant`, `pill`, `fontWeight`, `maxWidth` and `padding`, Heading `eyebrow` and `level`, Image `description`, and the `actionLabel` and `onAction` props of Callout and EmptyState.
 - **Box spacing is in pixels.** Box `gap` and `padding` count pixels, while CopilotKit and Row and Column count 4 px steps.

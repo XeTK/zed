@@ -66,6 +66,43 @@ Feature: OpenUI Lang reports
     When it is rendered
     Then no error is reported
 
+  Scenario: An unknown component among siblings leaves the rest of the report
+    Given a Stack of a Title, a component the library lacks, and a Text
+    When the report is evaluated
+    Then the Title and the Text are still in the report
+    And the unknown component is a component of its own name, and one UNKNOWN_COMPONENT is listed
+
+  Scenario: An unknown component keeps the components in its arguments
+    Given an unknown component whose arguments hold components in a list of lists, an object and beside a string and a number
+    When the report is evaluated
+    Then its children are those components in order, and the string and the number are left out
+
+  Scenario: An unknown root still shows its children
+    Given a file whose root is a component the library lacks
+    When the report is evaluated
+    Then the surface has a root, and one UNKNOWN_COMPONENT is listed and no NO_ROOT
+
+  Scenario: An unknown component is reported once
+    Given a statement for an unknown component used twice, and one unknown component inside another
+    When the report is evaluated
+    Then each unknown component is listed once, by name
+
+  Scenario: A report with an unknown component that is still being written renders at every length
+    Given the report cut off after every character
+    When each prefix is evaluated
+    Then no prefix lists more than one UNKNOWN_COMPONENT, and a prefix with a root has a Stack as its root
+
+  Scenario: An unknown component in an oui report renders a warning and its children
+    Given a surface from an oui file with an unknown component holding two components
+    When it is rendered
+    Then a warning names the component, its children and the components around it render
+    And no second UNKNOWN_COMPONENT is reported
+
+  Scenario: A report with an unknown component renders everything around it
+    Given the Stack report with a Carousel, which the library lacks, among its components
+    When it is evaluated and rendered with every component registered
+    Then one UNKNOWN_COMPONENT is listed from evaluating and the renderers report nothing
+
   Scenario: An inline header is a heading with the official argument names
     Given an InlineHeader with a heading and a description
     When it is rendered
