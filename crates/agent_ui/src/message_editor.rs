@@ -24,9 +24,9 @@ use editor::{
 };
 use futures::{FutureExt as _, future::join_all};
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Image, ImageFormat, KeyContext, SharedString, Subscription, Task, TaskExt,
-    TextStyle, WeakEntity,
+    AppContext, ClipboardEntry, ClipboardItem, ClipboardString, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Image, ImageFormat, KeyContext, SharedString, Subscription, Task,
+    TaskExt, TextStyle, WeakEntity,
 };
 use language::{Buffer, language_settings::InlayHintKind};
 use parking_lot::RwLock;
@@ -349,7 +349,7 @@ fn insert_mention_for_project_path(
 }
 
 enum ResolvedPastedContextItem {
-    Image(gpui::Image, gpui::SharedString),
+    Image(gpui::Image, MentionUri),
     ProjectPath(ProjectPath),
 }
 
@@ -362,7 +362,6 @@ async fn resolve_pasted_context_items(
 ) -> (Vec<ResolvedPastedContextItem>, Vec<Entity<Worktree>>) {
     let mut items = Vec::new();
     let mut added_worktrees = Vec::new();
-    let default_image_name: SharedString = "Image".into();
     // A bitmap and image files in the clipboard are usually the same image (e.g. a
     // screenshot saved to a temporary file), so skip image files when there's a bitmap.
     let has_clipboard_image = entries
@@ -376,27 +375,23 @@ async fn resolve_pasted_context_items(
                 if supports_images {
                     items.push(ResolvedPastedContextItem::Image(
                         image,
-                        default_image_name.clone(),
+                        MentionUri::PastedImage {
+                            name: "Image".into(),
+                        },
                     ));
                 }
             }
             ClipboardEntry::ExternalPaths(paths) => {
                 for path in paths.paths().iter() {
-                    if let Some((image, name)) = cx
+                    if let Some((image, mention_uri)) = cx
                         .background_spawn({
                             let path = path.clone();
-                            let default_image_name = default_image_name.clone();
-                            async move {
-                                crate::mention_set::load_external_image_from_path(
-                                    &path,
-                                    &default_image_name,
-                                )
-                            }
+                            async move { crate::mention_set::load_external_image_from_path(&path) }
                         })
                         .await
                     {
                         if supports_images && !has_clipboard_image {
-                            items.push(ResolvedPastedContextItem::Image(image, name));
+                            items.push(ResolvedPastedContextItem::Image(image, mention_uri));
                         }
                         continue;
                     }
@@ -465,9 +460,9 @@ async fn insert_resolved_pasted_context_items(
 
     for item in items {
         match item {
-            ResolvedPastedContextItem::Image(image, name) => {
+            ResolvedPastedContextItem::Image(image, mention_uri) => {
                 crate::mention_set::insert_images_as_context(
-                    vec![(image, name)],
+                    vec![(image, mention_uri)],
                     editor.clone(),
                     mention_set.clone(),
                     workspace.clone(),
@@ -1263,6 +1258,16 @@ impl MessageEditor {
         });
         if let Some(clipboard_text) = clipboard_text.as_deref() {
             if clipboard_text.contains("[@") {
+                let copied_images = clipboard
+                    .entries()
+                    .iter()
+                    .find_map(|entry| match entry {
+                        ClipboardEntry::String(text) => {
+                            text.metadata_json::<Vec<acp_v2::ImageContent>>()
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let selections_before = self.editor.update(cx, |editor, cx| {
                     let snapshot = editor.buffer().read(cx).snapshot(cx);
                     editor
@@ -1295,11 +1300,18 @@ impl MessageEditor {
                         snapshot.text_for_range(start_offset..end_offset).collect();
 
                     let parsed_mentions = parse_mention_links(&inserted_text, path_style);
+                    // Pasted images can share a URI, so use up each copied image in order.
+                    let mut copied_images = copied_images.clone();
                     for (range, mention_uri) in parsed_mentions {
+                        let uri = mention_uri.to_uri().to_string();
+                        let copied_image = copied_images
+                            .iter()
+                            .position(|image| image.uri.as_deref() == Some(uri.as_str()))
+                            .map(|index| copied_images.remove(index));
                         let mention_start_offset = MultiBufferOffset(start_offset.0 + range.start);
                         let anchor = snapshot.anchor_before(mention_start_offset);
                         let content_len = range.end - range.start;
-                        all_mentions.push((anchor, content_len, mention_uri));
+                        all_mentions.push((anchor, content_len, mention_uri, copied_image));
                     }
                 }
 
@@ -1307,7 +1319,17 @@ impl MessageEditor {
                     let supports_images = self.session_capabilities.read().supports_images();
                     let http_client = workspace.read(cx).client().http_client();
 
-                    for (anchor, content_len, mention_uri) in all_mentions {
+                    for (anchor, content_len, mention_uri, copied_image) in all_mentions {
+                        let copied_mention =
+                            copied_image.filter(|_| supports_images).and_then(|image| {
+                                Some(Mention::Image(MentionImage {
+                                    format: ImageFormat::from_mime_type(&image.mime_type.0)?,
+                                    data: image.data.into(),
+                                }))
+                            });
+                        let image_preview = copied_mention
+                            .as_ref()
+                            .and_then(image_preview_task_for_mention);
                         let Some((crease_id, tx, crease_entity)) = insert_crease_for_mention(
                             snapshot.anchor_to_buffer_anchor(anchor).unwrap().0,
                             content_len,
@@ -1316,7 +1338,7 @@ impl MessageEditor {
                             mention_uri.tooltip_text(),
                             Some(mention_uri.clone()),
                             Some(self.workspace.clone()),
-                            None,
+                            image_preview,
                             self.editor.clone(),
                             window,
                             cx,
@@ -1326,14 +1348,18 @@ impl MessageEditor {
 
                         // Create the confirmation task based on the mention URI type.
                         // This properly loads file content, fetches URLs, etc.
-                        let task = self.mention_set.update(cx, |mention_set, cx| {
-                            mention_set.confirm_mention_for_uri(
-                                mention_uri.clone(),
-                                supports_images,
-                                http_client.clone(),
-                                cx,
-                            )
-                        });
+                        let task = if let Some(mention) = copied_mention {
+                            Task::ready(Ok(mention))
+                        } else {
+                            self.mention_set.update(cx, |mention_set, cx| {
+                                mention_set.confirm_mention_for_uri(
+                                    mention_uri.clone(),
+                                    supports_images,
+                                    http_client.clone(),
+                                    cx,
+                                )
+                            })
+                        };
                         let task = cx
                             .spawn(async move |_, _| task.await.map_err(|e| e.to_string()))
                             .shared();
@@ -1372,7 +1398,9 @@ impl MessageEditor {
         };
 
         cx.stop_propagation();
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::String(text)],
+        });
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -1390,7 +1418,9 @@ impl MessageEditor {
                 editor.insert("", window, cx);
             });
         });
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::String(text)],
+        });
     }
 
     fn paste_raw(&mut self, _: &PasteRaw, window: &mut Window, cx: &mut Context<Self>) {
@@ -1690,16 +1720,12 @@ impl MessageEditor {
                     _ => return Ok::<(), anyhow::Error>(()),
                 };
 
-                let default_image_name: SharedString = "Image".into();
                 let images = cx
                     .background_spawn(async move {
                         paths
                             .into_iter()
                             .filter_map(|path| {
-                                crate::mention_set::load_external_image_from_path(
-                                    &path,
-                                    &default_image_name,
-                                )
+                                crate::mention_set::load_external_image_from_path(&path)
                             })
                             .collect::<Vec<_>>()
                     })
@@ -2001,7 +2027,7 @@ impl MessageEditor {
         &self,
         expand_empty_to_line: bool,
         cx: &mut App,
-    ) -> Option<(String, Vec<Range<MultiBufferOffset>>)> {
+    ) -> Option<(ClipboardString, Vec<Range<MultiBufferOffset>>)> {
         if self.mention_set.read(cx).is_empty() {
             return None;
         }
@@ -2025,6 +2051,7 @@ impl MessageEditor {
                     (
                         range.start.to_offset(&snapshot),
                         range.end.to_offset(&snapshot),
+                        crease_id,
                         uri,
                     )
                 })
@@ -2036,6 +2063,7 @@ impl MessageEditor {
         let point_selections = editor.selections.all::<Point>(&display_snapshot);
 
         let mut text = String::new();
+        let mut images = Vec::new();
         let mut ranges = Vec::with_capacity(point_selections.len());
         let mut has_mentions = false;
         let mut is_first = true;
@@ -2061,14 +2089,22 @@ impl MessageEditor {
             prev_was_entire_line = is_entire_line;
 
             let mut cursor = range.start;
-            for (start, end, uri) in mention_ranges
+            for (start, end, crease_id, uri) in mention_ranges
                 .iter()
-                .filter(|(start, end, _)| *start < range.end && range.start < *end)
+                .filter(|(start, end, ..)| *start < range.end && range.start < *end)
             {
                 if cursor < *start {
                     text.extend(snapshot.text_for_range(cursor..*start));
                 }
                 write!(text, "{}", uri.as_link()).unwrap();
+                if let Some((_, Some(Mention::Image(image)))) =
+                    mention_set.resolved_mention_for_crease(crease_id)
+                {
+                    images.push(
+                        acp_v2::ImageContent::new(image.data, image.format.mime_type())
+                            .uri(uri.to_uri().to_string()),
+                    );
+                }
                 cursor = *end;
                 has_mentions = true;
             }
@@ -2079,6 +2115,11 @@ impl MessageEditor {
             ranges.push(range);
         }
 
+        let mut text = ClipboardString::new(text);
+        if !images.is_empty() {
+            // The links only name the images, so carry their contents alongside.
+            text = text.with_json_metadata(images);
+        }
         has_mentions.then_some((text, ranges))
     }
 }
@@ -4826,7 +4867,7 @@ mod tests {
         let copied_text = source_message_editor.update(&mut cx, |message_editor, cx| {
             message_editor
                 .serialize_selection_with_mentions(false, cx)
-                .map(|(text, _)| text)
+                .map(|(text, _)| text.into_text())
                 .expect("selection mentions should serialize")
         });
         let expected_text = format!(
@@ -5017,7 +5058,7 @@ mod tests {
             .update(&mut cx, |message_editor, cx| {
                 message_editor
                     .serialize_selection_with_mentions(false, cx)
-                    .map(|(text, _)| text)
+                    .map(|(text, _)| text.into_text())
             });
 
         assert_eq!(copied, Some(fixture.first_uri.as_link().to_string()));
@@ -5051,7 +5092,7 @@ mod tests {
             .update(&mut cx, |message_editor, cx| {
                 message_editor
                     .serialize_selection_with_mentions(false, cx)
-                    .map(|(text, _)| text)
+                    .map(|(text, _)| text.into_text())
             });
 
         assert_eq!(copied, None);
@@ -5553,17 +5594,16 @@ mod tests {
             .unwrap_or("Image")
             .to_string();
         std::fs::remove_file(&temporary_image_path).expect("remove temp png");
+        let expected_image_mention = MentionUri::File {
+            abs_path: temporary_image_path,
+        };
 
         let expected_file_uri = MentionUri::File {
             abs_path: path!("/project/file.txt").into(),
         }
         .to_uri()
         .to_string();
-        let expected_image_uri = MentionUri::PastedImage {
-            name: image_name.clone(),
-        }
-        .to_uri()
-        .to_string();
+        let expected_image_uri = expected_image_mention.to_uri().to_string();
 
         editor.update(&mut cx, |editor, cx| {
             assert_eq!(
@@ -5576,7 +5616,7 @@ mod tests {
 
         assert_eq!(contents.len(), 2);
         assert!(contents.iter().any(|(uri, mention)| {
-            matches!(uri, MentionUri::PastedImage { .. }) && matches!(mention, Mention::Image(_))
+            *uri == expected_image_mention && matches!(mention, Mention::Image(_))
         }));
         assert!(contents.iter().any(|(uri, mention)| {
             *uri == MentionUri::File {
@@ -5709,6 +5749,63 @@ mod tests {
                 assert_eq!(editor.text(cx), expected_text);
             });
         }
+    }
+
+    #[gpui::test]
+    async fn test_copied_images_keep_their_contents_when_pasted_again(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (message_editor, editor, mut cx) =
+            setup_paste_test_message_editor(json!({"file.txt": "content"}), cx).await;
+
+        // Outside the project, so only the clipboard can supply its contents.
+        let image_path = write_test_png_file(None);
+        let (_, raw_image) = paste_test_image();
+        for entry in [
+            ClipboardEntry::Image(raw_image),
+            ClipboardEntry::Image(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                std::fs::read(&image_path).expect("read png"),
+            )),
+            ClipboardEntry::ExternalPaths(ExternalPaths(vec![image_path.clone()].into())),
+        ] {
+            paste_image_context(&message_editor, vec![entry], false, &mut cx);
+        }
+        std::fs::remove_file(&image_path).expect("remove temp png");
+
+        let original_text = editor.read_with(&cx, |editor, cx| editor.text(cx));
+        let sorted_contents = |contents: Vec<(MentionUri, Mention)>| {
+            let mut images = contents
+                .into_iter()
+                .map(|(uri, mention)| match mention {
+                    Mention::Image(image) => (uri.to_uri().to_string(), image.data),
+                    other => panic!("expected an image, got {other:?}"),
+                })
+                .collect::<Vec<_>>();
+            images.sort();
+            images
+        };
+        let original_contents = sorted_contents(mention_contents(&message_editor, &mut cx).await);
+        assert_eq!(original_contents.len(), 3);
+        assert_ne!(original_contents[1].1, original_contents[2].1);
+
+        message_editor.update_in(&mut cx, |message_editor, window, cx| {
+            message_editor.editor.update(cx, |editor, cx| {
+                editor.select_all(&editor::actions::SelectAll, window, cx);
+            });
+            message_editor.copy(&editor::actions::Copy, window, cx);
+            message_editor.clear(window, cx);
+            message_editor.paste(&Paste, window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            editor.read_with(&cx, |editor, cx| editor.text(cx)),
+            original_text
+        );
+        assert_eq!(
+            sorted_contents(mention_contents(&message_editor, &mut cx).await),
+            original_contents
+        );
     }
 
     fn paste_test_image() -> (image::DynamicImage, gpui::Image) {

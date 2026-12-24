@@ -61,6 +61,7 @@ use language::{
 use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
 use project::{AgentId, DisableAiSettings, Project, ProjectPath};
 use prompt_store::{self, PromptBuilder, rules_to_skills_migration};
+use remote::RemoteConnectionOptions;
 use rope::Point;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -187,6 +188,15 @@ pub(crate) fn project_path_for_file_link(
             })
         })
     }
+}
+
+/// Whether paths in `project` can be handed to other programs on this machine.
+pub(crate) fn project_files_are_on_this_machine(project: &Project, cx: &App) -> bool {
+    project.is_local()
+        || matches!(
+            project.remote_connection_options(cx),
+            Some(RemoteConnectionOptions::LocalProcess(_))
+        )
 }
 
 /// Opens `abs_path` in the workspace, moving the cursor to `point` when one
