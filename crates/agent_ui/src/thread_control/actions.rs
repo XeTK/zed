@@ -614,7 +614,7 @@ pub async fn release_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, TestAppContext};
     use remote::SshConnectionOptions;
     use std::sync::Arc;
 
