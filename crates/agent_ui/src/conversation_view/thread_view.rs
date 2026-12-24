@@ -9457,11 +9457,11 @@ impl ThreadView {
                     let markdown = markdown.as_ref().map(|markdown| markdown.read(cx));
                     let context_menu_link =
                         markdown.and_then(|markdown| markdown.context_menu_link().cloned());
-                    let link_entries = context_menu_link
-                        .iter()
-                        .flat_map(|url| link_menu_entries(url.clone(), &workspace, cx))
-                        .collect::<Vec<_>>();
                     let has_link = context_menu_link.is_some();
+                    let link_entries = context_menu_link
+                        .clone()
+                        .map(|url| link_menu_entries(url, &workspace, cx))
+                        .unwrap_or_default();
                     let selected_text = markdown
                         .and_then(|markdown| markdown.context_menu_selected_text().cloned());
                     let selected_markdown = markdown
