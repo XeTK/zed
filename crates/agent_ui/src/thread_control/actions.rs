@@ -229,11 +229,12 @@ struct CreateThreadParams {
     agent: Option<String>,
 }
 
-type OpenAgentPanel = (
-    Option<RemoteConnectionOptions>,
-    WindowHandle<MultiWorkspace>,
-    WeakEntity<AgentPanel>,
-);
+/// An agent panel in a window, with the machine its project is on.
+struct OpenAgentPanel {
+    host: Option<RemoteConnectionOptions>,
+    window: WindowHandle<MultiWorkspace>,
+    panel: WeakEntity<AgentPanel>,
+}
 
 fn open_agent_panels(project: &Path, cx: &App) -> Vec<OpenAgentPanel> {
     let mut panels = Vec::new();
@@ -259,7 +260,11 @@ fn open_agent_panels(project: &Path, cx: &App) -> Vec<OpenAgentPanel> {
                     .read(cx)
                     .remote_connection_options(cx)
                     .cloned();
-                panels.push((host, window, panel.downgrade()));
+                panels.push(OpenAgentPanel {
+                    host,
+                    window,
+                    panel: panel.downgrade(),
+                });
             }
         }
     }
@@ -268,27 +273,27 @@ fn open_agent_panels(project: &Path, cx: &App) -> Vec<OpenAgentPanel> {
 
 /// Picks which of the machines `project` is open on to use, refusing to guess
 /// between different ones.
-fn choose_host(
+fn choose_host<T>(
     project: &str,
     wanted: Option<&str>,
-    hosts: &[Option<RemoteConnectionOptions>],
-) -> Result<usize> {
+    mut open: Vec<T>,
+    host_of: impl Fn(&T) -> Option<&RemoteConnectionOptions>,
+) -> Result<T> {
     let names = || {
-        hosts
-            .iter()
-            .map(|host| host_name(host.as_ref()))
+        open.iter()
+            .map(|entry| host_name(host_of(entry)))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut matches = hosts
+    let mut matches = open
         .iter()
         .enumerate()
-        .filter(|(_, host)| wanted.is_none_or(|wanted| host_name(host.as_ref()) == wanted));
+        .filter(|(_, entry)| wanted.is_none_or(|wanted| host_name(host_of(entry)) == wanted));
     let Some((index, first)) = matches.next() else {
         match wanted {
-            Some(wanted) if !hosts.is_empty() => bail!(
+            Some(wanted) if !open.is_empty() => bail!(
                 "{project} is not open in Zed on {wanted}. It is open on: {}",
                 names()
             ),
@@ -296,8 +301,8 @@ fn choose_host(
             None => bail!("{project} is not a project that is open in Zed"),
         }
     };
-    let identity = first.as_ref().map(|host| host.identity());
-    if matches.any(|(_, host)| host.as_ref().map(|host| host.identity()) != identity) {
+    let identity = host_of(first).map(|host| host.identity());
+    if matches.any(|(_, entry)| host_of(entry).map(|host| host.identity()) != identity) {
         match wanted {
             Some(wanted) => bail!(
                 "{project} is open on more than one machine called {wanted}. Give the connections different nicknames in Zed's settings"
@@ -308,7 +313,7 @@ fn choose_host(
             ),
         }
     }
-    Ok(index)
+    Ok(open.swap_remove(index))
 }
 
 pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
@@ -324,12 +329,17 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
 
     ensure_not_denied(Capability::CreateThread, cx).await?;
     // Chosen before asking, so the thread starts on the machine the person approved.
-    let (host, window, panel) = cx.update(|cx| {
-        let mut open = open_agent_panels(&project, cx);
-        let hosts: Vec<_> = open.iter().map(|(host, ..)| host.clone()).collect();
-        let index = choose_host(&params.project, params.host.as_deref(), &hosts)?;
-        anyhow::Ok(open.swap_remove(index))
-    })?;
+    let open = cx.update(|cx| open_agent_panels(&project, cx));
+    let OpenAgentPanel {
+        host,
+        window,
+        panel,
+    } = choose_host(
+        &params.project,
+        params.host.as_deref(),
+        open,
+        |open| open.host.as_ref(),
+    )?;
 
     authorize(
         Capability::CreateThread,
@@ -610,27 +620,32 @@ mod tests {
 
     #[test]
     fn test_choose_host_never_guesses_between_machines() {
-        let choose = |wanted, hosts: &[_]| {
-            choose_host("/code/zed", wanted, hosts).map_err(|error| error.to_string())
+        let choose = |wanted, hosts: Vec<Option<RemoteConnectionOptions>>| {
+            choose_host("/code/zed", wanted, hosts, |host| host.as_ref())
+                .map(|host| host_name(host.as_ref()))
+                .map_err(|error| error.to_string())
         };
-        let both = [None, ssh("studio", None)];
-        assert_eq!(choose(Some("local"), &both), Ok(0));
-        assert_eq!(choose(Some("studio"), &both), Ok(1));
-        let error = choose(None, &both).unwrap_err();
+        let both = || vec![None, ssh("studio", None)];
+        assert_eq!(choose(Some("local"), both()), Ok("local".to_string()));
+        assert_eq!(choose(Some("studio"), both()), Ok("studio".to_string()));
+        let error = choose(None, both()).unwrap_err();
         assert!(error.contains("local, studio"), "{error}");
-        let error = choose(Some("laptop"), &both).unwrap_err();
+        let error = choose(Some("laptop"), both()).unwrap_err();
         assert!(error.contains("open on: local, studio"), "{error}");
 
-        assert_eq!(choose(None, &both[1..]), Ok(0));
         assert_eq!(
-            choose(None, &[None, None]),
-            Ok(0),
+            choose(None, vec![ssh("studio", None)]),
+            Ok("studio".to_string())
+        );
+        assert_eq!(
+            choose(None, vec![None, None]),
+            Ok("local".to_string()),
             "two windows, one machine"
         );
-        assert!(choose(None, &[]).is_err());
+        assert!(choose(None, vec![]).is_err());
 
-        let same_name = [ssh("10.0.0.1", Some("mac")), ssh("10.0.0.2", Some("mac"))];
-        let error = choose(Some("mac"), &same_name).unwrap_err();
+        let same_name = || vec![ssh("10.0.0.1", Some("mac")), ssh("10.0.0.2", Some("mac"))];
+        let error = choose(Some("mac"), same_name()).unwrap_err();
         assert!(error.contains("nicknames"), "{error}");
     }
 }
