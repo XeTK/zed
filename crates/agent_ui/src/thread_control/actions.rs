@@ -667,6 +667,11 @@ mod tests {
         let project = project::Project::test(fs.clone(), [Path::new(root)], cx).await;
         let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
         if panel {
+            cx.update(|cx| {
+                agent::ThreadStore::init_global(cx);
+                ThreadMetadataStore::init_global(cx);
+                language_model::LanguageModelRegistry::test(cx);
+            });
             window
                 .update(cx, |multi_workspace, window, cx| {
                     let workspace = multi_workspace.workspace().clone();
