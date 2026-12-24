@@ -3332,6 +3332,14 @@ impl Pane {
                                 .project
                                 .upgrade()
                                 .is_some_and(|project| project.read(cx).is_remote());
+                            let default_app_entry = if is_remote {
+                                None
+                            } else {
+                                system_open_path.and_then(|path| {
+                                    let app = cx.default_app_for_path(&path);
+                                    Some((open_in_default_app_label(app.as_deref())?, path))
+                                })
+                            };
 
                             let entry_id = entry.to_proto();
 
@@ -3430,17 +3438,11 @@ impl Pane {
                                         )
                                     })
                                 })
-                                .when_some(
-                                    system_open_path.filter(|_| !is_remote).and_then(|path| {
-                                        let app = cx.default_app_for_path(&path);
-                                        Some((open_in_default_app_label(app.as_deref())?, path))
-                                    }),
-                                    |menu, (label, path)| {
-                                        menu.entry(label, None, move |_, cx| {
-                                            cx.open_with_system(&path)
-                                        })
-                                    },
-                                )
+                                .when_some(default_app_entry, |menu, (label, path)| {
+                                    menu.entry(label, None, move |_, cx| {
+                                        cx.open_with_system(&path)
+                                    })
+                                })
                                 .map(pin_tab_entries)
                                 .when(visible_in_project_panel, |menu| {
                                     menu.entry(
