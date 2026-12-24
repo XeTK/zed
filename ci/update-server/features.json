@@ -108,6 +108,18 @@
     },
     {
       "section": "agent",
+      "title": "Open HTML files in the browser",
+      "summary": "Links to HTML files in a thread open in your browser instead of as code.",
+      "details": [
+        "Right-click a link to choose between **Open in Browser** and **Open in Editor**. Links to a specific line still open in the editor. Set which file extensions do this below; `[]` turns it off."
+      ],
+      "example": "{ \"agent\": { \"open_in_browser\": [\"html\", \"htm\", \"svg\"] } }",
+      "settings": [
+        "open_in_browser"
+      ]
+    },
+    {
+      "section": "agent",
       "title": "Elapsed time on tool calls",
       "details": [
         "Every running tool call shows how long it has been running once it passes a second, not only terminal commands. No setting."

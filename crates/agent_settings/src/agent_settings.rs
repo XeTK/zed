@@ -266,6 +266,7 @@ pub struct AgentSettings {
     pub terminal_init_command: Option<String>,
     pub thinking_display: ThinkingBlockDisplay,
     pub message_timestamps: MessageTimestamps,
+    pub open_in_browser: Vec<String>,
     pub thread_control: ThreadControlMode,
     pub thread_control_permissions: ThreadControlPermissions,
     pub thread_control_projects: Vec<String>,
@@ -865,6 +866,7 @@ impl Settings for AgentSettings {
                 .filter(|command| !command.trim().is_empty()),
             thinking_display: agent.thinking_display.unwrap(),
             message_timestamps: agent.message_timestamps.unwrap(),
+            open_in_browser: agent.open_in_browser.unwrap_or_default(),
             thread_control: agent.thread_control.unwrap(),
             thread_control_permissions: {
                 let permissions = agent.thread_control_permissions.unwrap_or_default();

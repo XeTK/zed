@@ -42,7 +42,7 @@ mod workflow_graph_view;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ::ui::IconName;
+use ::ui::{ContextMenuEntry, IconName};
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::{AgentProfileId, AgentSettings};
 use anyhow::Context as _;
@@ -52,14 +52,14 @@ use feature_flags::FeatureFlagAppExt as _;
 use fs::Fs;
 use gpui::{
     Action, App, Context, Entity, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri,
-    TaskExt, Window, actions,
+    Task, TaskExt, WeakEntity, Window, actions,
 };
 use language::{
     LanguageRegistry,
     language_settings::{AllLanguageSettings, EditPredictionProvider},
 };
 use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
-use project::{AgentId, DisableAiSettings, Project, ProjectPath};
+use project::{AgentId, DisableAiSettings, Project, ProjectPath, ResolvedPath};
 use prompt_store::{self, PromptBuilder, rules_to_skills_migration};
 use remote::RemoteConnectionOptions;
 use rope::Point;
@@ -68,11 +68,12 @@ use serde::{Deserialize, Serialize};
 use settings::{LanguageModelSelection, Settings as _, SettingsStore, SidebarSide};
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use url::Url;
 use util::{
     paths::SanitizedPath,
     rel_path::{RelPath, RelPathBuf},
 };
-use workspace::Workspace;
+use workspace::{ItemHandle, Workspace};
 
 use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
@@ -190,6 +191,15 @@ pub(crate) fn project_path_for_file_link(
     }
 }
 
+/// What to do with a file linked from the agent panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileLinkAction {
+    /// Use the browser for `agent.open_in_browser` extensions, and the editor otherwise.
+    Open,
+    OpenInEditor,
+    OpenInBrowser,
+}
+
 /// Whether paths in `project` can be handed to other programs on this machine.
 pub(crate) fn project_files_are_on_this_machine(project: &Project, cx: &App) -> bool {
     project.is_local()
@@ -199,13 +209,94 @@ pub(crate) fn project_files_are_on_this_machine(project: &Project, cx: &App) -> 
         )
 }
 
-/// Opens `abs_path` in the workspace, moving the cursor to `point` when one
+fn opens_in_browser(path: &Path, cx: &App) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            AgentSettings::get_global(cx)
+                .open_in_browser
+                .iter()
+                .any(|configured| {
+                    configured
+                        .trim_start_matches('.')
+                        .eq_ignore_ascii_case(extension)
+                })
+        })
+}
+
+/// Context menu entries for a link that may refer to any of `paths`.
+pub(crate) fn file_link_menu_entries(
+    paths: &[PathBuf],
+    workspace: &WeakEntity<Workspace>,
+    on_action: impl Fn(FileLinkAction, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Vec<ContextMenuEntry> {
+    let on_this_machine = workspace.upgrade().is_some_and(|workspace| {
+        project_files_are_on_this_machine(workspace.read(cx).project().read(cx), cx)
+    });
+    if !on_this_machine {
+        return Vec::new();
+    }
+
+    let mut actions = Vec::new();
+    if paths.iter().any(|path| opens_in_browser(path, cx)) {
+        actions.push(("Open in Browser", FileLinkAction::OpenInBrowser));
+        actions.push(("Open in Editor", FileLinkAction::OpenInEditor));
+    }
+
+    let on_action = Rc::new(on_action);
+    actions
+        .into_iter()
+        .map(|(label, action)| {
+            let on_action = on_action.clone();
+            ContextMenuEntry::new(label).handler(move |window, cx| on_action(action, window, cx))
+        })
+        .collect()
+}
+
+/// Performs `action` on `target`, returning a task only when it opens in the workspace.
+pub(crate) fn open_file_link_target(
+    workspace: &mut Workspace,
+    target: ResolvedPath,
+    point: Option<Point>,
+    action: FileLinkAction,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Task<anyhow::Result<Box<dyn ItemHandle>>>> {
+    let project = workspace.project().read(cx);
+    if project_files_are_on_this_machine(project, cx) {
+        let abs_path = match &target {
+            ResolvedPath::ProjectPath { project_path, .. } => {
+                project.absolute_path(project_path, cx)
+            }
+            ResolvedPath::AbsPath { path, .. } => Some(PathBuf::from(path)),
+        };
+        if let Some(abs_path) = abs_path {
+            let use_browser = match action {
+                FileLinkAction::Open => point.is_none() && opens_in_browser(&abs_path, cx),
+                FileLinkAction::OpenInBrowser => true,
+                FileLinkAction::OpenInEditor => false,
+            };
+            if use_browser {
+                if let Ok(url) = Url::from_file_path(&abs_path) {
+                    cx.open_url(url.as_str());
+                    return None;
+                }
+                log::error!("Could not make a file URL for {abs_path:?}");
+            }
+        }
+    }
+    Some(workspace.open_resolved_path(target, window, cx))
+}
+
+/// Opens `abs_path` as `action` says, moving the cursor to `point` when one
 /// is given. Paths outside every worktree are only opened when a file exists
 /// there, so broken agent links don't create empty buffers.
 pub(crate) fn open_abs_path_at_point(
     workspace: &mut Workspace,
     abs_path: PathBuf,
     point: Option<Point>,
+    action: FileLinkAction,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -216,12 +307,11 @@ pub(crate) fn open_abs_path_at_point(
     let workspace = cx.weak_entity();
     window
         .spawn(cx, async move |cx| {
-            let task = if let Some(project_path) = project_path {
-                workspace
-                    .update_in(cx, |workspace, window, cx| {
-                        workspace.open_path(project_path, None, true, window, cx)
-                    })
-                    .ok()
+            let target = if let Some(project_path) = project_path {
+                ResolvedPath::ProjectPath {
+                    project_path,
+                    is_dir: false,
+                }
             } else {
                 let path = abs_path
                     .to_str()
@@ -240,13 +330,15 @@ pub(crate) fn open_abs_path_at_point(
                     );
                     return Ok(());
                 };
-                workspace
-                    .update_in(cx, |workspace, window, cx| {
-                        workspace.open_resolved_path(resolved_path, window, cx)
-                    })
-                    .ok()
+                resolved_path
             };
-            let Some(task) = task else {
+            let Some(task) = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_file_link_target(workspace, target, point, action, window, cx)
+                })
+                .ok()
+                .flatten()
+            else {
                 return Ok(());
             };
             let item = task.await?;
@@ -1242,6 +1334,7 @@ mod tests {
             threads_sidebar_archive_after_days: 0,
             thinking_display: Default::default(),
             message_timestamps: Default::default(),
+            open_in_browser: Default::default(),
             thread_control: Default::default(),
             thread_control_permissions: Default::default(),
             thread_control_projects: Default::default(),
