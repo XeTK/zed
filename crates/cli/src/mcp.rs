@@ -165,13 +165,13 @@ fn all_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "list_projects",
-            "description": "List the projects open in Zed, with their folders and whether they are local or remote.",
+            "description": "List the projects open in Zed, with their folders, whether they are local or remote, and the host each is on.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         }),
         json!({
             "name": "list_threads",
-            "description": "List Zed agent threads, newest first, with their id, title, agent, status (idle, running or waiting_for_confirmation), parent_thread_id (the thread that started it with create_thread, if any), and folders.",
+            "description": "List Zed agent threads, newest first, with their id, title, agent, status (idle, running or waiting_for_confirmation), parent_thread_id (the thread that started it with create_thread, if any), host, and folders.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -273,6 +273,7 @@ fn all_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "project": { "type": "string", "description": "A folder that is open in Zed, as listed by list_projects." },
+                    "host": { "type": "string", "description": "The host the project is on, as listed by list_projects. Needed when the same folder is open on more than one host." },
                     "text": { "type": "string", "description": "The first message." },
                     "agent": { "type": "string", "description": "The agent to use. The Zed agent when left out." },
                 },
