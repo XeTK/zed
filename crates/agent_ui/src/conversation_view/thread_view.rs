@@ -15963,6 +15963,29 @@ mod tests {
             assert!(workspace.active_item(cx).is_none());
         });
 
+        // `.rs` is not in `open_in_browser`, so this only passes if the explicit action wins.
+        multi_workspace.update_in(cx, |_, window, cx| {
+            open_link_with(
+                "main.rs".into(),
+                FileLinkAction::OpenInBrowser,
+                &workspace_weak,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url(),
+            Some(
+                Url::from_file_path(path!("/project/main.rs"))
+                    .expect("absolute path")
+                    .to_string()
+            )
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+
         for (url, action) in [
             ("my report.html#L2", FileLinkAction::Open),
             ("my report.html", FileLinkAction::OpenInEditor),
