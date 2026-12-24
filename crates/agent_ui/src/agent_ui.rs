@@ -42,7 +42,7 @@ mod workflow_graph_view;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ::ui::{ContextMenuEntry, IconName};
+use ::ui::{ContextMenuEntry, IconName, utils::reveal_in_file_manager_label};
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::{AgentProfileId, AgentSettings};
 use anyhow::Context as _;
@@ -201,6 +201,7 @@ pub(crate) enum FileLinkAction {
     OpenInEditor,
     /// Open in the system's default app, even if the extension isn't in `agent.open_in_browser`.
     OpenInBrowser,
+    RevealInFileManager,
 }
 
 /// Whether paths in `project` can be handed to other programs on this machine.
@@ -248,6 +249,12 @@ pub(crate) fn file_link_menu_entries(
         actions.push(("Open in Browser", FileLinkAction::OpenInBrowser));
         actions.push(("Open in Editor", FileLinkAction::OpenInEditor));
     }
+    if paths.iter().any(|path| mention_set::is_image_path(path)) {
+        actions.push((
+            reveal_in_file_manager_label(false),
+            FileLinkAction::RevealInFileManager,
+        ));
+    }
 
     let on_action = Rc::new(on_action);
     actions
@@ -281,6 +288,10 @@ pub(crate) fn open_file_link_target(
                 FileLinkAction::Open => point.is_none() && opens_in_browser(&abs_path, cx),
                 FileLinkAction::OpenInBrowser => true,
                 FileLinkAction::OpenInEditor => false,
+                FileLinkAction::RevealInFileManager => {
+                    cx.reveal_path(&abs_path);
+                    return None;
+                }
             };
             if use_browser {
                 if let Ok(url) = Url::from_file_path(&abs_path) {

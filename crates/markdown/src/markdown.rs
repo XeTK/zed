@@ -527,6 +527,7 @@ pub struct Markdown {
     wrapped_code_blocks: HashSet<usize>,
     code_block_scroll_handles: BTreeMap<usize, ScrollHandle>,
     context_menu_link: Option<SharedString>,
+    context_menu_image: Option<SharedString>,
     context_menu_selected_text: Option<SharedString>,
     context_menu_selected_markdown: Option<SharedString>,
     search_highlights: Rc<[Range<usize>]>,
@@ -743,6 +744,7 @@ impl Markdown {
             wrapped_code_blocks: HashSet::default(),
             code_block_scroll_handles: BTreeMap::default(),
             context_menu_link: None,
+            context_menu_image: None,
             context_menu_selected_text: None,
             context_menu_selected_markdown: None,
             search_highlights: Rc::default(),
@@ -1223,6 +1225,7 @@ impl Markdown {
             self.context_menu_selected_text = None;
         }
         self.context_menu_link = link;
+        self.context_menu_image = None;
     }
 
     /// Returns the URL of the link that was most recently right-clicked, if any.
@@ -1230,6 +1233,11 @@ impl Markdown {
     /// views to include a "Copy Link" item in their context menus.
     pub fn context_menu_link(&self) -> Option<&SharedString> {
         self.context_menu_link.as_ref()
+    }
+
+    /// Returns the URL of the image that was most recently right-clicked, if any.
+    pub fn context_menu_image(&self) -> Option<&SharedString> {
+        self.context_menu_image.as_ref()
     }
 
     /// Returns the rendered (plain) text that was selected when the most recent
@@ -2157,6 +2165,17 @@ impl MarkdownElement {
             } else {
                 wrapper
             };
+            let wrapper = wrapper.when(!self.style.prevent_mouse_interaction, |wrapper| {
+                let markdown = self.markdown.clone();
+                let image_url = dest_url.clone();
+                wrapper.capture_any_mouse_down(move |event, _window, cx| {
+                    if event.button == MouseButton::Right {
+                        markdown.update(cx, |markdown, _| {
+                            markdown.context_menu_image = Some(image_url.clone())
+                        });
+                    }
+                })
+            });
             wrapper.child(
                 img(source)
                     .id(("markdown-image", range.start))
@@ -8071,6 +8090,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_right_clicking_image_captures_image_url(cx: &mut TestAppContext) {
+        for (source, expected_link) in [
+            ("![alt text](chart.png)", None),
+            (
+                "[![alt text](chart.png)](https://example.com/link)",
+                Some("https://example.com/link"),
+            ),
+        ] {
+            let (markdown, cx) =
+                open_markdown_image_test_window_with_entity(source, loaded_image_source(), cx);
+            cx.simulate_mouse_down(
+                point(px(8.), px(8.)),
+                MouseButton::Right,
+                gpui::Modifiers::default(),
+            );
+            markdown.read_with(cx, |markdown, _| {
+                assert_eq!(
+                    markdown.context_menu_image().map(SharedString::as_ref),
+                    Some("chart.png")
+                );
+                assert_eq!(
+                    markdown.context_menu_link().map(SharedString::as_ref),
+                    expected_link
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn test_bounds_for_source_range_skips_gaps_between_rendered_lines(cx: &mut TestAppContext) {
         let source = "First\n\nSecond";
         let rendered = render_markdown(source, cx);
@@ -9540,6 +9588,14 @@ mod tests {
         image_source: ImageSource,
         cx: &'a mut TestAppContext,
     ) -> &'a mut gpui::VisualTestContext {
+        open_markdown_image_test_window_with_entity(source, image_source, cx).1
+    }
+
+    fn open_markdown_image_test_window_with_entity<'a>(
+        source: &str,
+        image_source: ImageSource,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Markdown>, &'a mut gpui::VisualTestContext) {
         struct ImageTestView {
             markdown: Entity<Markdown>,
             image_source: ImageSource,
@@ -9558,12 +9614,12 @@ mod tests {
         ensure_theme_initialized(cx);
 
         let source = source.to_string();
-        let (_, cx) = cx.add_window_view(|_, cx| ImageTestView {
+        let (view, cx) = cx.add_window_view(|_, cx| ImageTestView {
             markdown: cx.new(|cx| Markdown::new(source.into(), None, None, cx)),
             image_source,
         });
         cx.run_until_parked();
-        cx
+        (view.read_with(cx, |view, _| view.markdown.clone()), cx)
     }
 
     #[track_caller]

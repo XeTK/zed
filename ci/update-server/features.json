@@ -111,7 +111,8 @@
       "title": "Open HTML files in the browser",
       "summary": "Links to HTML files in a thread open in your browser instead of as code.",
       "details": [
-        "Right-click a link to choose between **Open in Browser** and **Open in Editor**. Links to a specific line still open in the editor. Set which file extensions do this below; `[]` turns it off."
+        "Right-click a link to choose between **Open in Browser** and **Open in Editor**. Links to a specific line still open in the editor. Set which file extensions do this below; `[]` turns it off.",
+        "Right-click a local image to reveal it in Finder."
       ],
       "example": "{ \"agent\": { \"open_in_browser\": [\"html\", \"htm\", \"svg\"] } }",
       "settings": [
