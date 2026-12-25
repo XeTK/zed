@@ -7208,7 +7208,6 @@ mod tests {
     use crate::thread_control::policy::Approval;
     use acp_thread::{AgentConnection, StubAgentConnection, ThreadStatus};
     use action_log::ActionLog;
-    use agent_client_protocol::v1::schema as acp_v1;
     use agent_client_protocol::v1::schema as acp;
     use agent_client_protocol::v2::schema as acp_v2;
     use anyhow::{Result, anyhow};
@@ -14168,7 +14167,7 @@ mod tests {
         let _permission = first.update(&mut cx, |thread, cx| {
             thread
                 .request_tool_call_authorization(
-                    acp_v1::ToolCall::new("call", "Run a request")
+                    acp::ToolCall::new("call", "Run a request")
                         .raw_input(json!({
                             "command": "curl -H 'Authorization: Bearer abcdefgh12345' x",
                             "cd": "/project/sub",
