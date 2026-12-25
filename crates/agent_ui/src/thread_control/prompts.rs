@@ -278,7 +278,8 @@ fn thread_prompts(thread: &AcpThread, cx: &App) -> Vec<Prompt> {
     prompts
 }
 
-/// Every prompt waiting right now, without the time each has waited.
+/// Every prompt waiting right now, each with the instant it was first seen. A
+/// prompt that has not been seen before is recorded as seen now.
 fn pending(cx: &mut App) -> Vec<(Value, Instant)> {
     let now = cx.background_executor().now();
     let mut found = Vec::new();
