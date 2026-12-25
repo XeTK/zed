@@ -13599,6 +13599,109 @@ mod tests {
         );
     }
 
+    /// A stub agent that does not finish connecting until the gate is opened.
+    struct GatedModelServer {
+        connection: StubAgentConnection,
+        gate: futures::future::Shared<futures::channel::oneshot::Receiver<()>>,
+    }
+
+    impl agent_servers::AgentServer for GatedModelServer {
+        fn logo(&self) -> ui::IconName {
+            ui::IconName::ZedAgent
+        }
+
+        fn agent_id(&self) -> project::AgentId {
+            "modelled".into()
+        }
+
+        fn connect(
+            &self,
+            _delegate: agent_servers::AgentServerDelegate,
+            _project: Entity<Project>,
+            cx: &mut App,
+        ) -> gpui::Task<gpui::Result<Rc<dyn AgentConnection>>> {
+            let gate = self.gate.clone();
+            let connection = self.connection.clone();
+            cx.spawn(async move |_| {
+                gate.await?;
+                Ok(Rc::new(connection) as Rc<dyn AgentConnection>)
+            })
+        }
+
+        fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
+            self
+        }
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_checks_the_machine_again_before_sending_on_a_model(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        use futures::FutureExt as _;
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_local_panel, mut local_cx, _) = setup_panel_with_thread(cx).await;
+        local_cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut local_cx,
+        );
+        let (_remote_window, remote_panel, remote_client, _headless) =
+            open_remote_project(cx, server_cx).await;
+        local_cx.update(|window, _| window.activate_window());
+        let (open_gate, gate) = futures::channel::oneshot::channel();
+        remote_panel.update(cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                store.restart_connection(
+                    Agent::Custom {
+                        id: "modelled".into(),
+                    },
+                    Rc::new(GatedModelServer {
+                        connection: StubAgentConnection::new().with_model_option(&["big", "small"]),
+                        gate: gate.shared(),
+                    }),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let machine =
+            remote_client.read_with(cx, |client, _| client.connection_options().display_name());
+        let request = json!({ "project": "/project", "host": machine, "agent": "modelled",
+            "model": "small", "text": "go" });
+        let threads = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+        };
+        let before = threads(&mut local_cx);
+
+        // Disconnected after approval, while the agent is still starting.
+        let task = start_control_call("create_thread", request.clone(), &mut local_cx);
+        local_cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        remote_client.update(cx, |client, cx| client.force_server_not_running(cx));
+        open_gate.send(()).expect("the agent is still connecting");
+        local_cx.run_until_parked();
+        local_cx
+            .executor()
+            .advance_clock(Duration::from_millis(100));
+        local_cx.run_until_parked();
+        let error = format!("{:#}", task.await.unwrap_err());
+        assert!(error.contains("nothing was sent"), "{error}");
+        assert!(error.contains("no longer open"), "{error}");
+        assert_eq!(threads(&mut local_cx), before);
+
+        // Already disconnected when approved: no thread is even made.
+        let task = start_control_call("create_thread", request, &mut local_cx);
+        local_cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        let error = format!("{:#}", task.await.unwrap_err());
+        assert!(error.contains("no longer open"), "{error}");
+        assert!(!error.contains("nothing was sent"), "{error}");
+        assert_eq!(threads(&mut local_cx), before);
+    }
+
     #[gpui::test]
     async fn test_a_session_allowed_to_claim_and_start_threads_asks_again_only_after_you_take_one_back(
         cx: &mut TestAppContext,
