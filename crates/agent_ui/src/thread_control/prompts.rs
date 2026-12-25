@@ -106,7 +106,13 @@ fn mask(text: &str) -> String {
             ),
         ]
         .into_iter()
-        .filter_map(|(pattern, replacement)| Some((Regex::new(pattern).ok()?, replacement)))
+        .map(|(pattern, replacement)| {
+            // Skipping a pattern that does not compile would stop masking that shape silently.
+            let regex = Regex::new(pattern).unwrap_or_else(|error| {
+                panic!("masking pattern {pattern} does not compile: {error}")
+            });
+            (regex, replacement)
+        })
         .collect()
     });
     PATTERNS
@@ -447,6 +453,12 @@ mod tests {
         ] {
             assert_eq!(mask(text), text);
         }
+    }
+
+    #[test]
+    fn test_every_masking_pattern_compiles() {
+        // Forces the patterns to compile: a broken one panics here, not in a user's prompt.
+        assert!(!PATTERNS.is_empty());
     }
 
     #[test]
