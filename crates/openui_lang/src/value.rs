@@ -26,6 +26,9 @@ pub struct ComponentValue {
     /// The statement the component was bound to, if any. Interactions and error
     /// objects refer to components by it.
     pub statement_id: Option<String>,
+    /// Set only for a component the library lacks that the evaluator was asked to keep
+    /// (`Options::keep_unknown_components`): its arguments, since no prop names them.
+    pub unknown_arguments: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

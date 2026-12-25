@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use openui_lang::evaluate::{
-    CustomFunctions, ErrorCode as OpenUiCode, Evaluation, OpenUiError, evaluate,
+    CustomFunctions, ErrorCode as OpenUiCode, Evaluation, OpenUiError, Options, evaluate_with,
 };
 use openui_lang::library::Library;
 use openui_lang::summary::summarize_value;
@@ -36,7 +36,15 @@ pub fn parse_report(text: &str) -> (Surface, Vec<ProtocolError>) {
         }
     };
     let program = parser::parse(&source::prepare(text));
-    lower(&evaluate(&program, library, &CustomFunctions::new()))
+    let options = Options {
+        keep_unknown_components: true,
+    };
+    lower(&evaluate_with(
+        &program,
+        library,
+        &CustomFunctions::new(),
+        options,
+    ))
 }
 
 const PROMPT_RULES: &[&str] = &[
@@ -92,6 +100,7 @@ pub fn lower(evaluation: &Evaluation) -> (Surface, Vec<ProtocolError>) {
     }
 
     let mut surface = Surface::new(SURFACE_ID);
+    surface.unknown_components_reported = true;
     let state: Map<String, Json> = evaluation
         .state
         .iter()
@@ -113,6 +122,23 @@ struct Lowering {
 
 impl Lowering {
     fn component(&mut self, component: &ComponentValue, id: String) -> String {
+        if let Some(arguments) = &component.unknown_arguments {
+            let mut children = Vec::new();
+            for argument in arguments {
+                self.components_in(argument, &mut children);
+            }
+            let props = if children.is_empty() {
+                Map::new()
+            } else {
+                Map::from_iter([("children".to_string(), json!(children))])
+            };
+            self.components.push(ComponentSpec {
+                id: id.clone(),
+                component: component.type_name.clone(),
+                props,
+            });
+            return id;
+        }
         let props = component
             .props
             .iter()
@@ -126,6 +152,28 @@ impl Lowering {
             props,
         });
         id
+    }
+
+    /// The components found in an argument of an unknown component, which has no props to
+    /// hold them, as the IDs of its children.
+    fn components_in(&mut self, value: &Value, children: &mut Vec<String>) {
+        match value {
+            Value::Component(component) => {
+                let id = self.id_for(component);
+                children.push(self.component(component, id));
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.components_in(item, children);
+                }
+            }
+            Value::Object(entries) => {
+                for entry in entries.values() {
+                    self.components_in(entry, children);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The statement name when it is free, so errors name what the author wrote. A
@@ -201,8 +249,8 @@ fn lower_error(error: &OpenUiError) -> ProtocolError {
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
-    use crate::components::data_table::badge_tone;
     use crate::charts::format::{Format, format_value};
+    use crate::components::data_table::badge_tone;
     use crate::components::report::Tone;
 
     fn sorted_keys(value: &Json) -> Vec<&str> {
@@ -309,6 +357,233 @@ mod tests {
         );
     }
 
+    const STACK_REPORT: &str = include_str!("../fixtures/stack-root.oui");
+
+    #[test]
+    fn scenario_a_stack_can_be_the_root_of_an_oui_file() {
+        let (surface, errors) = parse_report(STACK_REPORT);
+        assert_eq!(errors, []);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.component, "Stack");
+        assert_eq!(
+            root.prop("children"),
+            Some(&json!(["header", "stats", "panels", "tags"]))
+        );
+        assert_eq!(root.prop("direction"), Some(&json!("column")));
+        assert_eq!(root.prop("gap"), Some(&json!("l")));
+        assert_eq!(component(&surface, "stats").component, "Stack");
+        assert_eq!(component(&surface, "tags").prop("wrap"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn scenario_stack_arguments_are_positional_in_the_official_order() {
+        let (surface, errors) = parse_report(
+            "root = Stack([Text(\"a\")], \"row\", \"xl\", \"baseline\", \"around\", true)",
+        );
+        assert_eq!(errors, []);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.prop("children"), Some(&json!(["Text#1"])));
+        assert_eq!(root.prop("direction"), Some(&json!("row")));
+        assert_eq!(root.prop("gap"), Some(&json!("xl")));
+        assert_eq!(root.prop("align"), Some(&json!("baseline")));
+        assert_eq!(root.prop("justify"), Some(&json!("around")));
+        assert_eq!(root.prop("wrap"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn scenario_a_stack_with_only_children_leaves_every_other_prop_unset() {
+        let (surface, errors) = parse_report("root = Stack([Text(\"a\")])");
+        assert_eq!(errors, []);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        for prop in ["direction", "gap", "align", "justify", "wrap"] {
+            assert_eq!(root.prop(prop), None, "{prop}");
+        }
+    }
+
+    #[test]
+    fn scenario_an_invalid_stack_value_is_dropped_and_reported() {
+        let (surface, errors) = parse_report(
+            "root = Stack([Text(\"a\")], \"diagonal\", \"huge\", \"start\", \"spaceBetween\")",
+        );
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.component, "Stack");
+        assert_eq!(root.prop("direction"), None);
+        assert_eq!(root.prop("gap"), None);
+        assert_eq!(root.prop("justify"), None);
+        assert_eq!(root.prop("align"), Some(&json!("start")));
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.code == ErrorCode::IntegrityError
+                    && error.message.starts_with("type-mismatch in root at /")),
+            "{errors:?}"
+        );
+
+        let (surface, errors) = parse_report("root = Stack()");
+        assert!(!surface.has_root());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.starts_with("missing-required in root")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn scenario_a_stack_report_that_is_still_being_written_renders_at_every_length() {
+        for (length, _) in STACK_REPORT.char_indices() {
+            let (surface, _) = parse_report(&STACK_REPORT[..length]);
+            if surface.has_root() {
+                assert_eq!(
+                    component(&surface, ROOT_COMPONENT_ID).component,
+                    "Stack",
+                    "after {length} bytes"
+                );
+            }
+        }
+    }
+
+    fn unknown_component_errors(errors: &[ProtocolError]) -> usize {
+        errors
+            .iter()
+            .filter(|error| error.code == ErrorCode::UnknownComponent)
+            .count()
+    }
+
+    #[test]
+    fn scenario_an_unknown_component_among_siblings_leaves_the_rest_of_the_report() {
+        let (surface, errors) =
+            parse_report("root = Stack([Title(\"Report\"), Mystery(\"x\"), Text(\"after\")])");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, ErrorCode::UnknownComponent);
+        assert!(surface.unknown_components_reported);
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(
+            root.prop("children"),
+            Some(&json!(["Title#1", "Mystery#2", "Text#3"]))
+        );
+        let mystery = component(&surface, "Mystery#2");
+        assert_eq!(mystery.component, "Mystery");
+        assert_eq!(mystery.prop("children"), None);
+        assert_eq!(
+            component(&surface, "Text#3").prop("text"),
+            Some(&json!("after"))
+        );
+    }
+
+    #[test]
+    fn scenario_an_unknown_component_keeps_the_components_in_its_arguments() {
+        let (surface, errors) = parse_report(
+            "root = Column([Carousel(\"label\", [[Text(\"a\")], [Card(Text(\"b\"))]], {note: Text(\"c\")}, 3)])",
+        );
+        assert_eq!(unknown_component_errors(&errors), 1, "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let carousel = component(&surface, "Carousel#1");
+        assert_eq!(
+            carousel.prop("children"),
+            Some(&json!(["Text#2", "Card#3", "Text#5"]))
+        );
+        assert_eq!(
+            component(&surface, "Card#3").prop("child"),
+            Some(&json!("Text#4"))
+        );
+        assert_eq!(
+            component(&surface, "Text#5").prop("text"),
+            Some(&json!("c"))
+        );
+    }
+
+    #[test]
+    fn scenario_an_unknown_root_still_shows_its_children() {
+        let (surface, errors) = parse_report("root = Mystery([Text(\"a\"), Badge(\"b\")])");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, ErrorCode::UnknownComponent);
+        assert!(surface.has_root());
+        let root = component(&surface, ROOT_COMPONENT_ID);
+        assert_eq!(root.component, "Mystery");
+        assert_eq!(root.prop("children"), Some(&json!(["Text#1", "Badge#2"])));
+    }
+
+    #[test]
+    fn scenario_an_unknown_component_is_reported_once() {
+        let (surface, errors) = parse_report(
+            "root = Stack([shape, shape, Outer([Inner(Text(\"x\"))])])\nshape = Mystery()",
+        );
+        assert_eq!(unknown_component_errors(&errors), 3, "{errors:?}");
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        let names: Vec<&str> = errors
+            .iter()
+            .filter_map(|error| error.message.split("Unknown component ").nth(1))
+            .map(|rest| rest.split(' ').next().unwrap_or_default())
+            .collect();
+        assert_eq!(names, ["Mystery", "Outer", "Inner"]);
+        assert!(surface.has_root());
+    }
+
+    #[test]
+    fn scenario_a_report_with_an_unknown_component_that_is_still_being_written_renders_at_every_length()
+     {
+        let report = include_str!("../fixtures/stack-unknown.oui");
+        let mut roots = 0;
+        for (length, _) in report.char_indices() {
+            let (surface, errors) = parse_report(&report[..length]);
+            assert!(
+                unknown_component_errors(&errors) <= 1,
+                "after {length} bytes"
+            );
+            if surface.has_root() {
+                roots += 1;
+                assert_eq!(
+                    component(&surface, ROOT_COMPONENT_ID).component,
+                    "Stack",
+                    "after {length} bytes"
+                );
+            }
+        }
+        assert!(roots > 0, "no prefix had a root");
+        let (surface, errors) = parse_report(report);
+        assert_eq!(unknown_component_errors(&errors), 1, "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(component(&surface, "slides").component, "Carousel");
+    }
+
+    #[test]
+    fn an_unknown_component_in_a_table_cell_or_an_untyped_list_is_left_empty() {
+        let (surface, errors) = parse_report(
+            "root = Column([DataTable([{key: \"status\"}, {key: \"n\"}], [{status: Tag(\"ok\"), n: 1}]), ButtonGroup([Tag(\"x\"), \"keep\"])])",
+        );
+        assert_eq!(unknown_component_errors(&errors), 2, "{errors:?}");
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        let table = surface
+            .components
+            .values()
+            .find(|component| component.component == "DataTable")
+            .expect("a table");
+        assert_eq!(table.prop("rows"), Some(&json!([{"status": null, "n": 1}])));
+        let group = surface
+            .components
+            .values()
+            .find(|component| component.component == "ButtonGroup")
+            .expect("a button group");
+        assert_eq!(group.prop("options"), Some(&json!(["keep"])));
+        assert!(
+            surface
+                .components
+                .values()
+                .all(|component| component.component != "Tag"),
+            "no component was made for the Tag"
+        );
+    }
+
+    #[test]
+    fn an_unknown_component_in_a_typed_data_slot_is_reported_once() {
+        let (_, errors) =
+            parse_report("root = Column([DataTable([Tag(\"x\"), {key: \"a\"}], [{a: 1}])])");
+        assert_eq!(unknown_component_errors(&errors), 1, "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
     #[test]
     fn text_without_a_root_has_no_root_component() {
         let (surface, _) = parse_report("");
@@ -332,8 +607,15 @@ mod tests {
 
     #[test]
     fn the_percent_rule_matches_how_a_percent_format_shows_a_value() {
-        assert!(PROMPT_RULES.iter().any(|rule| rule.contains("write 0.41 to show 41%")));
-        assert_eq!(format_value(0.41, &Format::Percent).expect("a percent"), "41%");
+        assert!(
+            PROMPT_RULES
+                .iter()
+                .any(|rule| rule.contains("write 0.41 to show 41%"))
+        );
+        assert_eq!(
+            format_value(0.41, &Format::Percent).expect("a percent"),
+            "41%"
+        );
     }
 
     #[test]

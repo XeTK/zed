@@ -188,7 +188,11 @@ mod tests {
 
         assert!(!reused);
         assert_eq!(previews(cx, window), (vec!["Weekly".to_string()], 1));
-        assert_ne!(active_item(cx, window), before, "the preview is the active tab");
+        assert_ne!(
+            active_item(cx, window),
+            before,
+            "the preview is the active tab"
+        );
     }
 
     #[gpui::test]

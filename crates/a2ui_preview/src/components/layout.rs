@@ -1,4 +1,4 @@
-//! Layout containers: `Column`, `Row`, `Box`, `Card`, `Spacer`, `Divider`, `Grid` and
+//! Layout containers: `Column`, `Row`, `Box`, `Stack`, `Card`, `Spacer`, `Divider`, `Grid` and
 //! `GridItem`. Each
 //! `parse_*_props` reads props through `RenderContext` and has no GPUI dependency;
 //! each `render_*` only builds elements from the parsed props.
@@ -17,6 +17,7 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Column", render_column);
     catalog.register("Row", render_row);
     catalog.register("Box", render_box);
+    catalog.register("Stack", render_stack);
     catalog.register("Card", render_card);
     catalog.register("Spacer", render_spacer);
     catalog.register("Divider", render_divider);
@@ -30,6 +31,7 @@ const COLUMN_GAP: f32 = 12.0;
 /// The surface's top-level column separates report sections, so it leaves more room.
 const ROOT_COLUMN_GAP: f32 = 20.0;
 const GAP_STEP: f32 = 4.0;
+const WRAP_FILL_BASIS: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Justify {
@@ -61,6 +63,7 @@ pub enum Align {
     End,
     #[default]
     Stretch,
+    Baseline,
 }
 
 const ALIGN: &[(&str, Align)] = &[
@@ -99,12 +102,66 @@ pub enum Direction {
 
 const DIRECTION: &[(&str, Direction)] = &[("col", Direction::Column), ("row", Direction::Row)];
 
+const FLEX_DIRECTION: &[(&str, Direction)] =
+    &[("column", Direction::Column), ("row", Direction::Row)];
+
+/// The gap names of `Stack`, in pixels.
+const FLEX_GAP: &[(&str, f32)] = &[
+    ("none", 0.0),
+    ("xs", 6.0),
+    ("s", 8.0),
+    ("m", FLEX_GAP_DEFAULT),
+    ("l", 20.0),
+    ("xl", 24.0),
+    ("2xl", 36.0),
+];
+const FLEX_GAP_DEFAULT: f32 = 12.0;
+
+const FLEX_ALIGN: &[(&str, Align)] = &[
+    ("start", Align::Start),
+    ("center", Align::Center),
+    ("end", Align::End),
+    ("stretch", Align::Stretch),
+    ("baseline", Align::Baseline),
+];
+
+const FLEX_JUSTIFY: &[(&str, Justify)] = &[
+    ("start", Justify::Start),
+    ("center", Justify::Center),
+    ("end", Justify::End),
+    ("between", Justify::SpaceBetween),
+    ("around", Justify::SpaceAround),
+    ("evenly", Justify::SpaceEvenly),
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BoxProps {
     pub direction: Direction,
     pub stack: StackProps,
     pub gap: Option<f32>,
     pub padding: Option<f32>,
+}
+
+/// The props of `Stack`, the root of the official OpenUI library. Its words differ from
+/// `Column` and `Row`: `between` where they say `spaceBetween`, a named `gap` where they
+/// count 4 px steps, and `baseline` alignment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexProps {
+    pub direction: Direction,
+    pub gap: f32,
+    pub stack: StackProps,
+    pub wrap: bool,
+}
+
+impl Default for FlexProps {
+    fn default() -> Self {
+        Self {
+            direction: Direction::Column,
+            gap: FLEX_GAP_DEFAULT,
+            stack: StackProps::default(),
+            wrap: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,6 +262,38 @@ pub fn parse_box_props(
     })
 }
 
+/// With `wrap` on, `between` packs at the start, as in the official library.
+pub fn parse_flex_props(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+) -> Result<FlexProps, ProtocolError> {
+    let direction = context.string(spec, "direction");
+    let gap = context.string(spec, "gap");
+    let align = context.string(spec, "align");
+    let justify = context.string(spec, "justify");
+    let wrap = context.bool(spec, "wrap").unwrap_or(false);
+    let mut justify = choice(spec, "justify", justify, FLEX_JUSTIFY, Justify::Start)?;
+    if wrap && justify == Justify::SpaceBetween {
+        justify = Justify::Start;
+    }
+    Ok(FlexProps {
+        direction: choice(
+            spec,
+            "direction",
+            direction,
+            FLEX_DIRECTION,
+            Direction::Column,
+        )?,
+        gap: choice(spec, "gap", gap, FLEX_GAP, FLEX_GAP_DEFAULT)?,
+        stack: StackProps {
+            justify,
+            align: choice(spec, "align", align, FLEX_ALIGN, Align::Stretch)?,
+            weight: None,
+        },
+        wrap,
+    })
+}
+
 /// `columns` must be a whole number from 1 up to `u16::MAX`. CSS track lists such as
 /// `"repeat(3, 1fr)"` are not supported yet.
 pub fn parse_grid_props(
@@ -271,6 +360,7 @@ fn apply_stack(element: Div, props: &StackProps) -> Div {
         Align::Center => element.items_center(),
         Align::End => element.items_end(),
         Align::Stretch => element.items_stretch(),
+        Align::Baseline => element.items_baseline(),
     };
     match props.weight {
         Some(weight) => element.flex_grow(weight),
@@ -325,10 +415,13 @@ pub fn render_column(
     };
     let gap = stack_gap(spec, context, default_gap);
     let children = context.children(spec, "children", window, cx);
-    apply_stack(div().flex().flex_col(), &props)
+    column_element(&props, gap, children).into_any_element()
+}
+
+fn column_element(props: &StackProps, gap: f32, children: Vec<AnyElement>) -> Div {
+    apply_stack(div().flex().flex_col(), props)
         .gap(px(gap))
         .children(children)
-        .into_any_element()
 }
 
 /// Components whose natural width is their content. In a row they keep that width rather than
@@ -337,6 +430,7 @@ const CONTENT_SIZED: &[&str] = &[
     "Text",
     "Title",
     "Heading",
+    "InlineHeader",
     "Caption",
     "Label",
     "Bold",
@@ -418,7 +512,16 @@ pub fn render_row(
     let gap = stack_gap(spec, context, ROW_GAP);
     let shares = child_shares(spec, context);
     let children = context.children(spec, "children", window, cx);
-    let row = apply_stack(div().flex().flex_row(), &props).gap(px(gap));
+    row_element(&props, gap, &shares, children)
+}
+
+fn row_element(
+    props: &StackProps,
+    gap: f32,
+    shares: &[Share],
+    children: Vec<AnyElement>,
+) -> AnyElement {
+    let row = apply_stack(div().flex().flex_row(), props).gap(px(gap));
     if !matches!(props.justify, Justify::Start | Justify::Stretch) {
         return row.children(children).into_any_element();
     }
@@ -447,6 +550,72 @@ pub fn render_row(
         }
     });
     row.children(cells).into_any_element()
+}
+
+/// A child that fills has no width of its own, and a chart in one collapses to nothing in a row
+/// that wraps. Its cell grows from a minimum width, so the row wraps before the child gets narrow.
+fn wrapping_cell(share: Share, index: usize, child: AnyElement) -> AnyElement {
+    let grow = match share {
+        Share::Fill => 1.0,
+        Share::Weight(weight) => weight as f32,
+        Share::Content | Share::Own => return child,
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .flex_grow(grow)
+        .flex_basis(px(WRAP_FILL_BASIS))
+        .debug_selector(|| format!("a2ui-wrap-cell-{index}"))
+        .child(child)
+        .into_any_element()
+}
+
+/// The `Stack` of the official OpenUI library. It lays out as `Column` or `Row` does, with a
+/// row sharing its width in the same way. A wrapping stack lets every child keep its own width,
+/// because children that fill have no width to wrap at.
+pub fn render_stack(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let props = parse_flex_props(spec, context).unwrap_or_else(|error| {
+        context.report(error);
+        FlexProps::default()
+    });
+    let shares = child_shares(spec, context);
+    let children = context.children(spec, "children", window, cx);
+    match (props.direction, props.wrap) {
+        (Direction::Column, false) => {
+            column_element(&props.stack, props.gap, children).into_any_element()
+        }
+        (Direction::Row, false) => row_element(&props.stack, props.gap, &shares, children),
+        (_, true) => {
+            let element = match props.direction {
+                Direction::Column => div().flex().flex_col(),
+                Direction::Row => div().flex().flex_row(),
+            };
+            let children: Vec<AnyElement> = match props.direction {
+                Direction::Column => children,
+                Direction::Row => children
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, child)| {
+                        wrapping_cell(
+                            shares.get(index).copied().unwrap_or(Share::Fill),
+                            index,
+                            child,
+                        )
+                    })
+                    .collect(),
+            };
+            apply_stack(element.flex_wrap(), &props.stack)
+                .gap(px(props.gap))
+                .children(children)
+                .into_any_element()
+        }
+    }
 }
 
 /// <https://a2ui.open.bot/components/Box>
@@ -583,7 +752,7 @@ mod tests {
     use serde_json::json;
 
     use crate::data_model::DataModel;
-    use crate::render_context::test_view::render_at_width;
+    use crate::render_context::test_view::{render_at_width, render_in_view};
     use crate::surface::Surface;
 
     fn parse_with<T>(
@@ -1015,12 +1184,13 @@ mod tests {
     fn each_row_child_takes_the_share_its_kind_and_weight_give() {
         let mut surface = Surface::new("test");
         for component in [
-            json!({"id": "row", "component": "Row", "children": ["d", "s", "z", "w", "e", "later"]}),
+            json!({"id": "row", "component": "Row", "children": ["d", "s", "z", "w", "e", "later", "h"]}),
             json!({"id": "d", "component": "Divider", "axis": "vertical"}),
             json!({"id": "s", "component": "Spacer"}),
             json!({"id": "z", "component": "Text", "weight": 0}),
             json!({"id": "w", "component": "Text", "weight": {"@path": "/weight"}}),
             json!({"id": "e", "component": "Text", "weight": "heavy"}),
+            json!({"id": "h", "component": "InlineHeader", "heading": "Runs"}),
         ] {
             surface
                 .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
@@ -1039,7 +1209,8 @@ mod tests {
                 Share::Content,
                 Share::Weight(3.0),
                 Share::Content,
-                Share::Fill
+                Share::Fill,
+                Share::Content
             ]
         );
     }
@@ -1163,5 +1334,320 @@ mod tests {
             Some(ErrorCode::ParseError)
         );
         assert_eq!(parse(json!("small")), (Ok(COLUMN_GAP), Vec::new()));
+    }
+
+    fn parse_stack(props: Value) -> Result<FlexProps, ProtocolError> {
+        let mut component = json!({"id": "s", "component": "Stack", "children": []});
+        if let (Some(target), Value::Object(extra)) = (component.as_object_mut(), props) {
+            target.extend(extra);
+        }
+        parse_with(component, json!({}), parse_flex_props).0
+    }
+
+    fn stack_with(props: Value) -> FlexProps {
+        parse_stack(props).expect("valid stack props")
+    }
+
+    fn stack_error(props: Value) -> Option<ErrorCode> {
+        parse_stack(props).err().map(|error| error.code)
+    }
+
+    #[test]
+    fn scenario_a_stack_is_a_column_with_a_medium_gap_unless_it_says_otherwise() {
+        let defaults = stack_with(json!({}));
+        assert_eq!(defaults, FlexProps::default());
+        assert_eq!(defaults.direction, Direction::Column);
+        assert_eq!(defaults.gap, COLUMN_GAP);
+        assert_eq!(defaults.stack.justify, Justify::Start);
+        assert_eq!(defaults.stack.align, Align::Stretch);
+        assert!(!defaults.wrap);
+    }
+
+    #[test]
+    fn scenario_a_stack_reads_direction_gap_align_justify_and_wrap() {
+        assert_eq!(
+            stack_with(json!({"direction": "row"})).direction,
+            Direction::Row
+        );
+        assert_eq!(
+            stack_with(json!({"direction": "column"})).direction,
+            Direction::Column
+        );
+        for (name, pixels) in [
+            ("none", 0.0),
+            ("xs", 6.0),
+            ("s", 8.0),
+            ("m", 12.0),
+            ("l", 20.0),
+            ("xl", 24.0),
+            ("2xl", 36.0),
+        ] {
+            assert_eq!(stack_with(json!({"gap": name})).gap, pixels, "{name}");
+        }
+        for (name, align) in [
+            ("start", Align::Start),
+            ("center", Align::Center),
+            ("end", Align::End),
+            ("stretch", Align::Stretch),
+            ("baseline", Align::Baseline),
+        ] {
+            assert_eq!(stack_with(json!({"align": name})).stack.align, align);
+        }
+        for (name, justify) in [
+            ("start", Justify::Start),
+            ("center", Justify::Center),
+            ("end", Justify::End),
+            ("between", Justify::SpaceBetween),
+            ("around", Justify::SpaceAround),
+            ("evenly", Justify::SpaceEvenly),
+        ] {
+            assert_eq!(stack_with(json!({"justify": name})).stack.justify, justify);
+        }
+        assert!(stack_with(json!({"wrap": true})).wrap);
+    }
+
+    #[test]
+    fn scenario_a_wrapping_stack_treats_between_as_start() {
+        let wrapping = stack_with(json!({"wrap": true, "justify": "between"}));
+        assert_eq!(wrapping.stack.justify, Justify::Start);
+        let wrapping_evenly = stack_with(json!({"wrap": true, "justify": "evenly"}));
+        assert_eq!(wrapping_evenly.stack.justify, Justify::SpaceEvenly);
+        let single_line = stack_with(json!({"wrap": false, "justify": "between"}));
+        assert_eq!(single_line.stack.justify, Justify::SpaceBetween);
+    }
+
+    #[test]
+    fn scenario_a_stack_rejects_the_words_of_column_and_row() {
+        assert_eq!(
+            stack_error(json!({"direction": "col"})),
+            Some(ErrorCode::ParseError)
+        );
+        assert_eq!(
+            stack_error(json!({"gap": "huge"})),
+            Some(ErrorCode::ParseError)
+        );
+        assert_eq!(stack_error(json!({"gap": 3})), Some(ErrorCode::ParseError));
+        assert_eq!(
+            stack_error(json!({"align": "spaceBetween"})),
+            Some(ErrorCode::ParseError)
+        );
+        assert_eq!(
+            stack_error(json!({"justify": "spaceBetween"})),
+            Some(ErrorCode::ParseError)
+        );
+        let (result, errors) = parse_with(
+            json!({"id": "s", "component": "Stack", "wrap": "yes"}),
+            json!({}),
+            parse_flex_props,
+        );
+        assert_eq!(result, Ok(FlexProps::default()));
+        assert_eq!(codes(&errors), vec![ErrorCode::ExpressionError]);
+    }
+
+    fn wide(
+        spec: &ComponentSpec,
+        _: &mut RenderContext,
+        _: &mut Window,
+        _: &mut App,
+    ) -> AnyElement {
+        div()
+            .w(px(60.))
+            .h(px(10.))
+            .debug_selector(|| format!("probe-{}", spec.id))
+            .into_any_element()
+    }
+
+    fn lay_out_wide(
+        components: Vec<Value>,
+        width: f32,
+        cx: &mut TestAppContext,
+    ) -> &mut VisualTestContext {
+        let mut surface = Surface::new("test");
+        for component in components {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        catalog.register("Badge", wide);
+        render_at_width(cx, surface, catalog, ROOT_COMPONENT_ID, width)
+    }
+
+    fn wide_probes(ids: &[&str]) -> Vec<Value> {
+        ids.iter()
+            .map(|id| json!({"id": id, "component": "Badge"}))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn scenario_a_column_stack_puts_its_gap_between_its_children(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components =
+            vec![json!({"id": "root", "component": "Stack", "children": ["a", "b", "c"]})];
+        components.extend(probes(&["a", "b", "c"]));
+        let cx = lay_out(components, 300., cx);
+        let (a, b, c) = (
+            bounds_of(cx, "probe-a"),
+            bounds_of(cx, "probe-b"),
+            bounds_of(cx, "probe-c"),
+        );
+        assert_eq!(b.top() - a.bottom(), px(12.));
+        assert_eq!(c.top() - b.bottom(), px(12.));
+
+        let mut components =
+            vec![json!({"id": "root", "component": "Stack", "children": ["a", "b"], "gap": "2xl"})];
+        components.extend(probes(&["a", "b"]));
+        let cx = lay_out(components, 300., cx);
+        assert_eq!(
+            bounds_of(cx, "probe-b").top() - bounds_of(cx, "probe-a").bottom(),
+            px(36.)
+        );
+    }
+
+    #[gpui::test]
+    fn scenario_a_row_stack_shares_its_width_like_a_row(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components = vec![json!({
+            "id": "root", "component": "Stack", "direction": "row", "gap": "none",
+            "children": ["a", "b", "c"]
+        })];
+        components.extend(probes(&["a", "b", "c"]));
+        let cx = lay_out(components, 300., cx);
+        for id in ["probe-a", "probe-b", "probe-c"] {
+            assert_eq!(bounds_of(cx, id).size.width, px(100.), "{id}");
+        }
+
+        let mut components = vec![json!({
+            "id": "root", "component": "Stack", "direction": "row", "children": ["a", "b"]
+        })];
+        components.extend(probes(&["a", "b"]));
+        let cx = lay_out(components, 300., cx);
+        assert_eq!(
+            bounds_of(cx, "probe-b").left() - bounds_of(cx, "probe-a").right(),
+            px(12.)
+        );
+    }
+
+    #[gpui::test]
+    fn scenario_a_row_stack_keeps_text_at_its_own_width_beside_a_card(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "root", "component": "Stack", "direction": "row", "children": ["a", "b"]}),
+            json!({"id": "a", "component": "Icon", "name": "info"}),
+            json!({"id": "b", "component": "Card", "child": "c"}),
+            json!({"id": "c", "component": "Text", "text": "Two runs failed"}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let cx = render_at_width(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            ROOT_COMPONENT_ID,
+            400.,
+        );
+        let icon = bounds_of(cx, "a2ui-row-cell-0");
+        let card = bounds_of(cx, "a2ui-row-cell-1");
+        assert!(icon.size.width < px(40.), "{icon:?}");
+        assert_eq!(card.left() - icon.right(), px(12.));
+        assert_eq!(card.right(), px(400.));
+    }
+
+    #[gpui::test]
+    fn scenario_a_wrapping_row_stack_wraps_children_at_their_own_width(cx: &mut TestAppContext) {
+        init(cx);
+        let mut components = vec![json!({
+            "id": "root", "component": "Stack", "direction": "row", "wrap": true,
+            "gap": "none", "children": ["a", "b", "c"]
+        })];
+        components.extend(wide_probes(&["a", "b", "c"]));
+        let cx = lay_out_wide(components, 150., cx);
+        let (a, b, c) = (
+            bounds_of(cx, "probe-a"),
+            bounds_of(cx, "probe-b"),
+            bounds_of(cx, "probe-c"),
+        );
+        assert_eq!(a.size.width, px(60.));
+        assert_eq!(b.left(), a.right());
+        assert_eq!(c.left(), a.left());
+        assert!(c.top() >= a.bottom(), "the third child wraps");
+    }
+
+    #[gpui::test]
+    fn scenario_a_row_stack_that_sets_justify_keeps_its_children_at_their_own_width(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let mut components = vec![json!({
+            "id": "root", "component": "Stack", "direction": "row", "justify": "between",
+            "children": ["a", "b"]
+        })];
+        components.extend(wide_probes(&["a", "b"]));
+        let cx = lay_out_wide(components, 300., cx);
+        assert_eq!(bounds_of(cx, "probe-a").left(), px(0.));
+        assert_eq!(bounds_of(cx, "probe-b").right(), px(300.));
+    }
+
+    #[gpui::test]
+    fn scenario_an_invalid_stack_value_is_reported_and_the_children_still_render(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "root", "component": "Stack", "gap": "huge", "children": ["a", "b"]}),
+            json!({"id": "a", "component": "Text", "text": "first"}),
+            json!({"id": "b", "component": "Text", "text": "second"}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let catalog = || {
+            let mut catalog = Catalog::new();
+            register(&mut catalog);
+            catalog.register("Text", wide);
+            catalog
+        };
+        let errors = render_in_view(cx, surface.clone(), catalog(), &[ROOT_COMPONENT_ID]);
+        assert_eq!(codes(&errors), vec![ErrorCode::ParseError]);
+        let cx = render_at_width(cx, surface, catalog(), ROOT_COMPONENT_ID, 300.);
+        assert!(cx.debug_bounds("probe-a").is_some());
+        assert!(cx.debug_bounds("probe-b").is_some());
+    }
+
+    #[gpui::test]
+    fn scenario_a_wrapping_row_stack_gives_a_chart_a_width_to_draw_in(cx: &mut TestAppContext) {
+        init(cx);
+        let mut surface = Surface::new("test");
+        for component in [
+            json!({"id": "root", "component": "Stack", "direction": "row", "wrap": true,
+                   "gap": "none", "children": ["a", "b"]}),
+            json!({"id": "a", "component": "Card", "child": "chart-a"}),
+            json!({"id": "b", "component": "Card", "child": "chart-b"}),
+            json!({"id": "chart-a", "component": "BarChart",
+                   "data": [{"x": "Mon", "y": 3}, {"x": "Tue", "y": 1}]}),
+            json!({"id": "chart-b", "component": "BarChart",
+                   "data": [{"x": "Mon", "y": 2}, {"x": "Tue", "y": 4}]}),
+        ] {
+            surface
+                .upsert_component(ComponentSpec::from_value(component).expect("valid component"));
+        }
+        let cx = render_at_width(
+            cx,
+            surface,
+            Catalog::with_all_components(),
+            ROOT_COMPONENT_ID,
+            600.,
+        );
+        let (first, second) = (
+            bounds_of(cx, "a2ui-wrap-cell-0"),
+            bounds_of(cx, "a2ui-wrap-cell-1"),
+        );
+        assert_eq!(first.size.width, px(300.));
+        assert_eq!(second.size.width, px(300.));
+        assert_eq!(second.left(), first.right(), "both fit on one line");
+        assert!(cx.debug_bounds("a2ui-chart-too-narrow").is_none());
     }
 }

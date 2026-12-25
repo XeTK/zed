@@ -1,0 +1,6 @@
+root = Stack([header, stats, panels, tags], "column", "l")
+header = Title("Weekly flake report", "lg")
+stats = Stack([Stat("Runs", 120), Stat("Flaky", 3, "-2", "down")], "row", "m")
+panels = Stack([Card(Text("Two tests failed more than once this week.")), chart], "row", "m", "stretch", "start")
+chart = BarChart([{x: "Mon", y: 3}, {x: "Tue", y: 1}, {x: "Wed", y: 2}], "Flaky runs")
+tags = Stack([Badge("main"), Badge("nightly"), Badge("linux")], "row", "xs", "center", "start", true)

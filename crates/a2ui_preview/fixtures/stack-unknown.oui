@@ -1,0 +1,5 @@
+root = Stack([header, stats, slides, chart], "column", "l")
+header = Title("Weekly flake report", "lg")
+stats = Stack([Stat("Runs", 120), Stat("Flaky", 3, "-2", "down")], "row", "m")
+slides = Carousel([[Text("First slide")], [Card(Text("Second slide"))]])
+chart = BarChart([{x: "Mon", y: 3}, {x: "Tue", y: 1}, {x: "Wed", y: 2}], "Flaky runs")
