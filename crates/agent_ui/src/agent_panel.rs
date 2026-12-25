@@ -14116,6 +14116,207 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_thread_control_lists_waiting_prompts_and_wakes_a_waiting_client(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, _thread_id) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        let mut ids = Vec::new();
+        for text in ["first", "second"] {
+            let created = control_call(
+                "create_thread",
+                json!({ "project": "/project", "text": text }),
+                &mut cx,
+            )
+            .await
+            .unwrap();
+            cx.run_until_parked();
+            ids.push(created["id"].as_str().expect("an id").to_string());
+        }
+        let thread = |id: &str, cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .conversation_views()
+                    .into_iter()
+                    .find(|view| view.read(cx).thread_id.to_key_string() == id)
+                    .and_then(|view| view.read(cx).root_thread(cx))
+                    .expect("the thread is open")
+            })
+        };
+        let (first, second) = (thread(&ids[0], &mut cx), thread(&ids[1], &mut cx));
+        let advance = |seconds: u64, cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(seconds));
+            cx.run_until_parked();
+        };
+
+        let none = control_call("list_prompts", json!({}), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(none["prompts"], json!([]));
+
+        let waiting =
+            start_control_call("list_prompts", json!({ "since": none["cursor"] }), &mut cx);
+        cx.run_until_parked();
+        let _permission = first.update(&mut cx, |thread, cx| {
+            thread
+                .request_tool_call_authorization(
+                    acp::ToolCall::new("call", "Run a request")
+                        .raw_input(json!({
+                            "command": "curl -H 'Authorization: Bearer abcdefgh12345' x",
+                            "cd": "/project/sub",
+                        }))
+                        .into(),
+                    acp_thread::PermissionOptions::Flat(vec![acp_v2::PermissionOption::new(
+                        "yes",
+                        "Allow",
+                        acp_v2::PermissionOptionKind::AllowOnce,
+                    )]),
+                    acp_thread::AuthorizationKind::PermissionGrant,
+                    cx,
+                )
+                .expect("the thread can ask")
+        });
+        advance(1, &mut cx);
+        let appeared = waiting.await.unwrap();
+        assert_eq!(appeared["changed"], true);
+        assert_eq!(appeared["prompts"].as_array().map(Vec::len), Some(1));
+
+        let question = second.update(&mut cx, |thread, cx| {
+            let session_id = thread.session_id().clone();
+            thread
+                .request_elicitation(
+                    acp_v2::CreateElicitationRequest::new(
+                        acp_v2::ElicitationFormMode::new(
+                            acp_v2::ElicitationSessionScope::new(session_id),
+                            acp_v2::ElicitationSchema::new().string("name", true),
+                        ),
+                        "Which name?",
+                    ),
+                    cx,
+                )
+                .expect("the thread can ask a question")
+        });
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let rename = start_control_call(
+            "rename_thread",
+            json!({ "id": ids[0], "title": "x" }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        advance(10, &mut cx);
+
+        let all = control_call("list_prompts", json!({}), &mut cx)
+            .await
+            .unwrap();
+        let prompts = all["prompts"].as_array().expect("prompts").clone();
+        let of_kind = |kind: &str| {
+            prompts
+                .iter()
+                .find(|prompt| prompt["kind"] == kind)
+                .unwrap_or_else(|| panic!("no {kind} in {all}"))
+        };
+        assert_eq!(prompts.len(), 3, "{all}");
+        let permission = of_kind("permission");
+        assert_eq!(permission["thread_id"], ids[0].as_str());
+        assert_eq!(permission["cwd"], "/project/sub");
+        assert_eq!(permission["choices"], json!(["Allow"]));
+        assert_eq!(permission["action_masked"], true);
+        let action = permission["action"].as_str().expect("the action");
+        assert!(
+            action.contains("curl") && !action.contains("abcdefgh12345"),
+            "{action}"
+        );
+        assert!(
+            permission["waiting_seconds"].as_u64() >= Some(10),
+            "{permission}"
+        );
+        assert_eq!(of_kind("question")["thread_id"], ids[1].as_str());
+        assert!(
+            of_kind("program_request")["action"]
+                .as_str()
+                .is_some_and(|action| action.contains("Rename"))
+        );
+
+        // Nothing changes: the call returns when its time is up.
+        let waiting = start_control_call(
+            "list_prompts",
+            json!({ "since": all["cursor"], "wait_seconds": 5 }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        advance(6, &mut cx);
+        assert_eq!(waiting.await.unwrap()["changed"], false);
+
+        // Answered in Zed while a client waits.
+        let waiting =
+            start_control_call("list_prompts", json!({ "since": all["cursor"] }), &mut cx);
+        cx.run_until_parked();
+        first.update(&mut cx, |thread, cx| {
+            thread.authorize_tool_call(
+                acp_v2::ToolCallId::new("call"),
+                acp_thread::SelectedPermissionOutcome::new(
+                    acp_v2::PermissionOptionId::new("yes"),
+                    acp_v2::PermissionOptionKind::AllowOnce,
+                ),
+                cx,
+            )
+        });
+        advance(1, &mut cx);
+        let answered = waiting.await.unwrap();
+        assert_eq!(
+            answered["prompts"].as_array().map(Vec::len),
+            Some(2),
+            "{answered}"
+        );
+
+        // A thread closing takes its prompts with it.
+        let waiting = start_control_call(
+            "list_prompts",
+            json!({ "since": answered["cursor"] }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        let second_id = panel.read_with(&cx, |panel, cx| {
+            panel
+                .conversation_views()
+                .into_iter()
+                .map(|view| view.read(cx).thread_id)
+                .find(|id| id.to_key_string() == ids[1])
+                .expect("the second thread is open")
+        });
+        drop((second, question));
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.remove_thread(second_id, window, cx)
+        });
+        advance(1, &mut cx);
+        let closed = waiting.await.unwrap();
+        assert_eq!(
+            closed["prompts"].as_array().map(Vec::len),
+            Some(1),
+            "{closed}"
+        );
+
+        cx.simulate_prompt_answer("Deny");
+        rename.await.unwrap_err();
+        let empty = control_call("list_prompts", json!({}), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(empty["prompts"], json!([]));
+    }
+
+    #[gpui::test]
     async fn test_thread_control_ask_waits_for_the_user(cx: &mut TestAppContext) {
         use settings::{ThreadControlMode, ThreadControlPermission};
         let (_panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;

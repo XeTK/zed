@@ -3,6 +3,7 @@
 //! and can offer to allow the program for the rest of its session.
 
 use super::policy::{Approval, prompt_window};
+use super::prompts;
 use crate::agent_configuration::configure_context_server_modal::default_markdown_style;
 use anyhow::{Result, bail};
 use futures::channel::oneshot;
@@ -32,6 +33,18 @@ impl Global for ApprovalQueue {}
 /// Shows the request and waits for your answer. `None` means you denied it or
 /// closed the prompt.
 pub async fn ask(request: ApprovalRequest, cx: &mut AsyncApp) -> Result<Option<Approval>> {
+    // Listed while it waits for its turn too: the person has it to answer.
+    let _listed = cx.update(|cx| {
+        let mut action = request.summary.clone();
+        if let Some(message) = &request.message {
+            action.push_str(&format!("\n\n{message}"));
+        }
+        let mut choices = vec!["Allow", "Deny"];
+        if request.offer_session {
+            choices.insert(1, "Allow for This Session");
+        }
+        prompts::program_request(request.headline, action, choices, cx)
+    });
     let queue = cx.update(|cx| cx.default_global::<ApprovalQueue>().0.clone());
     let _turn = queue.lock().await;
     let (sender, receiver) = oneshot::channel();

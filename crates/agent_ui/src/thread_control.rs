@@ -19,6 +19,7 @@ mod handoff;
 pub(crate) mod model;
 pub(crate) mod policy;
 mod preview;
+mod prompts;
 
 use crate::AgentPanel;
 use crate::conversation_view::ConversationView;
@@ -83,6 +84,7 @@ struct RunningServer {
     socket_path: PathBuf,
     discovery_path: PathBuf,
     _accept_task: Task<()>,
+    _watch_task: Task<()>,
 }
 
 impl Drop for RunningServer {
@@ -134,6 +136,15 @@ fn start_server(
     let token = uuid::Uuid::new_v4().simple().to_string();
     write_discovery_file(&discovery_path, &socket_path, &token)?;
 
+    let watch_task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            cx.update(prompts::observe);
+        }
+    });
+
     let accept_task = cx.spawn(async move |cx| {
         let mut incoming = listener.incoming();
         while let Some(stream) = incoming.next().await {
@@ -155,6 +166,7 @@ fn start_server(
         socket_path,
         discovery_path,
         _accept_task: accept_task,
+        _watch_task: watch_task,
     })
 }
 
@@ -288,6 +300,7 @@ pub(crate) async fn handle_request(
         "get_handoff" => get_handoff(params, cx).await,
         "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
+        "list_prompts" => prompts::list_prompts(params, cx).await,
         "claim_thread" | "create_thread" | "set_model" => wait_for_answer(method, params, cx).await,
         "release_thread" => actions::release_thread(params, cx).await,
         "send_message" => actions::send_message(params, cx).await,
