@@ -1,6 +1,7 @@
 //! What other programs are allowed to do through the control server.
 
 use super::approval::{self, ApprovalRequest};
+use super::prompts;
 use agent_settings::{AgentSettings, ThreadControlPermissions};
 use anyhow::{Result, anyhow, bail};
 use gpui::{App, AsyncApp, PromptLevel, WindowHandle};
@@ -228,16 +229,20 @@ pub(super) fn prompt_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
 }
 
 async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) -> Result<()> {
+    let headline = match capability {
+        Capability::OpenPreview => "Another program wants to show a report in Zed",
+        _ => "Another program wants to change a Zed thread",
+    };
+    let _listed = cx.update(|cx| {
+        prompts::program_request(headline, summary.to_string(), vec!["Allow", "Deny"], cx)
+    });
     let answer = cx.update(|cx| {
         let window = prompt_window(cx)?;
         window
             .update(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Warning,
-                    match capability {
-                        Capability::OpenPreview => "Another program wants to show a report in Zed",
-                        _ => "Another program wants to change a Zed thread",
-                    },
+                    headline,
                     Some(summary),
                     &["Allow", "Deny"],
                     cx,
