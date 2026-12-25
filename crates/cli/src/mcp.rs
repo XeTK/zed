@@ -370,6 +370,7 @@ fn control_call(method: &str, params: Value, client: Option<&str>, session: &str
         params,
         client,
         Some(session),
+        std::time::Duration::from_secs(60),
     )
 }
 
@@ -380,6 +381,7 @@ fn call_control_server(
     params: Value,
     client: Option<&str>,
     session: Option<&str>,
+    read_timeout: std::time::Duration,
 ) -> Result<Value> {
     use std::os::unix::net::UnixStream;
 
@@ -407,7 +409,7 @@ fn call_control_server(
             socket.display()
         )
     })?;
-    let timeout = Some(std::time::Duration::from_secs(60));
+    let timeout = Some(read_timeout);
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
 
@@ -722,6 +724,7 @@ mod tests {
             json!({ "limit": 2 }),
             Some("Claude"),
             Some("session-id"),
+            std::time::Duration::from_secs(60),
         )
         .unwrap();
         assert_eq!(
@@ -755,7 +758,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let discovery = directory.path().join("control.json");
         let socket = directory.path().join("s.sock");
-        let call = || call_control_server(&discovery, "list_threads", json!({}), None, None);
+        let read_timeout = std::time::Duration::from_secs(60);
+        let call = || {
+            call_control_server(
+                &discovery,
+                "list_threads",
+                json!({}),
+                None,
+                None,
+                read_timeout,
+            )
+        };
 
         std::fs::write(&discovery, "not json").unwrap();
         assert!(format!("{:#}", call().unwrap_err()).contains("control.json is not valid"));
@@ -791,6 +804,44 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn test_a_reply_past_the_read_timeout_says_zed_did_not_answer() {
+        use std::os::unix::net::UnixListener;
+
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("s.sock");
+        let discovery = directory.path().join("control.json");
+        std::fs::write(
+            &discovery,
+            json!({ "socket": socket, "token": "t", "pid": 1 }).to_string(),
+        )
+        .unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+            // Keeps the connection open past the client's read timeout, and never replies.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+
+        let error = call_control_server(
+            &discovery,
+            "list_threads",
+            json!({}),
+            None,
+            None,
+            std::time::Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Zed did not answer list_threads"),
+            "{error:#}"
+        );
+        server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_a_missing_control_file_says_how_to_turn_it_on() {
         let directory = tempfile::tempdir().unwrap();
         let error = call_control_server(
@@ -799,6 +850,7 @@ mod tests {
             json!({}),
             None,
             None,
+            std::time::Duration::from_secs(60),
         )
         .unwrap_err();
         assert!(
