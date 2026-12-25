@@ -3,17 +3,18 @@
 
 use super::claims::{self, DEFAULT_CLAIM, MAX_CLAIM};
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
-use super::{find_thread_metadata, live_conversation_views, truncate_for_prompt};
+use super::{find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{AsyncApp, Entity, Task, WindowHandle};
+use gpui::{App, AsyncApp, Entity, Task, WeakEntity, WindowHandle};
 use project::AgentId;
+use remote::RemoteConnectionOptions;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::BTreeSet, path::Path, time::Duration};
 use workspace::MultiWorkspace;
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
@@ -221,8 +222,97 @@ struct CreateThreadParams {
     /// A folder that is open in Zed.
     project: String,
     text: String,
+    /// The machine the project is on, as named by `list_projects`. Needed only
+    /// when the same folder is open on more than one.
+    host: Option<String>,
     /// The id of the agent to use; the Zed agent when left out.
     agent: Option<String>,
+}
+
+/// A workspace with the project open, and the machine it is on. `panel` is
+/// `None` when the workspace has no agent panel.
+struct OpenWorkspace {
+    host: Option<RemoteConnectionOptions>,
+    window: WindowHandle<MultiWorkspace>,
+    panel: Option<WeakEntity<AgentPanel>>,
+}
+
+fn open_workspaces(project: &Path, cx: &App) -> Vec<OpenWorkspace> {
+    let mut open = Vec::new();
+    for window in cx.windows() {
+        let Some(window) = window.downcast::<MultiWorkspace>() else {
+            continue;
+        };
+        let Ok(multi_workspace) = window.read(cx) else {
+            continue;
+        };
+        for workspace in multi_workspace.workspaces() {
+            let workspace = workspace.read(cx);
+            if !workspace
+                .root_paths(cx)
+                .iter()
+                .any(|root| root.as_ref() == project)
+            {
+                continue;
+            }
+            let host = workspace
+                .project()
+                .read(cx)
+                .remote_connection_options(cx)
+                .cloned();
+            open.push(OpenWorkspace {
+                host,
+                window,
+                panel: workspace.panel::<AgentPanel>(cx).map(|panel| panel.downgrade()),
+            });
+        }
+    }
+    open
+}
+
+/// Picks which of the machines `project` is open on to use, refusing to guess
+/// between different ones.
+fn choose_host<T>(
+    project: &str,
+    wanted: Option<&str>,
+    mut open: Vec<T>,
+    host_of: impl Fn(&T) -> Option<&RemoteConnectionOptions>,
+) -> Result<T> {
+    let names = || {
+        open.iter()
+            .map(|entry| host_name(host_of(entry)))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut matches = open
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| wanted.is_none_or(|wanted| host_name(host_of(entry)) == wanted));
+    let Some((index, first)) = matches.next() else {
+        match wanted {
+            Some(wanted) if !open.is_empty() => bail!(
+                "{project} is not open in Zed on {wanted}. It is open on: {}",
+                names()
+            ),
+            Some(wanted) => bail!("{project} is not a project that is open in Zed on {wanted}"),
+            None => bail!("{project} is not a project that is open in Zed"),
+        }
+    };
+    let identity = host_of(first).map(|host| host.identity());
+    if matches.any(|(_, entry)| host_of(entry).map(|host| host.identity()) != identity) {
+        match wanted {
+            Some(wanted) => bail!(
+                "{project} is open on more than one machine called {wanted}. Give the connections different nicknames in Zed's settings"
+            ),
+            None => bail!(
+                "{project} is open on more than one machine. Pass host to say which: {}",
+                names()
+            ),
+        }
+    }
+    Ok(open.swap_remove(index))
 }
 
 pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
@@ -236,11 +326,33 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         );
     }
 
+    ensure_not_denied(Capability::CreateThread, cx).await?;
+    // Chosen before asking, so the thread starts on the machine the person approved.
+    let open = cx.update(|cx| open_workspaces(&project, cx));
+    let OpenWorkspace {
+        host,
+        window,
+        panel,
+    } = choose_host(
+        &params.project,
+        params.host.as_deref(),
+        open,
+        |open| open.host.as_ref(),
+    )?;
+    let Some(panel) = panel else {
+        bail!(
+            "{} is open on {}, but Zed has no agent panel for it there",
+            params.project,
+            host_name(host.as_ref())
+        );
+    };
+
     authorize(
         Capability::CreateThread,
         format!(
-            "Start a new thread in {}{}:\n\n{}",
+            "Start a new thread in {} on {}{}:\n\n{}",
             params.project,
+            host_name(host.as_ref()),
             params
                 .agent
                 .as_deref()
@@ -257,43 +369,24 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         None => Agent::NativeAgent,
     };
 
-    let thread_id = cx.update(|cx| -> Result<ThreadId> {
-        for window in cx.windows() {
-            let Some(window) = window.downcast::<MultiWorkspace>() else {
-                continue;
-            };
-            let Ok(multi_workspace) = window.read(cx) else {
-                continue;
-            };
-            let workspace = multi_workspace.workspaces().find(|workspace| {
-                workspace
-                    .read(cx)
-                    .root_paths(cx)
-                    .iter()
-                    .any(|root| root.as_ref() == project.as_path())
-            });
-            let Some(panel) =
-                workspace.and_then(|workspace| workspace.read(cx).panel::<AgentPanel>(cx))
-            else {
-                continue;
-            };
-            let blocks = vec![acp_v2::ContentBlock::from(text.as_str())];
-            return window.update(cx, |_, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.start_thread_with_content(
-                        agent.clone(),
-                        AgentInitialContent::ContentBlock {
-                            blocks,
-                            auto_submit: true,
-                        },
-                        window,
-                        cx,
-                    )
-                })
-            })?;
-        }
-        bail!("{} is not a project that is open in Zed", params.project)
-    })?;
+    let blocks = vec![acp_v2::ContentBlock::from(text.as_str())];
+    let thread_id = window
+        .update(cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.start_thread_with_content(
+                    agent,
+                    AgentInitialContent::ContentBlock {
+                        blocks,
+                        auto_submit: true,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+        .flatten()
+        .flatten()
+        .with_context(|| format!("could not start a thread in {}", params.project))?;
     Ok(json!({ "created": true, "id": thread_id.to_key_string() }))
 }
 
@@ -516,4 +609,126 @@ pub async fn release_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
         "id": params.id,
         "note_left_in_message_box": left_note,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use remote::SshConnectionOptions;
+    use std::sync::Arc;
+
+    fn ssh(host: &str, nickname: Option<&str>) -> Option<RemoteConnectionOptions> {
+        Some(RemoteConnectionOptions::Ssh(SshConnectionOptions {
+            host: host.into(),
+            nickname: nickname.map(str::to_string),
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn test_choose_host_never_guesses_between_machines() {
+        let choose = |wanted, hosts: Vec<Option<RemoteConnectionOptions>>| {
+            choose_host("/code/zed", wanted, hosts, |host| host.as_ref())
+                .map(|host| host_name(host.as_ref()))
+                .map_err(|error| error.to_string())
+        };
+        let both = || vec![None, ssh("studio", None)];
+        assert_eq!(choose(Some("local"), both()), Ok("local".to_string()));
+        assert_eq!(choose(Some("studio"), both()), Ok("studio".to_string()));
+        let error = choose(None, both()).unwrap_err();
+        assert!(error.contains("local, studio"), "{error}");
+        let error = choose(Some("laptop"), both()).unwrap_err();
+        assert!(error.contains("open on: local, studio"), "{error}");
+
+        assert_eq!(
+            choose(None, vec![ssh("studio", None)]),
+            Ok("studio".to_string())
+        );
+        assert_eq!(
+            choose(None, vec![None, None]),
+            Ok("local".to_string()),
+            "two windows, one machine"
+        );
+        assert!(choose(None, vec![]).is_err());
+
+        let same_name = || vec![ssh("10.0.0.1", Some("mac")), ssh("10.0.0.2", Some("mac"))];
+        let error = choose(Some("mac"), same_name()).unwrap_err();
+        assert!(error.contains("nicknames"), "{error}");
+    }
+
+    /// Opens `root` in a window of its own, with an agent panel when `panel`.
+    async fn open_window(
+        fs: &Arc<fs::FakeFs>,
+        root: &str,
+        panel: bool,
+        cx: &mut TestAppContext,
+    ) -> WindowHandle<MultiWorkspace> {
+        let project = project::Project::test(fs.clone(), [Path::new(root)], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        if panel {
+            cx.update(|cx| {
+                agent::ThreadStore::init_global(cx);
+                ThreadMetadataStore::init_global(cx);
+                language_model::LanguageModelRegistry::test(cx);
+            });
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    let workspace = multi_workspace.workspace().clone();
+                    workspace.update(cx, |workspace, cx| {
+                        let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+                        workspace.add_panel(panel, window, cx);
+                    });
+                })
+                .unwrap();
+        }
+        window
+    }
+
+    #[gpui::test]
+    async fn test_open_workspaces_keeps_a_window_without_an_agent_panel(cx: &mut TestAppContext) {
+        crate::test_support::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/code/zed", json!({})).await;
+        open_window(&fs, "/code/zed", true, cx).await;
+        open_window(&fs, "/code/zed", false, cx).await;
+
+        let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
+        assert_eq!(
+            open.len(),
+            2,
+            "the window without a panel still has the folder"
+        );
+        assert_eq!(open.iter().filter(|open| open.panel.is_some()).count(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_open_workspaces_finds_only_the_asked_for_folder(cx: &mut TestAppContext) {
+        crate::test_support::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/code/zed", json!({})).await;
+        fs.insert_tree("/code/other", json!({})).await;
+        open_window(&fs, "/code/zed", true, cx).await;
+        open_window(&fs, "/code/other", true, cx).await;
+
+        let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
+        assert_eq!(open.len(), 1, "the other folder is not the one asked for");
+        assert!(open[0].panel.is_some());
+        let chosen = choose_host("/code/zed", None, open, |open| open.host.as_ref());
+        assert!(chosen.is_ok(), "one machine needs no host");
+
+        let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
+        let error = choose_host(
+            "/code/zed",
+            Some("laptop"),
+            open,
+            |open| open.host.as_ref(),
+        )
+        .err()
+        .expect("no open window is on a host called laptop");
+        assert!(
+            error.to_string().contains("not open in Zed on laptop"),
+            "{error}"
+        );
+    }
 }
