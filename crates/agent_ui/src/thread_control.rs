@@ -13,9 +13,11 @@
 //! ```
 
 pub(crate) mod actions;
+pub(crate) mod approval;
 pub(crate) mod claims;
 mod handoff;
-mod policy;
+pub(crate) mod model;
+pub(crate) mod policy;
 mod preview;
 
 use crate::AgentPanel;
@@ -28,7 +30,11 @@ use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Utc};
-use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
+use futures::{
+    AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, StreamExt as _,
+    future::{Either, Shared},
+    io::BufReader,
+};
 use gpui::{App, AsyncApp, Entity, Global, SharedString, Task};
 use net::async_net::{UnixListener, UnixStream};
 use policy::Policy;
@@ -48,6 +54,11 @@ const DEFAULT_ENTRY_LIMIT: usize = 50;
 const MAX_ENTRY_LIMIT: usize = 500;
 const MAX_ENTRY_CHARS: usize = 20_000;
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+/// How long a request that may need your answer waits before telling the caller
+/// to call again. Shorter than the bridge's 60-second read timeout.
+const WAIT_FOR_ANSWER: std::time::Duration = std::time::Duration::from_secs(45);
+/// How long an answer nobody called back for is kept.
+const KEEP_UNCOLLECTED_ANSWER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub fn init(cx: &mut App) {
     claims::init(cx);
@@ -193,6 +204,10 @@ struct Request {
     /// Which program is asking, as it named itself.
     #[serde(default)]
     client: Option<String>,
+    /// A random id the bridge picks when it starts, so an approval for the rest
+    /// of its session cannot be used by another program.
+    #[serde(default)]
+    session: Option<String>,
     method: String,
     #[serde(default)]
     params: Value,
@@ -211,7 +226,7 @@ async fn serve_connection(stream: UnixStream, token: &str, cx: &mut AsyncApp) ->
             Ok(request) if !tokens_match(&request.token, token) => error_response("invalid token"),
             Ok(request) => match handle_request(
                 &request.method,
-                with_client(request.params, request.client),
+                with_client(request.params, request.client, request.session),
                 cx,
             )
             .await
@@ -227,8 +242,8 @@ async fn serve_connection(stream: UnixStream, token: &str, cx: &mut AsyncApp) ->
     Ok(())
 }
 
-/// Adds who is asking to the parameters, under a name no tool uses.
-fn with_client(params: Value, client: Option<String>) -> Value {
+/// Adds who is asking to the parameters, under names no tool uses.
+fn with_client(params: Value, client: Option<String>, session: Option<String>) -> Value {
     let mut params = match params {
         Value::Object(params) => params,
         _ => serde_json::Map::new(),
@@ -238,6 +253,12 @@ fn with_client(params: Value, client: Option<String>) -> Value {
         .filter(|client| !client.is_empty())
         .unwrap_or_else(|| "an MCP client".to_string());
     params.insert("_client".to_string(), Value::String(client));
+    // Taken only from the request itself, never the arguments, and ignored when too
+    // short to be unguessable.
+    params.remove("_session");
+    if let Some(session) = session.filter(|session| (16..=100).contains(&session.len())) {
+        params.insert("_session".to_string(), Value::String(session));
+    }
     Value::Object(params)
 }
 
@@ -267,10 +288,9 @@ pub(crate) async fn handle_request(
         "get_handoff" => get_handoff(params, cx).await,
         "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
-        "claim_thread" => actions::claim_thread(params, cx).await,
+        "claim_thread" | "create_thread" | "set_model" => wait_for_answer(method, params, cx).await,
         "release_thread" => actions::release_thread(params, cx).await,
         "send_message" => actions::send_message(params, cx).await,
-        "create_thread" => actions::create_thread(params, cx).await,
         "cancel_turn" => actions::cancel_turn(params, cx).await,
         "archive_thread" => actions::archive_thread(params, cx).await,
         "rename_thread" => actions::rename_thread(params, cx).await,
@@ -278,6 +298,98 @@ pub(crate) async fn handle_request(
         "show_a2ui_preview" => preview::show_a2ui_preview(params, cx).await,
         "get_openui_prompt" => Ok(a2ui_preview::openui::prompt()),
         other => Err(anyhow!("unknown method {other:?}")),
+    }
+}
+
+type PendingRequest = Shared<Task<Result<Value, String>>>;
+
+/// Requests that are, or were, waiting for your answer, by caller and arguments.
+#[derive(Default)]
+struct PendingRequests(HashMap<String, PendingRequest>);
+
+impl Global for PendingRequests {}
+
+/// What makes two calls the same request: a program repeating itself may
+/// reorder its arguments, spell out an absent one as `null`, or respace its text.
+fn request_key(method: &str, params: &Value) -> String {
+    let arguments: std::collections::BTreeMap<_, _> = params
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(name, value)| match value.as_str() {
+            Some(text) if name == "text" => (name, Value::from(text.trim())),
+            _ => (name, value.clone()),
+        })
+        .collect();
+    format!("{method} {}", json!(arguments))
+}
+
+/// Runs a request that may ask you, but answers the caller within
+/// `WAIT_FOR_ANSWER` either way. A request still waiting for you keeps waiting,
+/// and the same call again picks it up instead of asking twice or doing it twice.
+async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Result<Value> {
+    // The arguments include who is calling, so nobody else can pick up the answer.
+    let key = request_key(method, &params);
+    let request = cx.update(|cx| {
+        if let Some(request) = cx.default_global::<PendingRequests>().0.get(&key) {
+            return request.clone();
+        }
+        let request = cx
+            .spawn({
+                let method = method.to_string();
+                async move |cx| {
+                    let result = match method.as_str() {
+                        "claim_thread" => actions::claim_thread(params, cx).await,
+                        "set_model" => actions::set_model(params, cx).await,
+                        "create_thread" => actions::create_thread(params, cx).await,
+                        other => Err(anyhow!("{other:?} does not wait for an answer")),
+                    };
+                    result.map_err(|error| format!("{error:#}"))
+                }
+            })
+            .shared();
+        cx.default_global::<PendingRequests>()
+            .0
+            .insert(key.clone(), request.clone());
+        cx.spawn({
+            let request = request.clone();
+            let key = key.clone();
+            async move |cx| {
+                request.clone().await.ok();
+                cx.background_executor()
+                    .timer(KEEP_UNCOLLECTED_ANSWER)
+                    .await;
+                cx.update(|cx| forget_request(&key, &request, cx));
+            }
+        })
+        .detach();
+        request
+    });
+
+    let timeout = cx.background_executor().timer(WAIT_FOR_ANSWER);
+    match futures::future::select(request.clone(), std::pin::pin!(timeout)).await {
+        Either::Left((result, _)) => {
+            cx.update(|cx| forget_request(&key, &request, cx));
+            result.map_err(|error| anyhow!(error))
+        }
+        Either::Right(_) => Ok(json!({
+            "status": "waiting_for_approval",
+            "message": format!(
+                "Not done yet: waiting for the person to answer in Zed, or for the agent. Call {method} again with the same arguments to keep waiting: that will not ask them twice{}.",
+                if method == "create_thread" { " or start a second thread" } else { "" }
+            ),
+        })),
+    }
+}
+
+fn forget_request(key: &str, request: &PendingRequest, cx: &mut App) {
+    let requests = &mut cx.default_global::<PendingRequests>().0;
+    if requests
+        .get(key)
+        .is_some_and(|pending| pending.ptr_eq(request))
+    {
+        requests.remove(key);
     }
 }
 
@@ -430,6 +542,7 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
         .unwrap_or(DEFAULT_THREAD_LIMIT)
         .min(MAX_THREAD_LIMIT);
     let statuses = live_statuses(cx);
+    let live_views = live_conversation_views(cx);
     let lineage = ThreadLineage::try_global(cx);
     let policy = Policy::current(cx);
     let store = ThreadMetadataStore::global(cx).read(cx);
@@ -472,6 +585,12 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
                 "draft": metadata.is_draft(),
                 "archived": metadata.archived,
                 "claimed_by": claims::holder(metadata.thread_id, cx),
+                "model": model::current_or_unknown(
+                    live_views
+                        .iter()
+                        .find(|(_, view)| view.read(cx).thread_id == metadata.thread_id)
+                        .and_then(|(_, view)| model::current(view, cx)),
+                ),
                 "created_at": metadata.created_at,
                 "updated_at": metadata.updated_at,
                 "last_interacted_at": metadata.interacted_at,
@@ -817,7 +936,7 @@ async fn get_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         .skip(params.offset)
         .take(limit)
         .collect();
-    Ok(json!({
+    let mut result = json!({
         "id": metadata.thread_id.to_key_string(),
         "title": metadata.display_title(),
         "agent": metadata.agent_id.to_string(),
@@ -827,7 +946,9 @@ async fn get_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         "total_entries": total_entries,
         "offset": params.offset,
         "entries": entries,
-    }))
+    });
+    cx.update(|cx| model::report(metadata.thread_id, &mut result, cx));
+    Ok(result)
 }
 
 enum Source {
@@ -935,6 +1056,7 @@ pub(crate) async fn handoff_json(
             .map(|path| path.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
     );
+    cx.update(|cx| model::report(metadata.thread_id, &mut value, cx));
     Ok(value)
 }
 
@@ -1107,6 +1229,39 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn test_a_repeated_call_is_recognised_however_it_is_written() {
+        let key = |params| request_key("create_thread", &params);
+        let first = key(json!({ "project": "/p", "text": "go", "_client": "a" }));
+        assert_eq!(
+            first,
+            key(json!({ "_client": "a", "host": null, "text": " go\n", "project": "/p" }))
+        );
+        assert_ne!(
+            first,
+            key(json!({ "project": "/p", "text": "go", "_client": "b" }))
+        );
+        assert_ne!(
+            first,
+            key(json!({ "project": "/p", "text": "go", "host": "studio", "_client": "a" }))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_only_the_methods_that_may_ask_wait_for_an_answer(cx: &mut TestAppContext) {
+        init_test(cx);
+        let error = cx
+            .spawn(async move |cx| {
+                wait_for_answer("list_threads", json!({}), &mut cx.clone()).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("does not wait for an answer"),
+            "{error:#}"
+        );
     }
 
     #[gpui::test]
@@ -1516,25 +1671,37 @@ mod tests {
 
     #[test]
     fn test_with_client_names_the_asker_and_keeps_the_arguments() {
-        let named = with_client(json!({ "id": "t" }), Some("  Claude Desktop  ".to_string()));
+        let named = with_client(
+            json!({ "id": "t" }),
+            Some("  Claude Desktop  ".to_string()),
+            None,
+        );
         assert_eq!(named, json!({ "id": "t", "_client": "Claude Desktop" }));
 
-        let unnamed = with_client(Value::Null, None);
+        let unnamed = with_client(Value::Null, None, None);
         assert_eq!(unnamed, json!({ "_client": "an MCP client" }));
         assert_eq!(
-            with_client(json!({}), Some("   ".to_string()))["_client"],
+            with_client(json!({}), Some("   ".to_string()), None)["_client"],
             "an MCP client"
         );
 
         // A caller cannot pass itself off as someone else through the arguments.
         let forged = with_client(
-            json!({ "_client": "Someone else" }),
+            json!({ "_client": "Someone else", "_session": "a session it does not own" }),
             Some("Claude".to_string()),
+            None,
         );
         assert_eq!(forged["_client"], "Claude");
+        assert_eq!(forged.get("_session"), None);
 
-        let long = with_client(json!({}), Some("x".repeat(500)));
+        let long = with_client(json!({}), Some("x".repeat(500)), None);
         assert_eq!(long["_client"].as_str().unwrap().len(), 60);
+
+        let session = "0123456789abcdef0123456789abcdef".to_string();
+        let with_session = with_client(json!({}), None, Some(session.clone()));
+        assert_eq!(with_session["_session"], session.as_str());
+        let guessable = with_client(json!({}), None, Some("1".to_string()));
+        assert_eq!(guessable.get("_session"), None);
     }
 
     #[test]

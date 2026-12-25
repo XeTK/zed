@@ -1,8 +1,9 @@
 //! What other programs are allowed to do through the control server.
 
+use super::approval::{self, ApprovalRequest};
 use agent_settings::{AgentSettings, ThreadControlPermissions};
 use anyhow::{Result, anyhow, bail};
-use gpui::{App, AsyncApp, PromptLevel};
+use gpui::{App, AsyncApp, PromptLevel, WindowHandle};
 use serde_json::{Value, json};
 use settings::{Settings as _, ThreadControlMode, ThreadControlPermission};
 use std::path::{Path, PathBuf};
@@ -16,17 +17,19 @@ pub enum Capability {
     SendMessage,
     CreateThread,
     CancelTurn,
+    SetModel,
     ArchiveThread,
     RenameThread,
     OpenPreview,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 7] = [
+    pub const ALL: [Capability; 8] = [
         Capability::ClaimThread,
         Capability::SendMessage,
         Capability::CreateThread,
         Capability::CancelTurn,
+        Capability::SetModel,
         Capability::ArchiveThread,
         Capability::RenameThread,
         Capability::OpenPreview,
@@ -40,6 +43,7 @@ impl Capability {
             Capability::SendMessage => "send_message",
             Capability::CreateThread => "create_thread",
             Capability::CancelTurn => "cancel_turn",
+            Capability::SetModel => "set_model",
             Capability::ArchiveThread => "archive_thread",
             Capability::RenameThread => "rename_thread",
             Capability::OpenPreview => "open_preview",
@@ -92,6 +96,7 @@ impl Policy {
             Capability::SendMessage => self.permissions.send_message,
             Capability::CreateThread => self.permissions.create_thread,
             Capability::CancelTurn => self.permissions.cancel_turn,
+            Capability::SetModel => self.permissions.set_model,
             Capability::ArchiveThread => self.permissions.archive_thread,
             Capability::RenameThread => self.permissions.rename_thread,
             Capability::OpenPreview => self.permissions.open_preview,
@@ -150,39 +155,81 @@ pub async fn ensure_not_denied(capability: Capability, cx: &mut AsyncApp) -> Res
     Ok(())
 }
 
-/// Decides whether `capability` may go ahead. `summary` says what is about to
-/// happen, in words a person can judge, and is what an `ask` permission shows.
-pub async fn authorize(capability: Capability, summary: String, cx: &mut AsyncApp) -> Result<()> {
-    let permission = cx.update(|cx| Policy::current(cx).permission(capability));
-    let outcome = match permission {
-        ThreadControlPermission::Deny => Err(anyhow!(
-            "{} is not allowed. Zed's agent.thread_control and agent.thread_control_permissions settings decide this.",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Once,
+    ForSession,
+}
+
+fn not_allowed(capability: Capability) -> anyhow::Error {
+    anyhow!(
+        "{} is not allowed. Zed's agent.thread_control and agent.thread_control_permissions settings decide this.",
+        capability.name()
+    )
+}
+
+fn log_outcome<T: std::fmt::Debug>(capability: Capability, summary: &str, outcome: &Result<T>) {
+    match outcome {
+        Ok(approval) => log::info!(
+            "thread control: {} allowed ({approval:?}): {summary}",
             capability.name()
-        )),
-        ThreadControlPermission::Allow => Ok(()),
-        ThreadControlPermission::Ask => ask_the_user(capability, &summary, cx).await,
-    };
-    match &outcome {
-        Ok(()) => log::info!("thread control: {} allowed: {summary}", capability.name()),
+        ),
         Err(error) => log::info!(
             "thread control: {} refused ({error}): {summary}",
             capability.name()
         ),
     }
+}
+
+/// Decides whether `capability` may go ahead. `summary` says what is about to
+/// happen, in words a person can judge, and is what an `ask` permission shows.
+pub async fn authorize(capability: Capability, summary: String, cx: &mut AsyncApp) -> Result<()> {
+    let permission = cx.update(|cx| Policy::current(cx).permission(capability));
+    let outcome = match permission {
+        ThreadControlPermission::Deny => Err(not_allowed(capability)),
+        ThreadControlPermission::Allow => Ok(()),
+        ThreadControlPermission::Ask => ask_the_user(capability, &summary, cx).await,
+    };
+    log_outcome(capability, &summary, &outcome);
     outcome
+}
+
+/// As `authorize`, but an `ask` permission shows Zed's own prompt, which shows
+/// the whole request and may offer to allow it for the rest of the session.
+pub async fn authorize_in_modal(
+    capability: Capability,
+    request: ApprovalRequest,
+    cx: &mut AsyncApp,
+) -> Result<Approval> {
+    let permission = cx.update(|cx| Policy::current(cx).permission(capability));
+    let summary = request.summary.clone();
+    let outcome = match permission {
+        ThreadControlPermission::Deny => Err(not_allowed(capability)),
+        ThreadControlPermission::Allow => Ok(Approval::Once),
+        ThreadControlPermission::Ask => match approval::ask(request, cx).await {
+            Ok(Some(approval)) => Ok(approval),
+            Ok(None) => Err(anyhow!("you denied {} in Zed", capability.name())),
+            Err(error) => Err(error.context(format!("{} was refused", capability.name()))),
+        },
+    };
+    log_outcome(capability, &summary, &outcome);
+    outcome
+}
+
+/// The window to ask in: the active one, or else any Zed window.
+pub(super) fn prompt_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+    cx.active_window()
+        .and_then(|window| window.downcast::<MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MultiWorkspace>())
+        })
 }
 
 async fn ask_the_user(capability: Capability, summary: &str, cx: &mut AsyncApp) -> Result<()> {
     let answer = cx.update(|cx| {
-        let window = cx
-            .active_window()
-            .and_then(|window| window.downcast::<MultiWorkspace>())
-            .or_else(|| {
-                cx.windows()
-                    .into_iter()
-                    .find_map(|window| window.downcast::<MultiWorkspace>())
-            });
-        let window = window?;
+        let window = prompt_window(cx)?;
         window
             .update(cx, |_, window, cx| {
                 window.prompt(
@@ -252,6 +299,7 @@ mod tests {
                 send_message: ThreadControlPermission::Allow,
                 create_thread: ThreadControlPermission::Deny,
                 cancel_turn: ThreadControlPermission::Ask,
+                set_model: ThreadControlPermission::Ask,
                 archive_thread: ThreadControlPermission::Allow,
                 rename_thread: ThreadControlPermission::Deny,
                 open_preview: ThreadControlPermission::Allow,
@@ -269,6 +317,7 @@ mod tests {
                 ("send_message", ThreadControlPermission::Allow),
                 ("create_thread", ThreadControlPermission::Deny),
                 ("cancel_turn", ThreadControlPermission::Ask),
+                ("set_model", ThreadControlPermission::Ask),
                 ("archive_thread", ThreadControlPermission::Allow),
                 ("rename_thread", ThreadControlPermission::Deny),
                 ("open_preview", ThreadControlPermission::Allow),

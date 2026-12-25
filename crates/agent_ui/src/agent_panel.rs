@@ -7205,6 +7205,7 @@ mod tests {
         active_session_id, active_thread_id, open_thread_with_connection,
         open_thread_with_custom_connection, register_test_sidebar, send_message,
     };
+    use crate::thread_control::policy::Approval;
     use acp_thread::{AgentConnection, StubAgentConnection, ThreadStatus};
     use action_log::ActionLog;
     use agent_client_protocol::v1::schema as acp;
@@ -11966,6 +11967,7 @@ mod tests {
                         send_message: Some(permission),
                         create_thread: Some(permission),
                         cancel_turn: Some(permission),
+                        set_model: Some(permission),
                         archive_thread: Some(permission),
                         rename_thread: Some(permission),
                         open_preview: Some(permission),
@@ -12228,6 +12230,26 @@ mod tests {
             let view = panel.active_thread_view(cx).expect("a thread is open");
             view.read(cx).message_editor.read(cx).is_read_only(cx)
         })
+    }
+
+    fn pending_approval(
+        cx: &mut VisualTestContext,
+    ) -> Option<Entity<crate::thread_control::approval::ApprovalModal>> {
+        cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()?
+                .read(cx)
+                .workspace()
+                .read(cx)
+                .active_modal(cx)
+        })
+    }
+
+    fn answer_approval(approval: Option<Approval>, cx: &mut VisualTestContext) {
+        let modal = pending_approval(cx).expect("Zed is asking");
+        cx.update(|_, cx| modal.update(cx, |modal, cx| modal.answer(approval, cx)));
+        cx.run_until_parked();
     }
 
     fn claim_holder(thread_id: &str, cx: &mut VisualTestContext) -> Option<String> {
@@ -13338,8 +13360,7 @@ mod tests {
             &mut cx,
         );
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Allow");
+        answer_approval(Some(Approval::Once), &mut cx);
         task.await.unwrap();
 
         // Another program is turned away from everything that changes the thread.
@@ -13392,6 +13413,706 @@ mod tests {
         });
         assert!(sent, "the holder's message went through");
         assert_eq!(claim_holder(&thread_id, &mut cx).as_deref(), Some("Claude"));
+    }
+
+    /// Opens `/project` on a mock remote host, in a window of its own.
+    async fn open_remote_project(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<MultiWorkspace>,
+        Entity<AgentPanel>,
+        Entity<remote::RemoteClient>,
+        Entity<remote_server::HeadlessProject>,
+    ) {
+        cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let server_fs = FakeFs::new(server_cx.executor());
+        server_fs
+            .insert_tree("/project", json!({ "file.txt": "" }))
+            .await;
+        let (options, server_session, _) = remote::RemoteClient::fake_server(cx, server_cx);
+        server_cx.update(remote_server::HeadlessProject::init);
+        let executor = server_cx.executor();
+        let headless = server_cx.new(|cx| {
+            remote_server::HeadlessProject::new(
+                remote_server::HeadlessAppState {
+                    session: server_session.clone(),
+                    fs: server_fs.clone(),
+                    http_client: Arc::new(http_client::BlockedHttpClient),
+                    managed_resources: remote_server::HeadlessProject::create_managed_resources(
+                        server_session,
+                        cx,
+                    ),
+                    languages: Arc::new(language::LanguageRegistry::new(executor.clone())),
+                    extension_host_proxy: Arc::new(extension::ExtensionHostProxy::new()),
+                    startup_time: Instant::now(),
+                },
+                false,
+                cx,
+            )
+        });
+
+        let client = remote::RemoteClient::connect_mock(options, cx).await;
+        let project = cx.update(|cx| {
+            let project_client = client::Client::new(
+                Arc::new(clock::FakeSystemClock::new()),
+                http_client::FakeHttpClient::with_404_response(),
+                cx,
+            );
+            let user_store = cx.new(|cx| client::UserStore::new(project_client.clone(), cx));
+            Project::remote(
+                client.clone(),
+                project_client,
+                cx.new(|_| managed_resources::ManagedResourceStore::default()),
+                user_store,
+                Arc::new(language::LanguageRegistry::test(
+                    cx.background_executor().clone(),
+                )),
+                <dyn fs::Fs>::global(cx),
+                false,
+                cx,
+            )
+        });
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(Path::new("/project"), true, cx)
+            })
+            .await
+            .expect("the remote folder opens");
+
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let panel = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+                    workspace.add_panel(panel.clone(), window, cx);
+                    panel
+                })
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        (window, panel, client, headless)
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_starts_a_thread_only_on_the_machine_it_named(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (local_panel, mut local_cx, _) = setup_panel_with_thread(cx).await;
+        local_cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut local_cx,
+        );
+        let (remote_window, remote_panel, remote_client, _headless) =
+            open_remote_project(cx, server_cx).await;
+        local_cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let machine =
+            remote_client.read_with(cx, |client, _| client.connection_options().display_name());
+        let started_on = |panel: &Entity<AgentPanel>, id: &str, cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .conversation_views()
+                    .into_iter()
+                    .any(|view| view.read(cx).thread_id.to_key_string() == id)
+            })
+        };
+        let threads = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+        };
+        let create = |host: Option<&str>| {
+            json!({ "project": "/project", "host": host, "text": "go",
+                "_client": "Claude", "_session": "0123456789abcdef0123456789abcdef" })
+        };
+
+        for (host, chosen, other) in [
+            (machine.as_str(), &remote_panel, &local_panel),
+            ("local", &local_panel, &remote_panel),
+        ] {
+            let task = start_control_call("create_thread", create(Some(host)), &mut local_cx);
+            local_cx.run_until_parked();
+            let summary = pending_approval(&mut local_cx)
+                .expect("Zed is asking")
+                .read_with(&local_cx, |modal, _| modal.summary().to_string());
+            assert!(
+                summary.contains(&format!("/project on {host},")),
+                "{summary}"
+            );
+            answer_approval(Some(Approval::Once), &mut local_cx);
+            let created = task.await.unwrap();
+            let id = created["id"].as_str().expect("an id");
+            assert!(started_on(chosen, id, &mut local_cx), "started on {host}");
+            assert!(!started_on(other, id, &mut local_cx), "only on {host}");
+        }
+
+        // A session approval covers any machine, but does not pick one.
+        let task = start_control_call("create_thread", create(Some("local")), &mut local_cx);
+        local_cx.run_until_parked();
+        answer_approval(Some(Approval::ForSession), &mut local_cx);
+        task.await.unwrap();
+        let before = threads(&mut local_cx);
+        let error = control_call("create_thread", create(None), &mut local_cx)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("more than one machine"),
+            "{error}"
+        );
+        assert_eq!(threads(&mut local_cx), before);
+        control_call("create_thread", create(Some(&machine)), &mut local_cx)
+            .await
+            .unwrap();
+        assert!(pending_approval(&mut local_cx).is_none());
+
+        // Another program has no session approval, so it is asked.
+        let ask = |host: &str| json!({ "project": "/project", "host": host, "text": "go" });
+        let before = threads(&mut local_cx);
+        let task = start_control_call("create_thread", ask(&machine), &mut local_cx);
+        local_cx.run_until_parked();
+        remote_client.update(cx, |client, cx| client.force_server_not_running(cx));
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("no longer open"), "{error}");
+        assert_eq!(threads(&mut local_cx), before, "nothing started anywhere");
+
+        // The window goes away while asking; the same folder is still open elsewhere.
+        let task = start_control_call("create_thread", ask(&machine), &mut local_cx);
+        local_cx.run_until_parked();
+        remote_window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("no longer open"), "{error}");
+        assert_eq!(
+            threads(&mut local_cx),
+            before,
+            "no fallback to this machine"
+        );
+    }
+
+    /// A stub agent that does not finish connecting until the gate is opened.
+    struct GatedModelServer {
+        connection: StubAgentConnection,
+        gate: futures::future::Shared<futures::channel::oneshot::Receiver<()>>,
+    }
+
+    impl agent_servers::AgentServer for GatedModelServer {
+        fn logo(&self) -> ui::IconName {
+            ui::IconName::ZedAgent
+        }
+
+        fn agent_id(&self) -> project::AgentId {
+            "modelled".into()
+        }
+
+        fn connect(
+            &self,
+            _delegate: agent_servers::AgentServerDelegate,
+            _project: Entity<Project>,
+            cx: &mut App,
+        ) -> gpui::Task<gpui::Result<Rc<dyn AgentConnection>>> {
+            let gate = self.gate.clone();
+            let connection = self.connection.clone();
+            cx.spawn(async move |_| {
+                gate.await?;
+                Ok(Rc::new(connection) as Rc<dyn AgentConnection>)
+            })
+        }
+
+        fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
+            self
+        }
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_checks_the_machine_again_before_sending_on_a_model(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        use futures::FutureExt as _;
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_local_panel, mut local_cx, _) = setup_panel_with_thread(cx).await;
+        local_cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut local_cx,
+        );
+        let (_remote_window, remote_panel, remote_client, _headless) =
+            open_remote_project(cx, server_cx).await;
+        local_cx.update(|window, _| window.activate_window());
+        let (open_gate, gate) = futures::channel::oneshot::channel();
+        remote_panel.update(cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                store.restart_connection(
+                    Agent::Custom {
+                        id: "modelled".into(),
+                    },
+                    Rc::new(GatedModelServer {
+                        connection: StubAgentConnection::new().with_model_option(&["big", "small"]),
+                        gate: gate.shared(),
+                    }),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let machine =
+            remote_client.read_with(cx, |client, _| client.connection_options().display_name());
+        let request = json!({ "project": "/project", "host": machine, "agent": "modelled",
+            "model": "small", "text": "go" });
+        let threads = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+        };
+        let before = threads(&mut local_cx);
+
+        // Disconnected after approval, while the agent is still starting.
+        let task = start_control_call("create_thread", request.clone(), &mut local_cx);
+        local_cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        remote_client.update(cx, |client, cx| client.force_server_not_running(cx));
+        open_gate.send(()).expect("the agent is still connecting");
+        local_cx.run_until_parked();
+        local_cx
+            .executor()
+            .advance_clock(Duration::from_millis(100));
+        local_cx.run_until_parked();
+        let error = format!("{:#}", task.await.unwrap_err());
+        assert!(error.contains("nothing was sent"), "{error}");
+        assert!(error.contains("no longer open"), "{error}");
+        assert_eq!(threads(&mut local_cx), before);
+
+        // Already disconnected when approved: no thread is even made.
+        let task = start_control_call("create_thread", request, &mut local_cx);
+        local_cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        let error = format!("{:#}", task.await.unwrap_err());
+        assert!(error.contains("no longer open"), "{error}");
+        assert!(!error.contains("nothing was sent"), "{error}");
+        assert_eq!(threads(&mut local_cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_a_session_allowed_to_claim_and_start_threads_asks_again_only_after_you_take_one_back(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let session = "0123456789abcdef0123456789abcdef";
+        let claim = json!({ "id": thread_id.clone(), "_client": "Claude", "_session": session });
+        let release = json!({ "id": thread_id.clone(), "_client": "Claude" });
+
+        let task = start_control_call("claim_thread", claim.clone(), &mut cx);
+        cx.run_until_parked();
+        answer_approval(Some(Approval::ForSession), &mut cx);
+        task.await.unwrap();
+        control_call("release_thread", release.clone(), &mut cx)
+            .await
+            .unwrap();
+
+        // The same session claims again, and starts a thread, without asking.
+        control_call("claim_thread", claim.clone(), &mut cx)
+            .await
+            .unwrap();
+        assert!(pending_approval(&mut cx).is_none());
+        assert_eq!(claim_holder(&thread_id, &mut cx).as_deref(), Some("Claude"));
+        control_call("release_thread", release.clone(), &mut cx)
+            .await
+            .unwrap();
+        let created = control_call(
+            "create_thread",
+            json!({ "project": "/project", "text": "go", "_client": "Claude", "_session": session }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["created"], true);
+        assert!(pending_approval(&mut cx).is_none());
+
+        // It does not cover anything else that program does.
+        let task = start_control_call(
+            "rename_thread",
+            json!({ "id": thread_id.clone(), "title": "x", "_client": "Claude", "_session": session }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "renaming still asks");
+        cx.simulate_prompt_answer("Deny");
+        task.await.unwrap_err();
+
+        // Taking a thread back means it must ask for that thread again.
+        control_call("claim_thread", claim.clone(), &mut cx)
+            .await
+            .unwrap();
+        cx.update(|_, cx| {
+            let thread_id = ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .find(|metadata| metadata.thread_id.to_key_string() == thread_id)
+                .map(|metadata| metadata.thread_id)
+                .expect("thread is saved");
+            crate::thread_control::claims::release(thread_id, None, cx);
+        });
+        let task = start_control_call("claim_thread", claim.clone(), &mut cx);
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut cx);
+        task.await.unwrap();
+        control_call("release_thread", release, &mut cx)
+            .await
+            .unwrap();
+        control_call("claim_thread", claim, &mut cx).await.unwrap();
+        assert!(
+            pending_approval(&mut cx).is_none(),
+            "approving it again covers it again"
+        );
+
+        // Another session of a program with the same name is asked.
+        let task = start_control_call(
+            "create_thread",
+            json!({ "project": "/project", "text": "go", "_client": "Claude", "_session": "fedcba9876543210fedcba9876543210" }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        answer_approval(None, &mut cx);
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("denied"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn test_a_call_waiting_for_your_answer_returns_and_a_retry_picks_it_up(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, _thread_id) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let long_message = format!("# Plan\n\n{}", "Do the next step. ".repeat(100));
+        let create =
+            json!({ "project": "/project", "text": long_message.clone(), "_client": "Claude" });
+        let threads_started_with_it = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .conversation_views()
+                    .into_iter()
+                    .filter(|view| {
+                        view.read(cx).root_thread(cx).is_some_and(|thread| {
+                            thread.read(cx).entries().iter().any(|entry| {
+                                matches!(entry, acp_thread::AgentThreadEntry::UserMessage(message)
+                                    if message.content.to_markdown(cx).contains("Do the next step."))
+                            })
+                        })
+                    })
+                    .count()
+            })
+        };
+
+        let task = start_control_call("create_thread", create.clone(), &mut cx);
+        cx.run_until_parked();
+        let modal = pending_approval(&mut cx).expect("Zed is asking");
+        assert_eq!(
+            cx.update(|_, cx| modal.read(cx).message().map(str::to_string)),
+            Some(long_message.trim().to_string()),
+            "the whole message is shown"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(46));
+        cx.run_until_parked();
+        let waiting = task.await.unwrap();
+        assert_eq!(waiting["status"], "waiting_for_approval");
+        assert!(pending_approval(&mut cx).is_some(), "it is still asking");
+
+        // Calling again waits for the same answer instead of asking twice.
+        let task = start_control_call("create_thread", create.clone(), &mut cx);
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut cx);
+        let created = task.await.unwrap();
+        assert_eq!(created["created"], true);
+        assert!(pending_approval(&mut cx).is_none());
+        assert_eq!(threads_started_with_it(&mut cx), 1, "one thread");
+
+        // An answer that came after the caller gave up is kept for its retry.
+        let task = start_control_call("create_thread", create.clone(), &mut cx);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(46));
+        cx.run_until_parked();
+        assert_eq!(task.await.unwrap()["status"], "waiting_for_approval");
+        answer_approval(Some(Approval::Once), &mut cx);
+        let created_later = control_call("create_thread", create, &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(created_later["created"], true);
+        assert!(pending_approval(&mut cx).is_none());
+        assert_eq!(threads_started_with_it(&mut cx), 2);
+    }
+
+    /// Makes `modelled`, an external agent with these models, available to the panel.
+    fn connect_model_agent(
+        panel: &Entity<AgentPanel>,
+        models: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> StubAgentConnection {
+        let connection = StubAgentConnection::new().with_model_option(models);
+        panel.update(cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                store.restart_connection(
+                    Agent::Custom {
+                        id: "modelled".into(),
+                    },
+                    Rc::new(StubAgentServer::new(connection.clone())),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        connection
+    }
+
+    fn user_messages(panel: &Entity<AgentPanel>, id: &str, cx: &mut VisualTestContext) -> usize {
+        panel.read_with(cx, |panel, cx| {
+            panel
+                .conversation_views()
+                .into_iter()
+                .filter(|view| view.read(cx).thread_id.to_key_string() == id)
+                .filter_map(|view| view.read(cx).root_thread(cx))
+                .flat_map(|thread| {
+                    thread
+                        .read(cx)
+                        .entries()
+                        .iter()
+                        .filter(|entry| {
+                            matches!(entry, acp_thread::AgentThreadEntry::UserMessage(_))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .count()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_creates_and_changes_threads_on_a_chosen_model(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, native_id) = setup_panel_with_thread(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        connect_model_agent(&panel, &["big", "small", "broken"], &mut cx);
+
+        // A create that cannot have its model leaves no thread and sends nothing.
+        let threads = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+        };
+        let before = threads(&mut cx);
+        for (model, expected) in [("tiny", "big (BIG), small (SMALL)"), ("broken", "refused")] {
+            let error = control_call(
+                "create_thread",
+                json!({ "project": "/project", "agent": "modelled", "model": model, "text": "go" }),
+                &mut cx,
+            )
+            .await
+            .unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains(expected), "{error}");
+            assert!(error.contains("nothing was sent"), "{error}");
+            assert_eq!(threads(&mut cx), before);
+        }
+
+        let created = control_call(
+            "create_thread",
+            json!({ "project": "/project", "agent": "modelled", "model": "SMALL", "text": "go" }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(created["model"], "small");
+        let id = created["id"].as_str().expect("an id").to_string();
+        assert_eq!(user_messages(&panel, &id, &mut cx), 1);
+
+        // It is still running its first turn.
+        let change = json!({ "id": id.clone(), "model": "big", "_client": "Claude" });
+        let error = control_call("set_model", change.clone(), &mut cx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("busy"), "{error}");
+        control_call("cancel_turn", json!({ "id": id.clone() }), &mut cx)
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let changed = control_call("set_model", change.clone(), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(changed["model"], "big");
+        for (model, expected) in [("tiny", "not available"), ("broken", "refused")] {
+            let error = control_call(
+                "set_model",
+                json!({ "id": id.clone(), "model": model }),
+                &mut cx,
+            )
+            .await
+            .unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+        let read = control_call("get_thread", json!({ "id": id.clone() }), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(read["model"], "big", "failed changes keep the model");
+        assert_eq!(read["model_choices"][1]["value"], "small");
+        let listed = control_call("list_threads", json!({}), &mut cx)
+            .await
+            .unwrap();
+        assert!(
+            listed["threads"]
+                .as_array()
+                .expect("threads")
+                .iter()
+                .any(|thread| thread["id"] == id.as_str() && thread["model"] == "big")
+        );
+        let notices = panel.read_with(&cx, |panel, cx| {
+            panel
+                .conversation_views()
+                .into_iter()
+                .filter(|view| view.read(cx).thread_id.to_key_string() == id)
+                .filter_map(|view| view.read(cx).root_thread(cx))
+                .map(|thread| format!("{:?}", thread.read(cx).notices()))
+                .collect::<String>()
+        });
+        assert!(
+            notices.contains("Claude set this thread's model to BIG"),
+            "{notices}"
+        );
+
+        // Unclaimed, it asks. Claimed, only its holder may, without being asked.
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let task = start_control_call("set_model", change, &mut cx);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Deny");
+        task.await.unwrap_err();
+
+        let task = start_control_call(
+            "claim_thread",
+            json!({ "id": id.clone(), "_client": "Claude" }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut cx);
+        task.await.unwrap();
+        let by_holder = control_call(
+            "set_model",
+            json!({ "id": id.clone(), "model": "small", "_client": "Claude" }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_holder["model"], "small");
+        let error = control_call(
+            "set_model",
+            json!({ "id": id.clone(), "model": "big", "_client": "Other" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("being driven by Claude"),
+            "{error}"
+        );
+        assert!(!cx.has_pending_prompt());
+
+        // The thread of an agent with no model option.
+        let error = control_call(
+            "set_model",
+            json!({ "id": native_id, "model": "small" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("doesn't let Zed choose its model"),
+            "{error}"
+        );
+
+        // Zed's own agent: an unknown model is refused before you are asked.
+        let error = control_call(
+            "create_thread",
+            json!({ "project": "/project", "model": "no-such/model", "text": "go" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("The choices are"), "{error}");
+        assert!(pending_approval(&mut cx).is_none());
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_says_when_an_agent_has_no_model_option(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, _thread_id) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        panel.update(&mut cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                store.restart_connection(
+                    Agent::Custom {
+                        id: "modelled".into(),
+                    },
+                    Rc::new(StubAgentServer::new(StubAgentConnection::new())),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let error = control_call(
+            "create_thread",
+            json!({ "project": "/project", "agent": "modelled", "model": "small", "text": "go" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("doesn't let Zed choose its model"),
+            "{error}"
+        );
+        assert!(error.contains("nothing was sent"), "{error}");
     }
 
     #[gpui::test]

@@ -185,6 +185,7 @@ pub struct ThreadControlPermissions {
     pub send_message: ThreadControlPermission,
     pub create_thread: ThreadControlPermission,
     pub cancel_turn: ThreadControlPermission,
+    pub set_model: ThreadControlPermission,
     pub archive_thread: ThreadControlPermission,
     pub rename_thread: ThreadControlPermission,
     pub open_preview: ThreadControlPermission,
@@ -875,6 +876,7 @@ impl Settings for AgentSettings {
                     send_message: permissions.send_message.unwrap_or_default(),
                     create_thread: permissions.create_thread.unwrap_or_default(),
                     cancel_turn: permissions.cancel_turn.unwrap_or_default(),
+                    set_model: permissions.set_model.unwrap_or_default(),
                     archive_thread: permissions.archive_thread.unwrap_or_default(),
                     rename_thread: permissions.rename_thread.unwrap_or_default(),
                     open_preview: permissions

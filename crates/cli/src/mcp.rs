@@ -25,6 +25,9 @@ pub fn run() -> Result<()> {
         // What the client called itself when it said hello. Zed shows it when it
         // asks you to approve something and when a thread is being driven.
         let mut client: Option<String> = None;
+        // Lets Zed tell this bridge apart from any other program, whatever name
+        // the client gave, so you can allow it something for as long as it runs.
+        let session = uuid::Uuid::new_v4().simple().to_string();
         for line in stdin.lock().lines() {
             let line = line?;
             if line.trim().is_empty() {
@@ -33,7 +36,7 @@ pub fn run() -> Result<()> {
             let name = client.clone();
             let Some(response) = handle_line(
                 &line,
-                &|method, params| control_call(method, params, name.as_deref()),
+                &|method, params| control_call(method, params, name.as_deref(), &session),
                 &mut client,
             ) else {
                 continue;
@@ -229,7 +232,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "claim_thread",
-            "description": "Take over a Zed agent thread. Zed asks the person first, shows that you are driving it, and locks the thread's own message box so you do not both write to the same session. The result includes where the thread stands (as get_handoff does), so you can carry on the work yourself, or you can drive its agent with send_message. Each message you send keeps the claim alive for 10 minutes. Call release_thread when you are done.",
+            "description": "Take over a Zed agent thread. Zed asks the person first, shows that you are driving it, and locks the thread's own message box so you do not both write to the same session. The result includes where the thread stands (as get_handoff does), so you can carry on the work yourself, or you can drive its agent with send_message. Each message you send keeps the claim alive for 10 minutes. Call release_thread when you are done. If the result's status is waiting_for_approval, the person has not answered yet: call claim_thread again with the same arguments to keep waiting.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -268,16 +271,30 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "create_thread",
-            "description": "Start a new Zed agent thread in a project that is open in Zed, with a first message. The agent starts working on it, so Zed may ask the user to approve it.",
+            "description": "Start a new Zed agent thread in a project that is open in Zed, with a first message. The agent starts working on it, so Zed may ask the user to approve it. If the result's status is waiting_for_approval, the person has not answered yet: call create_thread again with the same arguments to keep waiting. That does not start a second thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": { "type": "string", "description": "A folder that is open in Zed, as listed by list_projects." },
                     "host": { "type": "string", "description": "The host the project is on, as listed by list_projects. Needed when the same folder is open on more than one host." },
                     "text": { "type": "string", "description": "The first message." },
+                    "model": { "type": "string", "description": "The model to run on, by its value or name. Zed's own agent takes provider/model-id; other agents take what get_thread lists in model_choices for one of their threads. An unavailable model is an error that lists the choices, and nothing is sent. Leave out for the agent's default." },
                     "agent": { "type": "string", "description": "The agent to use. The Zed agent when left out." },
                 },
                 "required": ["project", "text"],
+            },
+            "annotations": changes_a_thread,
+        }),
+        json!({
+            "name": "set_model",
+            "description": "Change the model of an open, idle Zed thread, from its next turn. It does not change the person's default model. The choices are in get_thread's model_choices. If the result's status is waiting_for_approval, call set_model again with the same arguments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "A thread id from list_threads." },
+                    "model": { "type": "string", "description": "A value or name from get_thread's model_choices." },
+                },
+                "required": ["id", "model"],
             },
             "annotations": changes_a_thread,
         }),
@@ -346,12 +363,14 @@ fn all_tools() -> Vec<Value> {
 }
 
 #[cfg(unix)]
-fn control_call(method: &str, params: Value, client: Option<&str>) -> Result<Value> {
+fn control_call(method: &str, params: Value, client: Option<&str>, session: &str) -> Result<Value> {
     call_control_server(
         &paths::data_dir().join("control.json"),
         method,
         params,
         client,
+        Some(session),
+        std::time::Duration::from_secs(60),
     )
 }
 
@@ -361,6 +380,8 @@ fn call_control_server(
     method: &str,
     params: Value,
     client: Option<&str>,
+    session: Option<&str>,
+    read_timeout: std::time::Duration,
 ) -> Result<Value> {
     use std::os::unix::net::UnixStream;
 
@@ -388,7 +409,7 @@ fn call_control_server(
             socket.display()
         )
     })?;
-    let timeout = Some(std::time::Duration::from_secs(60));
+    let timeout = Some(read_timeout);
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
 
@@ -396,10 +417,19 @@ fn call_control_server(
     writeln!(
         writer,
         "{}",
-        json!({ "token": token, "client": client, "method": method, "params": params })
+        json!({ "token": token, "client": client, "session": session, "method": method, "params": params })
     )?;
     let mut response = String::new();
-    std::io::BufReader::new(stream).read_line(&mut response)?;
+    std::io::BufReader::new(stream)
+        .read_line(&mut response)
+        .map_err(|error| match error.kind() {
+            // A read timeout shows up as "Resource temporarily unavailable" on macOS.
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => anyhow::anyhow!(
+                "Zed did not answer {method} within {} seconds",
+                timeout.map_or(0, |timeout| timeout.as_secs())
+            ),
+            _ => error.into(),
+        })?;
     let response: Value = serde_json::from_str(&response).context("Zed sent an invalid reply")?;
     if response["ok"] == true {
         Ok(response["result"].clone())
@@ -559,7 +589,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
@@ -681,7 +711,7 @@ mod tests {
                 .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             let response = if request["token"] == "secret" {
-                json!({ "ok": true, "result": { "echo": request["method"], "params": request["params"], "client": request["client"] } })
+                json!({ "ok": true, "result": { "echo": request["method"], "params": request["params"], "client": request["client"], "session": request["session"] } })
             } else {
                 json!({ "ok": false, "error": "invalid token" })
             };
@@ -693,11 +723,13 @@ mod tests {
             "list_threads",
             json!({ "limit": 2 }),
             Some("Claude"),
+            Some("session-id"),
+            std::time::Duration::from_secs(60),
         )
         .unwrap();
         assert_eq!(
             result,
-            json!({ "echo": "list_threads", "params": { "limit": 2 }, "client": "Claude" })
+            json!({ "echo": "list_threads", "params": { "limit": 2 }, "client": "Claude", "session": "session-id" })
         );
         server.join().unwrap();
     }
@@ -726,7 +758,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let discovery = directory.path().join("control.json");
         let socket = directory.path().join("s.sock");
-        let call = || call_control_server(&discovery, "list_threads", json!({}), None);
+        let read_timeout = std::time::Duration::from_secs(60);
+        let call = || {
+            call_control_server(
+                &discovery,
+                "list_threads",
+                json!({}),
+                None,
+                None,
+                read_timeout,
+            )
+        };
 
         std::fs::write(&discovery, "not json").unwrap();
         assert!(format!("{:#}", call().unwrap_err()).contains("control.json is not valid"));
@@ -762,6 +804,44 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn test_a_reply_past_the_read_timeout_says_zed_did_not_answer() {
+        use std::os::unix::net::UnixListener;
+
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("s.sock");
+        let discovery = directory.path().join("control.json");
+        std::fs::write(
+            &discovery,
+            json!({ "socket": socket, "token": "t", "pid": 1 }).to_string(),
+        )
+        .unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+            // Keeps the connection open past the client's read timeout, and never replies.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+
+        let error = call_control_server(
+            &discovery,
+            "list_threads",
+            json!({}),
+            None,
+            None,
+            std::time::Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Zed did not answer list_threads"),
+            "{error:#}"
+        );
+        server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_a_missing_control_file_says_how_to_turn_it_on() {
         let directory = tempfile::tempdir().unwrap();
         let error = call_control_server(
@@ -769,6 +849,8 @@ mod tests {
             "list_threads",
             json!({}),
             None,
+            None,
+            std::time::Duration::from_secs(60),
         )
         .unwrap_err();
         assert!(

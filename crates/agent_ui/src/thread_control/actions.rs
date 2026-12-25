@@ -1,21 +1,30 @@
 //! The things the control server can do to threads. Every one checks its
 //! permission first, and an `ask` permission waits for you in Zed.
 
+use super::approval::ApprovalRequest;
 use super::claims::{self, DEFAULT_CLAIM, MAX_CLAIM};
-use super::policy::{Capability, Policy, authorize, ensure_not_denied};
+use super::model;
+use super::policy::{
+    Approval, Capability, Policy, authorize, authorize_in_modal, ensure_not_denied,
+};
 use super::{find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt};
+use crate::agent_panel::CreateThreadOptions;
+use crate::conversation_view::ConversationView;
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;
 use agent_client_protocol::v2::schema as acp_v2;
+use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, Task, WeakEntity, WindowHandle};
-use project::AgentId;
-use remote::RemoteConnectionOptions;
+use project::{AgentId, agent_server_store::AllAgentServersSettings};
+use remote::{ConnectionState, RemoteConnectionOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use settings::Settings as _;
 use std::{collections::BTreeSet, path::Path, time::Duration};
 use workspace::MultiWorkspace;
+use workspace::Workspace;
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
 const OPEN_THREAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -29,6 +38,12 @@ pub(super) fn client_of(params: &Value) -> String {
         .as_str()
         .unwrap_or("an MCP client")
         .to_string()
+}
+
+/// The bridge process that sent the request, if it said. Unlike the client's
+/// name, another program cannot guess it.
+fn session_of(params: &Value) -> Option<&str> {
+    params["_session"].as_str()
 }
 
 /// A thread another program is driving must not be changed by a different one.
@@ -227,6 +242,8 @@ struct CreateThreadParams {
     host: Option<String>,
     /// The id of the agent to use; the Zed agent when left out.
     agent: Option<String>,
+    /// The model to run on; the agent's default when left out.
+    model: Option<String>,
 }
 
 /// A workspace with the project open, and the machine it is on. `panel` is
@@ -234,6 +251,7 @@ struct CreateThreadParams {
 struct OpenWorkspace {
     host: Option<RemoteConnectionOptions>,
     window: WindowHandle<MultiWorkspace>,
+    workspace: WeakEntity<Workspace>,
     panel: Option<WeakEntity<AgentPanel>>,
 }
 
@@ -246,8 +264,8 @@ fn open_workspaces(project: &Path, cx: &App) -> Vec<OpenWorkspace> {
         let Ok(multi_workspace) = window.read(cx) else {
             continue;
         };
-        for workspace in multi_workspace.workspaces() {
-            let workspace = workspace.read(cx);
+        for entity in multi_workspace.workspaces() {
+            let workspace = entity.read(cx);
             if !workspace
                 .root_paths(cx)
                 .iter()
@@ -263,7 +281,10 @@ fn open_workspaces(project: &Path, cx: &App) -> Vec<OpenWorkspace> {
             open.push(OpenWorkspace {
                 host,
                 window,
-                panel: workspace.panel::<AgentPanel>(cx).map(|panel| panel.downgrade()),
+                workspace: entity.downgrade(),
+                panel: workspace
+                    .panel::<AgentPanel>(cx)
+                    .map(|panel| panel.downgrade()),
             });
         }
     }
@@ -315,8 +336,41 @@ fn choose_host<T>(
     Ok(open.swap_remove(index))
 }
 
-pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
-    let params: CreateThreadParams = parse(params, "create_thread")?;
+/// The panel chosen before asking, if its workspace still has the folder on the
+/// machine the person was shown. It never looks for another one.
+fn still_open(chosen: &OpenWorkspace, project: &Path, cx: &App) -> Result<Entity<AgentPanel>> {
+    let panel = chosen.window.read(cx).ok().and_then(|multi_workspace| {
+        let workspace = multi_workspace
+            .workspaces()
+            .find(|workspace| workspace.entity_id() == chosen.workspace.entity_id())?
+            .read(cx);
+        let remote = workspace.project().read(cx);
+        let unchanged = workspace
+            .root_paths(cx)
+            .iter()
+            .any(|root| root.as_ref() == project)
+            && remote.remote_connection_identity(cx)
+                == chosen.host.as_ref().map(|host| host.identity())
+            && remote
+                .remote_connection_state(cx)
+                .is_none_or(|state| state == ConnectionState::Connected);
+        unchanged
+            .then(|| chosen.panel.as_ref()?.upgrade())
+            .flatten()
+    });
+    panel.with_context(|| {
+        format!(
+            "{} is no longer open and connected on {}, so no thread was started",
+            project.display(),
+            host_name(chosen.host.as_ref())
+        )
+    })
+}
+
+pub async fn create_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: CreateThreadParams = parse(raw.clone(), "create_thread")?;
+    let client = client_of(&raw);
+    let session = session_of(&raw);
     let text = check_text(&params.text, "the message")?;
     let project = std::path::PathBuf::from(&params.project);
     if !cx.update(|cx| Policy::current(cx).includes([project.as_path()])) {
@@ -329,65 +383,244 @@ pub async fn create_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
     ensure_not_denied(Capability::CreateThread, cx).await?;
     // Chosen before asking, so the thread starts on the machine the person approved.
     let open = cx.update(|cx| open_workspaces(&project, cx));
-    let OpenWorkspace {
-        host,
-        window,
-        panel,
-    } = choose_host(
-        &params.project,
-        params.host.as_deref(),
-        open,
-        |open| open.host.as_ref(),
-    )?;
-    let Some(panel) = panel else {
+    let chosen = choose_host(&params.project, params.host.as_deref(), open, |open| {
+        open.host.as_ref()
+    })?;
+    let machine = host_name(chosen.host.as_ref());
+    if chosen.panel.is_none() {
         bail!(
-            "{} is open on {}, but Zed has no agent panel for it there",
-            params.project,
-            host_name(host.as_ref())
+            "{} is open on {machine}, but Zed has no agent panel for it there",
+            params.project
         );
-    };
+    }
 
-    authorize(
-        Capability::CreateThread,
-        format!(
-            "Start a new thread in {} on {}{}:\n\n{}",
-            params.project,
-            host_name(host.as_ref()),
-            params
-                .agent
-                .as_deref()
-                .map(|agent| format!(" with the agent \"{agent}\""))
-                .unwrap_or_default(),
-            truncate_for_prompt(&text)
-        ),
-        cx,
-    )
-    .await?;
+    // Only Zed's own agent has its models known before a thread exists.
+    if let Some(requested) = &params.model
+        && params
+            .agent
+            .as_deref()
+            .is_none_or(|agent| Agent::from(AgentId::new(agent.to_string())) == Agent::NativeAgent)
+    {
+        cx.update(|cx| model::resolve(requested, &model::native_choices(cx)))?;
+    }
+    let model_line = cx.update(|cx| describe_model(&params, cx));
+
+    if !session.is_some_and(|session| cx.update(|cx| claims::session_is_approved(session, cx))) {
+        let approval = authorize_in_modal(
+            Capability::CreateThread,
+            ApprovalRequest {
+                headline: "Another program wants to start a Zed thread",
+                summary: format!(
+                    "{client} wants to start a new thread in {} on {machine}{}, with this first message. {model_line} Its agent starts working on it straight away.",
+                    params.project,
+                    params
+                        .agent
+                        .as_deref()
+                        .map(|agent| format!(" with the agent \"{agent}\""))
+                        .unwrap_or_default(),
+                ),
+                message: Some(text.clone()),
+                client: client.clone(),
+                offer_session: session.is_some(),
+            },
+            cx,
+        )
+        .await?;
+        if let Some(session) = session
+            && approval == Approval::ForSession
+        {
+            cx.update(|cx| claims::approve_session(session, cx));
+        }
+    }
 
     let agent = match params.agent {
         Some(agent) => Agent::from(AgentId::new(agent)),
         None => Agent::NativeAgent,
     };
+    if let Some(requested) = &params.model {
+        return create_thread_on_model(agent, &chosen, &project, text, requested, &client, cx)
+            .await;
+    }
 
+    let panel = cx.update(|cx| still_open(&chosen, &project, cx))?;
     let blocks = vec![acp_v2::ContentBlock::from(text.as_str())];
-    let thread_id = window
-        .update(cx, |_, window, cx| {
+    let thread_id = chosen.window.update(cx, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.start_thread_with_content(
+                agent,
+                AgentInitialContent::ContentBlock {
+                    blocks,
+                    auto_submit: true,
+                },
+                window,
+                cx,
+            )
+        })
+    })??;
+    Ok(json!({ "created": true, "id": thread_id.to_key_string() }))
+}
+
+/// What the approval prompt says about the model.
+fn describe_model(params: &CreateThreadParams, cx: &gpui::App) -> String {
+    let agent = params.agent.as_deref().map_or_else(
+        || Agent::NativeAgent,
+        |agent| Agent::from(AgentId::new(agent.to_string())),
+    );
+    let name = params.agent.as_deref().unwrap_or("Zed Agent");
+    if let Some(model) = &params.model {
+        return format!("Agent: {name}. Model: {model}.");
+    }
+    let default = if agent == Agent::NativeAgent {
+        AgentSettings::get_global(cx)
+            .default_model
+            .as_ref()
+            .map(|model| format!("{}/{}", model.provider.0, model.model))
+    } else {
+        AllAgentServersSettings::get_global(cx)
+            .get(name)
+            .and_then(|settings| settings.default_config_option("model"))
+            .map(|value| value.to_string())
+    };
+    match default {
+        Some(default) => format!("Agent: {name}. Model: its default, {default}."),
+        None => format!("Agent: {name}. Model: its default (Zed does not know which)."),
+    }
+}
+
+/// Starts a thread without a message, selects the model, and only then sends.
+/// If the model cannot be selected the thread is removed and nothing is sent.
+async fn create_thread_on_model(
+    agent: Agent,
+    chosen: &OpenWorkspace,
+    project: &Path,
+    text: String,
+    requested: &str,
+    client: &str,
+    cx: &mut AsyncApp,
+) -> Result<Value> {
+    let window = chosen.window;
+    let (panel, thread_id) = cx.update(|cx| -> Result<_> {
+        let panel = still_open(chosen, project, cx)?;
+        let thread_id = window.update(cx, |_, window, cx| {
             panel.update(cx, |panel, cx| {
-                panel.start_thread_with_content(
-                    agent,
-                    AgentInitialContent::ContentBlock {
-                        blocks,
-                        auto_submit: true,
+                panel.create_thread_with_options(
+                    CreateThreadOptions {
+                        agent: Some(agent),
+                        ..Default::default()
                     },
+                    AgentThreadSource::AgentPanel,
                     window,
                     cx,
                 )
             })
-        })
-        .flatten()
-        .flatten()
-        .with_context(|| format!("could not start a thread in {}", params.project))?;
-    Ok(json!({ "created": true, "id": thread_id.to_key_string() }))
+        })?;
+        Ok((panel, thread_id))
+    })?;
+
+    let sent: Result<String> = async {
+        let started = std::time::Instant::now();
+        let (conversation, thread_view) = loop {
+            let found = cx.update(|cx| {
+                let (_, view) = live_conversation_views(cx)
+                    .into_iter()
+                    .find(|(_, view)| view.read(cx).thread_id == thread_id)?;
+                let thread_view = view.read(cx).root_thread_view()?;
+                Some((view, thread_view))
+            });
+            if let Some(found) = found {
+                break found;
+            }
+            if started.elapsed() > OPEN_THREAD_TIMEOUT {
+                bail!("the agent did not start in time");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        };
+        let model = model::apply(&conversation, requested, client, cx).await?;
+        cx.update(|cx| still_open(chosen, project, cx))?;
+        window.update(cx, |_, window, cx| {
+            thread_view.update(cx, |view, cx| {
+                let contents = vec![acp_v2::ContentBlock::from(text.as_str())];
+                view.send_content(
+                    Task::ready(Ok(Some((contents, Vec::new())))),
+                    false,
+                    window,
+                    cx,
+                );
+            })
+        })?;
+        Ok(model)
+    }
+    .await;
+
+    match sent {
+        Ok(model) => {
+            Ok(json!({ "created": true, "id": thread_id.to_key_string(), "model": model }))
+        }
+        Err(error) => {
+            window.update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.remove_thread_without_activating_draft(thread_id, window, cx)
+                })
+            })?;
+            Err(error.context("no thread was started and nothing was sent"))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SetModelParams {
+    id: String,
+    model: String,
+}
+
+pub async fn set_model(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: SetModelParams = parse(raw.clone(), "set_model")?;
+    let metadata = cx.update(|cx| find_thread_metadata(&params.id, cx))?;
+    ensure_not_driven_by_another(&metadata, &raw, cx)?;
+    let view = cx.update(|cx| idle_view(metadata.thread_id, cx))?;
+    let chosen = cx.update(|cx| model::resolve(&params.model, &model::choices(&view, cx)?))?;
+
+    let client = client_of(&raw);
+    if holds_claim(&metadata, &raw, cx) {
+        ensure_not_denied(Capability::SetModel, cx).await?;
+    } else {
+        authorize(
+            Capability::SetModel,
+            format!(
+                "{client} wants to change the model of \"{}\" to {}",
+                metadata.display_title(),
+                chosen.name
+            ),
+            cx,
+        )
+        .await?;
+    }
+
+    // It may have started running while you were deciding.
+    let view = cx.update(|cx| idle_view(metadata.thread_id, cx))?;
+    let model = model::apply(&view, &chosen.value, &client, cx).await?;
+    if holds_claim(&metadata, &raw, cx) {
+        cx.update(|cx| claims::claim(metadata.thread_id, &client, DEFAULT_CLAIM, cx))?;
+    }
+    Ok(json!({ "id": params.id, "model": model }))
+}
+
+fn idle_view(thread_id: ThreadId, cx: &gpui::App) -> Result<Entity<ConversationView>> {
+    let view = live_conversation_views(cx)
+        .into_iter()
+        .map(|(_, view)| view)
+        .find(|view| view.read(cx).thread_id == thread_id)
+        .context("the thread is not open in Zed, so its model cannot be changed")?;
+    let thread = view
+        .read(cx)
+        .root_thread(cx)
+        .context("the thread is still opening")?;
+    if thread.read(cx).status() != ThreadStatus::Idle {
+        bail!("the thread is busy; wait for it to finish or cancel it first");
+    }
+    Ok(view)
 }
 
 #[derive(Deserialize)]
@@ -521,18 +754,38 @@ pub async fn claim_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     }
     ensure_not_driven_by_another(&metadata, &raw, cx)?;
 
-    if !holds_claim(&metadata, &raw, cx) {
-        authorize(
+    let session = session_of(&raw);
+    let session_approved = session.is_some_and(|session| {
+        cx.update(|cx| claims::session_may_claim(session, metadata.thread_id, cx))
+    });
+    if holds_claim(&metadata, &raw, cx) || session_approved {
+        ensure_not_denied(Capability::ClaimThread, cx).await?;
+    } else {
+        let approval = authorize_in_modal(
             Capability::ClaimThread,
-            format!(
-                "Let {client} take over \"{}\" ({}).\n\nIt will be the one sending this thread messages, and the thread's own message box is locked until it hands the thread back, you take it back, or {} minutes pass.",
-                metadata.display_title(),
-                describe_folders(&metadata),
-                duration.as_secs() / 60
-            ),
+            ApprovalRequest {
+                headline: "Another program wants to take over a Zed thread",
+                summary: format!(
+                    "{client} wants to take over \"{}\" ({}). It will be the one sending this thread messages, and the thread's own message box is locked until it hands the thread back, you take it back, or {} minutes pass.",
+                    metadata.display_title(),
+                    describe_folders(&metadata),
+                    duration.as_secs() / 60
+                ),
+                message: None,
+                client: client.clone(),
+                offer_session: session.is_some(),
+            },
             cx,
         )
         .await?;
+        if let Some(session) = session {
+            cx.update(|cx| {
+                if approval == Approval::ForSession {
+                    claims::approve_session(session, cx);
+                }
+                claims::allow_thread_again(session, metadata.thread_id, cx);
+            });
+        }
     }
 
     // Open it first, so the lock and the banner show where you are looking.
@@ -718,14 +971,9 @@ mod tests {
         assert!(chosen.is_ok(), "one machine needs no host");
 
         let open = cx.update(|cx| open_workspaces(Path::new("/code/zed"), cx));
-        let error = choose_host(
-            "/code/zed",
-            Some("laptop"),
-            open,
-            |open| open.host.as_ref(),
-        )
-        .err()
-        .expect("no open window is on a host called laptop");
+        let error = choose_host("/code/zed", Some("laptop"), open, |open| open.host.as_ref())
+            .err()
+            .expect("no open window is on a host called laptop");
         assert!(
             error.to_string().contains("not open in Zed on laptop"),
             "{error}"

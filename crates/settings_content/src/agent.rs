@@ -197,6 +197,10 @@ pub struct ThreadControlPermissionsContent {
     ///
     /// Default: ask
     pub cancel_turn: Option<ThreadControlPermission>,
+    /// Change the model of an idle thread.
+    ///
+    /// Default: ask
+    pub set_model: Option<ThreadControlPermission>,
     /// Archive or restore a thread.
     ///
     /// Default: ask

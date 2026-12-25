@@ -474,6 +474,7 @@ struct ConfigOptions {
     config_options: Rc<RefCell<Vec<acp_v2::SessionConfigOption>>>,
     tx: Rc<RefCell<watch::Sender<()>>>,
     rx: watch::Receiver<()>,
+    applying_defaults: Rc<std::cell::Cell<bool>>,
 }
 
 impl ConfigOptions {
@@ -483,6 +484,7 @@ impl ConfigOptions {
             config_options,
             tx: Rc::new(RefCell::new(tx)),
             rx,
+            applying_defaults: Default::default(),
         }
     }
 }
