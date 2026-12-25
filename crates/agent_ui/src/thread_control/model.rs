@@ -210,3 +210,68 @@ pub fn report(thread_id: ThreadId, result: &mut Value, cx: &App) {
         None => json!(UNKNOWN),
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(value: &str, name: &str) -> Choice {
+        Choice {
+            value: value.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    fn choices() -> Vec<Choice> {
+        vec![
+            choice("anthropic/haiku", "Haiku"),
+            choice("anthropic/sonnet", "Sonnet"),
+            choice("openai/sonnet", "Sonnet"),
+            choice("Haiku", "Small"),
+        ]
+    }
+
+    #[test]
+    fn test_a_value_names_its_model_exactly() {
+        assert_eq!(
+            resolve("anthropic/sonnet", &choices()).unwrap(),
+            choice("anthropic/sonnet", "Sonnet")
+        );
+    }
+
+    #[test]
+    fn test_a_unique_name_names_its_model_in_any_case() {
+        assert_eq!(
+            resolve("HAIKU", &choices()).unwrap(),
+            choice("anthropic/haiku", "Haiku")
+        );
+    }
+
+    #[test]
+    fn test_a_value_wins_over_a_name_that_is_the_same_text() {
+        assert_eq!(
+            resolve("Haiku", &choices()).unwrap(),
+            choice("Haiku", "Small")
+        );
+    }
+
+    #[test]
+    fn test_an_ambiguous_name_is_refused_and_lists_the_choices() {
+        let error = resolve("sonnet", &choices()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("openai/sonnet (Sonnet)"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn test_an_unknown_model_is_refused_and_lists_the_choices() {
+        let error = resolve("gpt", &choices()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("anthropic/haiku (Haiku)"),
+            "{error:#}"
+        );
+        let error = resolve("gpt", &[]).unwrap_err();
+        assert!(format!("{error:#}").contains("none"), "{error:#}");
+    }
+}
