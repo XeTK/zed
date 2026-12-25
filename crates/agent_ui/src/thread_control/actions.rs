@@ -345,12 +345,12 @@ fn still_open(chosen: &OpenWorkspace, project: &Path, cx: &App) -> Result<Entity
             .find(|workspace| workspace.entity_id() == chosen.workspace.entity_id())?
             .read(cx);
         let remote = workspace.project().read(cx);
-        let identity = |host: Option<&RemoteConnectionOptions>| host.map(|host| host.identity());
         let unchanged = workspace
             .root_paths(cx)
             .iter()
             .any(|root| root.as_ref() == project)
-            && identity(remote.remote_connection_options(cx)) == identity(chosen.host.as_ref())
+            && remote.remote_connection_identity(cx)
+                == chosen.host.as_ref().map(|host| host.identity())
             && remote
                 .remote_connection_state(cx)
                 .is_none_or(|state| state == ConnectionState::Connected);

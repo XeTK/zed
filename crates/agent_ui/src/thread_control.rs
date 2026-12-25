@@ -322,12 +322,28 @@ struct PendingRequests(HashMap<String, PendingRequest>);
 
 impl Global for PendingRequests {}
 
+/// What makes two calls the same request: a program repeating itself may
+/// reorder its arguments, spell out an absent one as `null`, or respace its text.
+fn request_key(method: &str, params: &Value) -> String {
+    let arguments: std::collections::BTreeMap<_, _> = params
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(name, value)| match value.as_str() {
+            Some(text) if name == "text" => (name, Value::from(text.trim())),
+            _ => (name, value.clone()),
+        })
+        .collect();
+    format!("{method} {}", json!(arguments))
+}
+
 /// Runs a request that may ask you, but answers the caller within
 /// `WAIT_FOR_ANSWER` either way. A request still waiting for you keeps waiting,
 /// and the same call again picks it up instead of asking twice or doing it twice.
 async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Result<Value> {
     // The arguments include who is calling, so nobody else can pick up the answer.
-    let key = format!("{method} {params}");
+    let key = request_key(method, &params);
     let request = cx.update(|cx| {
         if let Some(request) = cx.default_global::<PendingRequests>().0.get(&key) {
             return request.clone();
@@ -1225,6 +1241,24 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn test_a_repeated_call_is_recognised_however_it_is_written() {
+        let key = |params| request_key("create_thread", &params);
+        let first = key(json!({ "project": "/p", "text": "go", "_client": "a" }));
+        assert_eq!(
+            first,
+            key(json!({ "_client": "a", "host": null, "text": " go\n", "project": "/p" }))
+        );
+        assert_ne!(
+            first,
+            key(json!({ "project": "/p", "text": "go", "_client": "b" }))
+        );
+        assert_ne!(
+            first,
+            key(json!({ "project": "/p", "text": "go", "host": "studio", "_client": "a" }))
+        );
     }
 
     #[gpui::test]
