@@ -342,7 +342,8 @@ async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Resu
                     let result = match method.as_str() {
                         "claim_thread" => actions::claim_thread(params, cx).await,
                         "set_model" => actions::set_model(params, cx).await,
-                        _ => actions::create_thread(params, cx).await,
+                        "create_thread" => actions::create_thread(params, cx).await,
+                        other => Err(anyhow!("{other:?} does not wait for an answer")),
                     };
                     result.map_err(|error| format!("{error:#}"))
                 }
@@ -1245,6 +1246,21 @@ mod tests {
         assert_ne!(
             first,
             key(json!({ "project": "/p", "text": "go", "host": "studio", "_client": "a" }))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_only_the_methods_that_may_ask_wait_for_an_answer(cx: &mut TestAppContext) {
+        init_test(cx);
+        let error = cx
+            .spawn(async move |cx| {
+                wait_for_answer("list_threads", json!({}), &mut cx.clone()).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("does not wait for an answer"),
+            "{error:#}"
         );
     }
 
