@@ -24,6 +24,19 @@ use crate::{Agent, AgentPanel, AgentThreadSource, OpenOverseer, StopOverseerChec
 
 pub const OVERSEER_AGENT_ID: &str = "Overseer";
 
+// The names in claude-acp's private `_meta.claudeCode` payload, as claude-agent-acp 0.119.2 sends
+// them (pinned in docs/fork/overseer.md). A newer adapter that renames one leaves the row stale.
+const CLAUDE_CODE_META: &str = "claudeCode";
+const TOOL_NAME: &str = "toolName";
+const TOOL_RESPONSE: &str = "toolResponse";
+const SCHEDULE_WAKEUP: &str = "ScheduleWakeup";
+const CRON_CREATE: &str = "CronCreate";
+const CRON_DELETE: &str = "CronDelete";
+const SCHEDULED_FOR: &str = "scheduledFor";
+const HUMAN_SCHEDULE: &str = "humanSchedule";
+const RECURRING: &str = "recurring";
+const JOB_ID: &str = "id";
+
 // Claude Code keeps a pending wake-up when a turn is cancelled, so only the agent can end its loop.
 const STOP_CHECKS_MESSAGE: &str = "Stop the repeating check: call ScheduleWakeup with stop set to true, and delete every job that CronList shows. Then say in one line that it has stopped.";
 
@@ -118,14 +131,15 @@ impl OverseerChecks {
         thread: WeakEntity<AcpThread>,
         cx: &mut Context<Self>,
     ) {
-        let Some(claude) = meta.get("claudeCode") else {
+        let Some(claude) = meta.get(CLAUDE_CODE_META) else {
             return;
         };
-        let response = &claude["toolResponse"];
-        match claude["toolName"].as_str() {
-            Some("ScheduleWakeup") => {
+        let response = &claude[TOOL_RESPONSE];
+        match claude[TOOL_NAME].as_str() {
+            Some(SCHEDULE_WAKEUP) => {
                 // Zero when the loop was stopped.
-                let Some(millis) = response["scheduledFor"].as_f64() else {
+                let Some(millis) = response[SCHEDULED_FOR].as_f64() else {
+                    log::warn!("{SCHEDULE_WAKEUP} result has no {SCHEDULED_FOR}");
                     return;
                 };
                 self.next_check = DateTime::from_timestamp_millis(millis as i64)
@@ -142,16 +156,18 @@ impl OverseerChecks {
                     })
                 });
             }
-            Some("CronCreate") if response["recurring"] == true => {
+            Some(CRON_CREATE) if response[RECURRING] == true => {
                 let (Some(id), Some(schedule)) =
-                    (response["id"].as_str(), response["humanSchedule"].as_str())
+                    (response[JOB_ID].as_str(), response[HUMAN_SCHEDULE].as_str())
                 else {
+                    log::warn!("{CRON_CREATE} result has no {JOB_ID} or {HUMAN_SCHEDULE}");
                     return;
                 };
                 self.recurring.insert(id.to_string(), schedule.to_string());
             }
-            Some("CronDelete") => {
-                let Some(id) = response["id"].as_str() else {
+            Some(CRON_DELETE) => {
+                let Some(id) = response[JOB_ID].as_str() else {
+                    log::warn!("{CRON_DELETE} result has no {JOB_ID}");
                     return;
                 };
                 self.recurring.remove(id);
