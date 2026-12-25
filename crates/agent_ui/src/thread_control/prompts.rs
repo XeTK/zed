@@ -11,7 +11,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    hash::{DefaultHasher, Hash as _, Hasher as _},
     sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -362,16 +361,25 @@ pub fn observe(cx: &mut App) {
     pending(cx);
 }
 
-/// Changes whenever a prompt appears, clears or changes.
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// Changes whenever a prompt appears, clears or changes. Clients keep it and send
+/// it back, so it is FNV-1a rather than `DefaultHasher`, whose output may change
+/// between Rust releases. Treat it as opaque.
 fn cursor_of(prompts: &[(Value, Instant)]) -> String {
-    let mut hasher = DefaultHasher::new();
+    let mut hash = FNV_OFFSET_BASIS;
     for (prompt, _) in prompts {
         // The thread's status is beside the point: it is not part of the prompt.
         for key in ["thread_id", "prompt_id", "action", "choices"] {
-            prompt[key].to_string().hash(&mut hasher);
+            // JSON never contains a raw NUL, so one ends each field unambiguously.
+            for byte in prompt[key].to_string().bytes().chain([0]) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(FNV_PRIME);
+            }
         }
     }
-    format!("{:016x}", hasher.finish())
+    format!("{hash:016x}")
 }
 
 #[derive(Default, Deserialize)]
@@ -448,6 +456,12 @@ mod tests {
         ] {
             assert_eq!(mask(text), text);
         }
+    }
+
+    #[test]
+    fn test_the_cursor_of_nothing_is_the_same_on_every_build() {
+        // The FNV-1a offset basis: clients store cursors, so this must not change.
+        assert_eq!(cursor_of(&[]), "cbf29ce484222325");
     }
 
     #[test]
