@@ -36,7 +36,7 @@ use std::{
     any::Any,
     cmp, fmt, mem,
     num::NonZeroUsize,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -3302,6 +3302,7 @@ impl Pane {
 
                             let entry_abs_path = pane.read(cx).entry_abs_path(entry, cx);
                             let reveal_path = entry_abs_path.clone();
+                            let system_open_path = entry_abs_path.clone();
                             let parent_abs_path = entry_abs_path
                                 .as_deref()
                                 .and_then(|abs_path| Some(abs_path.parent()?.to_path_buf()));
@@ -3331,6 +3332,14 @@ impl Pane {
                                 .project
                                 .upgrade()
                                 .is_some_and(|project| project.read(cx).is_remote());
+                            let default_app_entry = if is_remote {
+                                None
+                            } else {
+                                system_open_path.and_then(|path| {
+                                    let app = cx.default_app_for_path(&path);
+                                    Some((open_in_default_app_label(app.as_deref())?, path))
+                                })
+                            };
 
                             let entry_id = entry.to_proto();
 
@@ -3428,6 +3437,9 @@ impl Pane {
                                             }),
                                         )
                                     })
+                                })
+                                .when_some(default_app_entry, |menu, (label, path)| {
+                                    menu.entry(label, None, move |_, cx| cx.open_with_system(&path))
                                 })
                                 .map(pin_tab_entries)
                                 .when(visible_in_project_panel, |menu| {
@@ -5110,6 +5122,22 @@ impl Render for DraggedTab {
     }
 }
 
+/// The label for opening a file in its default app, or `None` if that app is Zed.
+fn open_in_default_app_label(app: Option<&Path>) -> Option<SharedString> {
+    let Some(name) = app.and_then(|app| app.file_stem()) else {
+        // Only macOS reports the app. There, no app means nothing can open the file, so hide the
+        // entry. Elsewhere the platform opens the file without naming an app, so show it.
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        return Some("Open in Default App".into());
+    };
+    let name = name.to_string_lossy();
+    // Every release channel counts as Zed, e.g. `Zed.app` and `Zed Preview.app`.
+    let is_zed = name == "Zed" || name.starts_with("Zed ");
+    (!is_zed).then(|| format!("Open in {name}").into())
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
@@ -5185,6 +5213,25 @@ mod tests {
             }
             is_dragged_tab
         }
+    }
+
+    #[test]
+    fn test_open_in_default_app_label() {
+        let label = |app: &str| open_in_default_app_label(Some(Path::new(app)));
+        assert_eq!(
+            label("/Applications/Google Chrome.app").as_deref(),
+            Some("Open in Google Chrome")
+        );
+        assert_eq!(label("/Applications/Zed.app"), None);
+        assert_eq!(label("/Applications/Zed Preview.app"), None);
+        assert!(label("/Applications/Zedly.app").is_some());
+        // Only macOS reports the app, so a missing one hides the entry there alone.
+        let without_app = if cfg!(target_os = "macos") {
+            None
+        } else {
+            Some("Open in Default App")
+        };
+        assert_eq!(open_in_default_app_label(None).as_deref(), without_app);
     }
 
     #[gpui::test]

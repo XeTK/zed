@@ -133,6 +133,9 @@ impl<'a> RenderContext<'a> {
             return placeholder(format!("Waiting for component {id:?}"), cx);
         };
         let Some(render) = self.catalog.get(&spec.component) else {
+            if surface.unknown_components_reported {
+                return self.render_unknown(spec, window, cx);
+            }
             self.report(ProtocolError::new(
                 ErrorCode::UnknownComponent,
                 format!("{} {id:?} is not supported yet", spec.component),
@@ -143,6 +146,32 @@ impl<'a> RenderContext<'a> {
         let element = render(spec, self, window, cx);
         self.ancestors.pop();
         element
+    }
+
+    /// A warning naming the component, then whatever the component held. The surface's
+    /// generator has reported the unknown component already.
+    fn render_unknown(
+        &mut self,
+        spec: &ComponentSpec,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        self.ancestors.push(spec.id.clone());
+        let children = self.children(spec, "children", window, cx);
+        self.ancestors.pop();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(placeholder_in(
+                format!("Unknown component {}", spec.component),
+                Color::Warning,
+                cx,
+            ))
+            .when(!children.is_empty(), |element| {
+                element.child(div().flex().flex_col().gap_3().pl_4().children(children))
+            })
+            .into_any_element()
     }
 
     /// Renders the single child whose ID is in `prop` (a `ComponentId`).
@@ -340,13 +369,17 @@ impl<'a> RenderContext<'a> {
 
 /// The dashed box shown in place of a component that can't be rendered.
 pub fn placeholder(label: impl Into<SharedString>, cx: &App) -> AnyElement {
+    placeholder_in(label, Color::Muted, cx)
+}
+
+fn placeholder_in(label: impl Into<SharedString>, color: Color, cx: &App) -> AnyElement {
     div()
         .p_2()
         .rounded_sm()
         .border_1()
         .border_dashed()
         .border_color(cx.theme().colors().border)
-        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+        .child(Label::new(label).size(LabelSize::Small).color(color))
         .into_any_element()
 }
 
@@ -484,6 +517,48 @@ mod tests {
         let errors = render_errors(&surface, &test_catalog(), cx);
         assert_eq!(codes(&errors), vec![ErrorCode::UnknownComponent]);
         assert_eq!(errors[0].surface_id.as_deref(), Some("test"));
+    }
+
+    #[gpui::test]
+    fn scenario_an_unknown_component_in_an_oui_report_renders_a_warning_and_its_children(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let mut surface = surface_with(
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["a", "m", "c"]}),
+                json!({"id": "a", "component": "Text", "text": "before"}),
+                json!({"id": "m", "component": "Mystery", "children": ["b", "inner"]}),
+                json!({"id": "b", "component": "Text", "text": "held"}),
+                json!({"id": "inner", "component": "Other", "children": ["d"]}),
+                json!({"id": "d", "component": "Text", "text": "deep"}),
+                json!({"id": "c", "component": "Text", "text": "after"}),
+            ],
+            json!({}),
+        );
+        surface.unknown_components_reported = true;
+        let errors = render_errors(&surface, &echo_catalog(), cx);
+        assert_eq!(
+            rendered_texts(&errors),
+            ["before", "held", "deep", "after"],
+            "nothing is reported twice, and every text renders"
+        );
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.code != ErrorCode::UnknownComponent)
+        );
+
+        surface.unknown_components_reported = false;
+        let errors = render_errors(&surface, &echo_catalog(), cx);
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|error| error.code == ErrorCode::UnknownComponent)
+                .count(),
+            1,
+            "an A2UI surface still reports it, and stops at it"
+        );
     }
 
     #[gpui::test]

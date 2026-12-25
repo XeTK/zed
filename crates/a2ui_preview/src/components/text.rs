@@ -15,6 +15,7 @@ pub fn register(catalog: &mut Catalog) {
     catalog.register("Text", render_text);
     catalog.register("Title", render_title);
     catalog.register("Heading", render_heading);
+    catalog.register("InlineHeader", render_inline_header);
     catalog.register("Caption", render_caption);
     catalog.register("Label", render_label);
     catalog.register("Bold", render_bold);
@@ -281,6 +282,28 @@ pub fn render_heading(
         None => element,
     };
     element.into_any_element()
+}
+
+/// `Heading` under the argument names of the official OpenUI library's `InlineHeader`:
+/// `heading` for `text` and `description` for `subtitle`.
+fn heading_of_inline_header(spec: &ComponentSpec) -> ComponentSpec {
+    let mut heading = spec.clone();
+    heading.component = "Heading".to_string();
+    for (official, own) in [("heading", "text"), ("description", "subtitle")] {
+        if let Some(value) = heading.props.remove(official) {
+            heading.props.insert(own.to_string(), value);
+        }
+    }
+    heading
+}
+
+pub fn render_inline_header(
+    spec: &ComponentSpec,
+    context: &mut RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    render_heading(&heading_of_inline_header(spec), context, window, cx)
 }
 
 /// <https://a2ui.open.bot/components/Caption>
@@ -593,6 +616,29 @@ mod tests {
             parse_heading_props,
         );
         assert_eq!(code_of(result), Some(ErrorCode::ParseError));
+    }
+
+    #[test]
+    fn scenario_an_inline_header_is_a_heading_with_the_official_argument_names() {
+        let inline_header = ComponentSpec::from_value(json!({
+            "id": "h", "component": "InlineHeader", "heading": "Runs", "description": "Last week"
+        }))
+        .expect("valid component");
+        let heading = heading_of_inline_header(&inline_header);
+        assert_eq!(heading.component, "Heading");
+        let surface = Surface::new("test");
+        let catalog = Catalog::new();
+        let mut context = RenderContext::new(&surface, &catalog);
+        let result = parse_heading_props(&heading, &mut context);
+        let errors = context.take_errors();
+        assert_eq!(
+            result,
+            Ok(HeadingProps {
+                text: "Runs".to_string(),
+                subtitle: Some("Last week".to_string()),
+            })
+        );
+        assert!(errors.is_empty());
     }
 
     #[test]

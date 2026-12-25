@@ -1117,6 +1117,13 @@ fn image_format_from_external_content(format: image::ImageFormat) -> Option<Imag
     }
 }
 
+pub(crate) fn is_image_path(path: &Path) -> bool {
+    is_raster_image_path(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
 pub(crate) fn load_external_image_from_path(path: &Path) -> Option<(Image, MentionUri)> {
     let content = std::fs::read(path).ok()?;
     let format = image::guess_format(&content)

@@ -38,6 +38,7 @@ use futures::{
 use gpui::{App, AsyncApp, Entity, Global, SharedString, Task};
 use net::async_net::{UnixListener, UnixStream};
 use policy::Policy;
+use remote::RemoteConnectionOptions;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::{Settings as _, ThreadControlMode};
@@ -433,6 +434,11 @@ fn workspaces(cx: &App) -> Vec<Entity<Workspace>> {
         .collect()
 }
 
+/// The name `create_thread` takes to say which machine a project is on.
+fn host_name(host: Option<&RemoteConnectionOptions>) -> String {
+    host.map_or_else(|| "local".to_string(), |host| host.display_name())
+}
+
 fn list_projects(cx: &App) -> Result<Value> {
     let policy = Policy::current(cx);
     let mut projects = Vec::new();
@@ -465,9 +471,10 @@ fn list_projects(cx: &App) -> Result<Value> {
                 None => "local",
                 Some(host) => host.connection_type(),
             };
+            let identity = key.host().map(|host| host.identity().into_owned());
             if paths.is_empty()
                 || !policy.includes(key.path_list().paths().iter().map(|p| p.as_path()))
-                || !seen.insert((paths.clone(), kind))
+                || !seen.insert((paths.clone(), identity))
             {
                 continue;
             }
@@ -478,6 +485,7 @@ fn list_projects(cx: &App) -> Result<Value> {
                     .unwrap_or_default(),
                 "paths": paths,
                 "kind": kind,
+                "host": host_name(key.host()),
             }));
         }
     }
@@ -569,6 +577,7 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
                 "created_at": metadata.created_at,
                 "updated_at": metadata.updated_at,
                 "last_interacted_at": metadata.interacted_at,
+                "host": host_name(metadata.remote_connection.as_ref()),
                 "folders": metadata
                     .folder_paths()
                     .paths()
@@ -1407,6 +1416,44 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("unknown method"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn test_list_projects_keeps_hosts_that_share_a_folder_apart(cx: &mut TestAppContext) {
+        crate::test_support::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/code/zed", json!({})).await;
+        let project = project::Project::test(fs, [std::path::Path::new("/code/zed")], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        window
+            .update(cx, |multi_workspace, _, _| {
+                for host in ["studio", "server"] {
+                    multi_workspace.test_add_project_group(workspace::ProjectGroup {
+                        key: project::ProjectGroupKey::new(
+                            Some(RemoteConnectionOptions::Ssh(remote::SshConnectionOptions {
+                                host: host.into(),
+                                ..Default::default()
+                            })),
+                            PathList::new(&[std::path::Path::new("/code/zed")]),
+                        ),
+                        workspaces: Vec::new(),
+                        expanded: true,
+                    });
+                }
+            })
+            .unwrap();
+
+        let listed = handle_request_in_test("list_projects", json!({}), cx)
+            .await
+            .unwrap();
+        let mut hosts: Vec<_> = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| project["host"].as_str().unwrap())
+            .collect();
+        hosts.sort();
+        assert_eq!(hosts, ["local", "server", "studio"]);
     }
 
     async fn handle_request_in_test(
