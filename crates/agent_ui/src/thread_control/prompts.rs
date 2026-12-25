@@ -371,7 +371,8 @@ const FNV_PRIME: u64 = 0x0100_0000_01b3;
 fn cursor_of(prompts: &[(Value, Instant)]) -> String {
     let mut hash = FNV_OFFSET_BASIS;
     for (prompt, _) in prompts {
-        // The thread's status is beside the point: it is not part of the prompt.
+        // Status is left out so the cursor changes only when the prompts the person
+        // must answer change.
         for key in ["thread_id", "prompt_id", "action", "choices"] {
             // JSON never contains a raw NUL, so one ends each field unambiguously.
             for byte in prompt[key].to_string().bytes().chain([0]) {
