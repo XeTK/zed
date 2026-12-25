@@ -296,7 +296,7 @@ fn pending(cx: &mut App) -> Vec<(Value, Instant)> {
             let thread = thread_view.read(cx).thread.read(cx);
             for prompt in thread_prompts(thread, cx) {
                 let key = format!("{}/{}", metadata.thread_id.to_key_string(), prompt.id);
-                if !seen.insert(key) {
+                if !seen.insert(key.clone()) {
                     continue;
                 }
                 let (action, truncated, masked) = presentable(&prompt.action);
@@ -317,7 +317,7 @@ fn pending(cx: &mut App) -> Vec<(Value, Instant)> {
                 if thread.parent_session_id().is_some() {
                     value["subagent"] = json!(thread.title().map(|title| mask(&title)));
                 }
-                found.push(value);
+                found.push((key, value));
             }
         }
     }
@@ -332,13 +332,8 @@ fn pending(cx: &mut App) -> Vec<(Value, Instant)> {
         registry.first_seen.retain(|id, _| seen.contains(id));
         let mut prompts: Vec<(Value, Instant)> = found
             .into_iter()
-            .map(|value| {
-                let id = format!(
-                    "{}/{}",
-                    value["thread_id"].as_str().unwrap_or_default(),
-                    value["prompt_id"].as_str().unwrap_or_default()
-                );
-                let since = *registry.first_seen.entry(id).or_insert(now);
+            .map(|(key, value)| {
+                let since = *registry.first_seen.entry(key).or_insert(now);
                 (value, since)
             })
             .collect();
