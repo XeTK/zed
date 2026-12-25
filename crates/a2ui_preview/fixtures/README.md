@@ -42,3 +42,9 @@ are described here.
 - `workflow.a2ui.jsonl`: one surface, `workflow`, with a `WorkflowGraph` bound to `/nodes`: a
   root with three children and one grandchild, one node in each status, and one node with an
   `action`. It renders with no errors.
+- `stack-root.oui`: an OpenUI report whose root is a `Stack`, as in the official OpenUI library:
+  a title, a row of stats, a row of a card and a bar chart, and a wrapping row of badges. It
+  renders with no errors.
+- `stack-unknown.oui`: the same kind of report with a `Carousel`, a component of the official
+  library that Zed lacks, holding two slides. The preview shows a warning for it with the
+  slides under it, and lists one `UNKNOWN_COMPONENT`.

@@ -17,6 +17,9 @@ pub struct Surface {
     pub catalog_id: Option<String>,
     pub components: HashMap<String, ComponentSpec>,
     pub data_model: DataModel,
+    /// Set by a generator that has already reported every unknown component, so rendering one
+    /// shows a warning in its place without reporting it a second time.
+    pub unknown_components_reported: bool,
 }
 
 impl Surface {

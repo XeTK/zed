@@ -105,6 +105,11 @@ impl ApprovalModal {
     }
 
     #[cfg(test)]
+    pub(crate) fn summary(&self) -> &str {
+        &self.request.summary
+    }
+
+    #[cfg(test)]
     pub(crate) fn message(&self) -> Option<&str> {
         self.request.message.as_deref()
     }
@@ -179,7 +184,7 @@ impl Render for ApprovalModal {
                         modal.section(
                             Section::new().child(
                                 Label::new(format!(
-                                    "Allow for This Session lets {} take over and start threads without asking until it stops or Zed restarts. It still asks for anything else, and for a thread you take back.",
+                                    "Allow for This Session lets {} take over any thread and start new ones, in any project and on any machine, without asking until it stops or Zed restarts. It still asks for anything else, and for a thread you take back.",
                                     self.request.client
                                 ))
                                 .size(LabelSize::Small)

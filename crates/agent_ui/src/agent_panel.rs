@@ -13416,6 +13416,189 @@ mod tests {
         assert_eq!(claim_holder(&thread_id, &mut cx).as_deref(), Some("Claude"));
     }
 
+    /// Opens `/project` on a mock remote host, in a window of its own.
+    async fn open_remote_project(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<MultiWorkspace>,
+        Entity<AgentPanel>,
+        Entity<remote::RemoteClient>,
+        Entity<remote_server::HeadlessProject>,
+    ) {
+        cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let server_fs = FakeFs::new(server_cx.executor());
+        server_fs
+            .insert_tree("/project", json!({ "file.txt": "" }))
+            .await;
+        let (options, server_session, _) = remote::RemoteClient::fake_server(cx, server_cx);
+        server_cx.update(remote_server::HeadlessProject::init);
+        let executor = server_cx.executor();
+        let headless = server_cx.new(|cx| {
+            remote_server::HeadlessProject::new(
+                remote_server::HeadlessAppState {
+                    session: server_session.clone(),
+                    fs: server_fs.clone(),
+                    http_client: Arc::new(http_client::BlockedHttpClient),
+                    managed_resources: remote_server::HeadlessProject::create_managed_resources(
+                        server_session,
+                        cx,
+                    ),
+                    languages: Arc::new(language::LanguageRegistry::new(executor.clone())),
+                    extension_host_proxy: Arc::new(extension::ExtensionHostProxy::new()),
+                    startup_time: Instant::now(),
+                },
+                false,
+                cx,
+            )
+        });
+
+        let client = remote::RemoteClient::connect_mock(options, cx).await;
+        let project = cx.update(|cx| {
+            let project_client = client::Client::new(
+                Arc::new(clock::FakeSystemClock::new()),
+                http_client::FakeHttpClient::with_404_response(),
+                cx,
+            );
+            let user_store = cx.new(|cx| client::UserStore::new(project_client.clone(), cx));
+            Project::remote(
+                client.clone(),
+                project_client,
+                cx.new(|_| managed_resources::ManagedResourceStore::default()),
+                user_store,
+                Arc::new(language::LanguageRegistry::test(
+                    cx.background_executor().clone(),
+                )),
+                <dyn fs::Fs>::global(cx),
+                false,
+                cx,
+            )
+        });
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(Path::new("/project"), true, cx)
+            })
+            .await
+            .expect("the remote folder opens");
+
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let panel = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+                    workspace.add_panel(panel.clone(), window, cx);
+                    panel
+                })
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        (window, panel, client, headless)
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_starts_a_thread_only_on_the_machine_it_named(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (local_panel, mut local_cx, _) = setup_panel_with_thread(cx).await;
+        local_cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut local_cx,
+        );
+        let (remote_window, remote_panel, remote_client, _headless) =
+            open_remote_project(cx, server_cx).await;
+        local_cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let machine =
+            remote_client.read_with(cx, |client, _| client.connection_options().display_name());
+        let started_on = |panel: &Entity<AgentPanel>, id: &str, cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .conversation_views()
+                    .into_iter()
+                    .any(|view| view.read(cx).thread_id.to_key_string() == id)
+            })
+        };
+        let threads = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+        };
+        let create = |host: Option<&str>| {
+            json!({ "project": "/project", "host": host, "text": "go",
+                "_client": "Claude", "_session": "0123456789abcdef0123456789abcdef" })
+        };
+
+        for (host, chosen, other) in [
+            (machine.as_str(), &remote_panel, &local_panel),
+            ("local", &local_panel, &remote_panel),
+        ] {
+            let task = start_control_call("create_thread", create(Some(host)), &mut local_cx);
+            local_cx.run_until_parked();
+            let summary = pending_approval(&mut local_cx)
+                .expect("Zed is asking")
+                .read_with(&local_cx, |modal, _| modal.summary().to_string());
+            assert!(
+                summary.contains(&format!("/project on {host},")),
+                "{summary}"
+            );
+            answer_approval(Some(Approval::Once), &mut local_cx);
+            let created = task.await.unwrap();
+            let id = created["id"].as_str().expect("an id");
+            assert!(started_on(chosen, id, &mut local_cx), "started on {host}");
+            assert!(!started_on(other, id, &mut local_cx), "only on {host}");
+        }
+
+        // A session approval covers any machine, but does not pick one.
+        let task = start_control_call("create_thread", create(Some("local")), &mut local_cx);
+        local_cx.run_until_parked();
+        answer_approval(Some(Approval::ForSession), &mut local_cx);
+        task.await.unwrap();
+        let before = threads(&mut local_cx);
+        let error = control_call("create_thread", create(None), &mut local_cx)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("more than one machine"),
+            "{error}"
+        );
+        assert_eq!(threads(&mut local_cx), before);
+        control_call("create_thread", create(Some(&machine)), &mut local_cx)
+            .await
+            .unwrap();
+        assert!(pending_approval(&mut local_cx).is_none());
+
+        // Another program has no session approval, so it is asked.
+        let ask = |host: &str| json!({ "project": "/project", "host": host, "text": "go" });
+        let before = threads(&mut local_cx);
+        let task = start_control_call("create_thread", ask(&machine), &mut local_cx);
+        local_cx.run_until_parked();
+        remote_client.update(cx, |client, cx| client.force_server_not_running(cx));
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("no longer open"), "{error}");
+        assert_eq!(threads(&mut local_cx), before, "nothing started anywhere");
+
+        // The window goes away while asking; the same folder is still open elsewhere.
+        let task = start_control_call("create_thread", ask(&machine), &mut local_cx);
+        local_cx.run_until_parked();
+        remote_window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        answer_approval(Some(Approval::Once), &mut local_cx);
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("no longer open"), "{error}");
+        assert_eq!(
+            threads(&mut local_cx),
+            before,
+            "no fallback to this machine"
+        );
+    }
+
     #[gpui::test]
     async fn test_a_session_allowed_to_claim_and_start_threads_asks_again_only_after_you_take_one_back(
         cx: &mut TestAppContext,

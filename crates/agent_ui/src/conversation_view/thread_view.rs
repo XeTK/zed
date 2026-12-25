@@ -9457,11 +9457,15 @@ impl ThreadView {
                     let markdown = markdown.as_ref().map(|markdown| markdown.read(cx));
                     let context_menu_link =
                         markdown.and_then(|markdown| markdown.context_menu_link().cloned());
-                    let has_link = context_menu_link.is_some();
+                    let context_menu_image =
+                        markdown.and_then(|markdown| markdown.context_menu_image().cloned());
                     let link_entries = context_menu_link
-                        .clone()
-                        .map(|url| link_menu_entries(url, &workspace, cx))
-                        .unwrap_or_default();
+                        .iter()
+                        .chain(&context_menu_image)
+                        .unique()
+                        .flat_map(|url| link_menu_entries(url.clone(), &workspace, cx))
+                        .collect::<Vec<_>>();
+                    let has_link_section = context_menu_link.is_some() || !link_entries.is_empty();
                     let selected_text = markdown
                         .and_then(|markdown| markdown.context_menu_selected_text().cloned());
                     let selected_markdown = markdown
@@ -9524,7 +9528,7 @@ impl ThreadView {
                             })
                         })
                         .extend(link_entries)
-                        .when(has_link, |menu| menu.separator())
+                        .when(has_link_section, |menu| menu.separator())
                         .when_some(selected_text, |menu, selected_text| {
                             menu.entry("Copy", Some(Box::new(markdown::Copy)), move |_, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -12712,6 +12716,26 @@ impl ThreadView {
         card_layout: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let menu_id = format!("agent-output-image-menu-{entry_ix}-{}", image.id);
+        let image = img(image)
+            .max_w_96()
+            .max_h_96()
+            .object_fit(ObjectFit::ScaleDown);
+        let image = if let Some(location) = &location {
+            let url = SharedString::from(location.path.to_string_lossy().into_owned());
+            let workspace = self.workspace.clone();
+            right_click_menu(menu_id)
+                .trigger(move |_, _, _| image)
+                .maybe_menu(move |window, cx| {
+                    let entries = link_menu_entries(url.clone(), &workspace, cx);
+                    (!entries.is_empty())
+                        .then(|| ContextMenu::build(window, cx, |menu, _, _| menu.extend(entries)))
+                })
+                .into_any_element()
+        } else {
+            image.into_any_element()
+        };
+
         v_flex()
             .debug_selector(|| "agent-output-image".into())
             .gap_2()
@@ -12736,12 +12760,7 @@ impl ThreadView {
                     ),
                 )
             })
-            .child(
-                img(image)
-                    .max_w_96()
-                    .max_h_96()
-                    .object_fit(ObjectFit::ScaleDown),
-            )
+            .child(image)
             .into_any_element()
     }
 
@@ -15942,7 +15961,7 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             path!("/project"),
-            json!({"my report.html": "<p>\n</p>", "main.rs": ""}),
+            json!({"my report.html": "<p>\n</p>", "chart.png": "", "main.rs": ""}),
         )
         .await;
         let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
@@ -16009,8 +16028,10 @@ mod tests {
             for (url, entry_count) in [
                 ("my report.html:2", 2),
                 ("`my report.html`", 2),
+                ("chart.png", 1),
                 ("main.rs", 0),
                 ("https://example.com/index.html", 0),
+                ("https://example.com/chart.png", 0),
             ] {
                 assert_eq!(
                     link_menu_entries(url.into(), &workspace_weak, cx).len(),

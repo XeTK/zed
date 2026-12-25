@@ -128,6 +128,8 @@ Set `agent.open_in_browser` to the file extensions that should open this way, or
 }
 ```
 
+Right-click a local image in a thread or in the message editor to reveal it in your file manager.
+
 ### Keeping the System Awake {#prevent-idle-sleep}
 
 While an agent thread is running, Zed asks the operating system not to idle-sleep, so long-running turns are not interrupted when you step away.
