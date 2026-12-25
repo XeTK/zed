@@ -468,8 +468,8 @@ mod tests {
 
     #[test]
     fn test_every_masking_pattern_compiles() {
-        // Forces the patterns to compile: a broken one panics here, not in a user's prompt.
-        assert!(!PATTERNS.is_empty());
+        // The patterns compile on first use, so a broken one panics here, not in a prompt.
+        mask("");
     }
 
     #[test]
