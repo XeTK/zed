@@ -112,7 +112,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace
             .register_action(|_, _: &OpenOverseer, window, cx| open_overseer(window, cx))
-            .register_action(|_, _: &StopOverseerChecks, _, cx| stop_checks(cx));
+            .register_action(|_, _: &StopOverseerChecks, window, cx| stop_checks(window, cx));
     })
     .detach();
 }
@@ -278,18 +278,33 @@ fn start_overseer(
 }
 
 /// Asks the overseer to end its repeating check. The sidebar keeps showing the check until the
-/// overseer's own tool call confirms that it is gone.
-pub fn stop_checks(cx: &mut App) {
+/// overseer's own tool call confirms that it is gone. An error from the send or its response is
+/// shown in the window, so a stop that never reached the overseer is not silent.
+pub fn stop_checks(window: &mut Window, cx: &mut App) {
     let Some(thread) = OverseerChecks::try_global(cx)
         .and_then(|checks| checks.read(cx).thread.as_ref()?.upgrade())
     else {
         return;
     };
+    let Some(window) = window.window_handle().downcast::<MultiWorkspace>() else {
+        return;
+    };
     let submission = thread.update(cx, |thread, cx| {
         thread.send(vec![STOP_CHECKS_MESSAGE.into()], cx)
     });
-    cx.spawn(async move |_| submission.response.await)
-        .detach_and_log_err(cx);
+    cx.spawn(async move |cx| {
+        let Err(error) = submission.response.await else {
+            return;
+        };
+        window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace
+                    .workspace()
+                    .update(cx, |workspace, cx| workspace.show_error(error, cx));
+            })
+            .log_err();
+    })
+    .detach();
 }
 
 /// The row pinned above the threads in the sidebar, once the overseer is set up in settings.
@@ -333,7 +348,7 @@ pub fn render_sidebar_row(cx: &App) -> Option<impl IntoElement> {
                                         cx,
                                     )
                                 })
-                                .on_click(|_, _, cx| stop_checks(cx)),
+                                .on_click(|_, window, cx| stop_checks(window, cx)),
                         ),
                 )
             }),
@@ -525,7 +540,7 @@ mod tests {
         let wakeup = json!({ "scheduledFor": soon.timestamp_millis() });
         run_tool(&overseer, panel, "a", "ScheduleWakeup", wakeup, cx);
 
-        cx.update(|_, cx| stop_checks(cx));
+        cx.update(|window, cx| stop_checks(window, cx));
         cx.run_until_parked();
         let transcript = panel.read_with(cx, |panel, cx| {
             panel
