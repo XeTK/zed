@@ -9,7 +9,7 @@ use acp_thread::{AcpThread, AcpThreadEvent, AgentThreadEntry};
 use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, ensure};
 use chrono::{DateTime, Local, Utc};
-use gpui::{App, AppContext as _, Context, Entity, Global, Task, TaskExt as _, WeakEntity, Window};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task, WeakEntity, Window};
 use project::{AgentId, agent_server_store::AllAgentServersSettings};
 use settings::Settings as _;
 use ui::{Tooltip, prelude::*};
@@ -62,6 +62,8 @@ pub struct OverseerChecks {
     next_check: Option<DateTime<Utc>>,
     /// Recurring cron jobs by id, described as Claude Code does ("Every 20 minutes").
     recurring: BTreeMap<String, String>,
+    /// Set when a scheduling result could not be read, so the row does not pass off stale state.
+    unreadable: bool,
     _forget_when_due: Option<Task<()>>,
 }
 
@@ -131,17 +133,33 @@ impl OverseerChecks {
         thread: WeakEntity<AcpThread>,
         cx: &mut Context<Self>,
     ) {
+        match self.apply_tool_result(meta, cx) {
+            Ok(false) => return,
+            Ok(true) => self.unreadable = false,
+            Err(error) => {
+                log::error!("could not read the overseer's scheduling result: {error:#}");
+                self.unreadable = true;
+            }
+        }
+        self.thread = Some(thread);
+        cx.notify();
+    }
+
+    /// Returns whether the result was one that changes the repeating check.
+    fn apply_tool_result(&mut self, meta: &acp::Meta, cx: &mut Context<Self>) -> Result<bool> {
         let Some(claude) = meta.get(CLAUDE_CODE_META) else {
-            return;
+            return Ok(false);
         };
-        let response = &claude[TOOL_RESPONSE];
+        // Updates for a call that has not finished carry no response yet.
+        let Some(response) = claude.get(TOOL_RESPONSE) else {
+            return Ok(false);
+        };
         match claude[TOOL_NAME].as_str() {
             Some(SCHEDULE_WAKEUP) => {
                 // Zero when the loop was stopped.
-                let Some(millis) = response[SCHEDULED_FOR].as_f64() else {
-                    log::warn!("{SCHEDULE_WAKEUP} result has no {SCHEDULED_FOR}");
-                    return;
-                };
+                let millis = response[SCHEDULED_FOR]
+                    .as_f64()
+                    .with_context(|| format!("{SCHEDULE_WAKEUP} result has no {SCHEDULED_FOR}"))?;
                 self.next_check = DateTime::from_timestamp_millis(millis as i64)
                     .filter(|next_check| *next_check > Utc::now());
                 self._forget_when_due = self.next_check.map(|next_check| {
@@ -152,7 +170,7 @@ impl OverseerChecks {
                             this.next_check = None;
                             cx.notify();
                         })
-                        .ok();
+                        .log_err();
                     })
                 });
             }
@@ -160,26 +178,26 @@ impl OverseerChecks {
                 let (Some(id), Some(schedule)) =
                     (response[JOB_ID].as_str(), response[HUMAN_SCHEDULE].as_str())
                 else {
-                    log::warn!("{CRON_CREATE} result has no {JOB_ID} or {HUMAN_SCHEDULE}");
-                    return;
+                    anyhow::bail!("{CRON_CREATE} result has no {JOB_ID} or {HUMAN_SCHEDULE}");
                 };
                 self.recurring.insert(id.to_string(), schedule.to_string());
             }
             Some(CRON_DELETE) => {
-                let Some(id) = response[JOB_ID].as_str() else {
-                    log::warn!("{CRON_DELETE} result has no {JOB_ID}");
-                    return;
-                };
+                let id = response[JOB_ID]
+                    .as_str()
+                    .with_context(|| format!("{CRON_DELETE} result has no {JOB_ID}"))?;
                 self.recurring.remove(id);
             }
-            _ => return,
+            _ => return Ok(false),
         }
-        self.thread = Some(thread);
-        cx.notify();
+        Ok(true)
     }
 
     /// When the next check is, or `None` when nothing is scheduled.
     fn describe(&self) -> Option<String> {
+        if self.unreadable {
+            return Some("Check status unknown".to_string());
+        }
         if let Some(next_check) = self.next_check {
             let next_check = next_check.with_timezone(&Local);
             return Some(format!("Next check {}", next_check.format("%H:%M")));
@@ -525,6 +543,23 @@ mod tests {
             json!({ "id": "d38c1a95" }),
             cx,
         );
+        assert_eq!(schedule(cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_an_unreadable_scheduling_result_shows_on_the_row(cx: &mut TestAppContext) {
+        let (workspaces, mut cx) = setup(&["/project"], cx).await;
+        let cx = &mut cx;
+        let panel = &workspaces[0].1;
+        let overseer = agent(OVERSEER_AGENT_ID);
+        open_thread_with_custom_connection(panel, overseer.clone(), cx);
+        send_message(panel, cx);
+
+        run_tool(&overseer, panel, "a", "ScheduleWakeup", json!({}), cx);
+        assert_eq!(schedule(cx).as_deref(), Some("Check status unknown"));
+
+        let wakeup = json!({ "scheduledFor": 0, "stopped": true });
+        run_tool(&overseer, panel, "b", "ScheduleWakeup", wakeup, cx);
         assert_eq!(schedule(cx), None);
     }
 
