@@ -11,8 +11,8 @@ use std::{cell::RefCell, path::Path};
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
     SandboxAuthorizationDetails, SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason,
-    SessionCost, SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState, ToolCallLocation,
-    decode_path_escapes,
+    SessionCost, SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState,
+    ToolCallLocation, decode_path_escapes,
 };
 use agent::{
     SandboxStatusKey, SandboxStatusRefresh, SkillLoadingIssue, SkillLoadingIssueKind,

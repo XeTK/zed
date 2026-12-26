@@ -99,12 +99,7 @@ fn open_tab(
     workspace: &Workspace,
     title: &SharedString,
     cx: &App,
-) -> Option<(
-    Entity<Pane>,
-    usize,
-    Entity<A2uiPreviewView>,
-    Entity<Buffer>,
-)> {
+) -> Option<(Entity<Pane>, usize, Entity<A2uiPreviewView>, Entity<Buffer>)> {
     let open = cx.try_global::<InlinePreviews>()?.0.get(title)?;
     let view = open.view.upgrade()?;
     let buffer = open.buffer.upgrade()?;

@@ -849,7 +849,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
-            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+            std::io::BufReader::new(&stream)
+                .read_line(&mut line)
+                .unwrap();
             // Keeps the connection open past the client's read timeout, and never replies.
             std::thread::sleep(std::time::Duration::from_millis(500));
         });

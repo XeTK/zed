@@ -15,7 +15,7 @@ use gpui::{
     div,
 };
 use serde_json::{Map, Value, json};
-use ui::prelude::*;
+use ui::{TintColor, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
 
 use crate::binding;
@@ -266,13 +266,7 @@ impl Signature {
                     if let Some(path) = value.get("@path").or_else(|| value.get("path"))
                         && let Some(path) = path.as_str()
                     {
-                        data.push(
-                            surface
-                                .data_model
-                                .get(path)
-                                .cloned()
-                                .unwrap_or(Value::Null),
-                        );
+                        data.push(surface.data_model.get(path).cloned().unwrap_or(Value::Null));
                     }
                 };
                 if INPUTS.contains(&spec.component.as_str()) {
@@ -424,7 +418,10 @@ fn options(spec: &ComponentSpec, context: &mut RenderContext) -> Vec<(String, Va
         .unwrap_or_default()
         .into_iter()
         .map(|option| {
-            let value = option.get("value").cloned().unwrap_or_else(|| option.clone());
+            let value = option
+                .get("value")
+                .cloned()
+                .unwrap_or_else(|| option.clone());
             let label = option.get("label").map_or_else(|| text(&value), text);
             (label, value)
         })
@@ -478,26 +475,29 @@ fn render_choice_picker(
     } else {
         Role::RadioButton
     };
-    let buttons = options.into_iter().enumerate().map(|(index, (text, value))| {
-        let is_selected = selected.contains(&value);
-        let set = input.setter();
-        let selected = selected.clone();
-        choice_button(input.id(index), text, is_selected, role, input.sent)
-            .full_width()
-            .on_click(move |_, _, cx| {
-                let mut next = if multiple {
-                    selected.clone()
-                } else {
-                    Vec::new()
-                };
-                if multiple && is_selected {
-                    next.retain(|chosen| *chosen != value);
-                } else {
-                    next.push(value.clone());
-                }
-                set(Value::Array(next), cx);
-            })
-    });
+    let buttons = options
+        .into_iter()
+        .enumerate()
+        .map(|(index, (text, value))| {
+            let is_selected = selected.contains(&value);
+            let set = input.setter();
+            let selected = selected.clone();
+            choice_button(input.id(index), text, is_selected, role, input.sent)
+                .full_width()
+                .on_click(move |_, _, cx| {
+                    let mut next = if multiple {
+                        selected.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    if multiple && is_selected {
+                        next.retain(|chosen| *chosen != value);
+                    } else {
+                        next.push(value.clone());
+                    }
+                    set(Value::Array(next), cx);
+                })
+        });
     let control = v_flex().gap_1().children(buttons);
     input.frame(label, control)
 }
@@ -514,18 +514,21 @@ fn render_button_group(
         return placeholder("ButtonGroup", cx);
     };
     input.record(input.value.clone().unwrap_or(Value::Null), cx);
-    let buttons = options.into_iter().enumerate().map(|(index, (text, value))| {
-        let is_selected = input.value.as_ref() == Some(&value);
-        let set = input.setter();
-        choice_button(
-            input.id(index),
-            text,
-            is_selected,
-            Role::RadioButton,
-            input.sent,
-        )
-        .on_click(move |_, _, cx| set(value.clone(), cx))
-    });
+    let buttons = options
+        .into_iter()
+        .enumerate()
+        .map(|(index, (text, value))| {
+            let is_selected = input.value.as_ref() == Some(&value);
+            let set = input.setter();
+            choice_button(
+                input.id(index),
+                text,
+                is_selected,
+                Role::RadioButton,
+                input.sent,
+            )
+            .on_click(move |_, _, cx| set(value.clone(), cx))
+        });
     let control = h_flex().flex_wrap().gap_1().children(buttons);
     input.frame(label, control)
 }
@@ -592,7 +595,12 @@ fn render_slider(
     let control = h_flex()
         .gap_2()
         .child(stepper("less", "−", "Decrease", (current - step).max(min)))
-        .child(Label::new(format!("{} of {}–{}", number(current), number(min), number(max))))
+        .child(Label::new(format!(
+            "{} of {}–{}",
+            number(current),
+            number(min),
+            number(max)
+        )))
         .child(stepper("more", "+", "Increase", (current + step).min(max)));
     input.frame(label, control)
 }
@@ -894,12 +902,13 @@ mod tests {
     #[test]
     fn dates_and_times_are_checked_against_their_format_and_range() {
         assert_eq!(date_time_error("", "YYYY-MM-DD", None, None), None);
-        assert_eq!(date_time_error("2026-12-26", "YYYY-MM-DD", None, None), None);
+        assert_eq!(
+            date_time_error("2026-12-26", "YYYY-MM-DD", None, None),
+            None
+        );
         assert!(date_time_error("26/12/2026", "YYYY-MM-DD", None, None).is_some());
         assert!(date_time_error("09:00", "HH:MM", Some("10:00"), None).is_some());
-        assert!(
-            date_time_error("2027-01-01", "YYYY-MM-DD", None, Some("2026-12-31")).is_some()
-        );
+        assert!(date_time_error("2027-01-01", "YYYY-MM-DD", None, Some("2026-12-31")).is_some());
     }
 
     #[test]

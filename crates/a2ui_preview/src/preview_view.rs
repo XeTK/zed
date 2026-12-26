@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Role, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Task, Window,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Role, Styled, Subscription, Task, Window,
 };
 use language::{Buffer, BufferEvent};
 use multi_buffer::MultiBuffer;
@@ -402,9 +402,7 @@ impl Render for A2uiPreviewView {
             .bg(cx.theme().colors().editor_background)
             // Tab and Shift-Tab move between the controls of a form.
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
-            .on_action(
-                cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)),
-            )
+            .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .children(status)
             .children(error_strip)
             .child(
