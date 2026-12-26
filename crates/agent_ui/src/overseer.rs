@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use acp_thread::{AcpThread, AcpThreadEvent, AgentThreadEntry};
+use acp_thread::{AcpThread, AcpThreadEvent, AgentThreadEntry, ToolCall, ToolCallStatus};
 use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, ensure};
 use chrono::{DateTime, Local, Utc};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, WeakEntity, Window};
 use project::{AgentId, agent_server_store::AllAgentServersSettings};
+use serde_json::Value;
 use settings::Settings as _;
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -18,9 +19,12 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::agent_panel::CreateThreadOptions;
 use crate::thread_control::live_conversation_views;
-use crate::thread_metadata_store::ThreadMetadataStore;
-use crate::workflow_graph_view::open_thread_in_its_window;
-use crate::{Agent, AgentPanel, AgentThreadSource, OpenOverseer, StopOverseerChecks};
+use crate::thread_lineage::{Driven, ThreadLineage};
+use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
+use crate::workflow_graph_view::{open_thread_in_its_window, show_overseer_graph};
+use crate::{
+    Agent, AgentPanel, AgentThreadSource, FollowOverseer, OpenOverseer, StopOverseerChecks,
+};
 
 pub const OVERSEER_AGENT_ID: &str = "Overseer";
 
@@ -65,6 +69,7 @@ pub struct OverseerChecks {
     /// Tools whose last result could not be read, so the row does not pass off stale state.
     unreadable: BTreeSet<String>,
     _forget_when_due: Option<Task<()>>,
+    driving: Option<ThreadId>,
 }
 
 pub fn init(cx: &mut App) {
@@ -84,8 +89,13 @@ pub fn init(cx: &mut App) {
             let Some(AgentThreadEntry::ToolCall(tool_call)) = entry else {
                 return;
             };
-            let (Some(meta), Some(checks)) = (&tool_call.meta, OverseerChecks::try_global(cx))
-            else {
+            let Some(checks) = OverseerChecks::try_global(cx) else {
+                return;
+            };
+            if let Some((target, driven)) = driven_by(tool_call) {
+                record_driven(thread.session_id(), target, driven, &checks, cx);
+            }
+            let Some(meta) = &tool_call.meta else {
                 return;
             };
             let thread = cx.weak_entity();
@@ -101,7 +111,10 @@ pub fn init(cx: &mut App) {
                         .as_ref()
                         .is_some_and(|t| t.upgrade().is_none())
                     {
-                        *checks = OverseerChecks::default();
+                        *checks = OverseerChecks {
+                            driving: checks.driving,
+                            ..Default::default()
+                        };
                         cx.notify();
                     }
                 });
@@ -119,7 +132,81 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// Which thread a finished thread-control call started, claimed or messaged. Reading a thread
+/// drives nothing.
+fn driven_by(call: &ToolCall) -> Option<(ThreadId, Driven)> {
+    if !matches!(call.status(), ToolCallStatus::Completed) {
+        return None;
+    }
+    // claude-acp names its tools in its own metadata.
+    let name = call
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("claudeCode")?.get("toolName")?.as_str())
+        .or(call.tool_name.as_deref())?;
+    let tool = name.strip_prefix("mcp__")?.rsplit("__").next()?;
+    let input = call.raw_input.as_ref()?;
+    let result = call.raw_output.as_ref().and_then(result_json);
+    // A call that is still waiting for your answer succeeds, having done nothing yet.
+    if result
+        .as_ref()
+        .is_some_and(|result| result["status"] == "waiting_for_approval")
+    {
+        return None;
+    }
+    let text = || input["text"].as_str().map(str::to_string);
+    let (id, driven) = match tool {
+        "create_thread" => (result?["id"].clone(), Driven::Started(text())),
+        "claim_thread" => (input["id"].clone(), Driven::Claimed),
+        "send_message" => (input["id"].clone(), Driven::Messaged(text())),
+        _ => return None,
+    };
+    Some((serde_json::from_value(id).ok()?, driven))
+}
+
+/// An MCP result arrives as text, either bare or in content blocks.
+fn result_json(output: &Value) -> Option<Value> {
+    let text = match output {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.iter().find_map(|block| block["text"].as_str())?,
+        _ => return Some(output.clone()),
+    };
+    serde_json::from_str(text).ok()
+}
+
+fn record_driven(
+    session_id: &acp::SessionId,
+    target: ThreadId,
+    driven: Driven,
+    checks: &Entity<OverseerChecks>,
+    cx: &mut Context<AcpThread>,
+) {
+    let Some(overseer) = ThreadMetadataStore::global(cx)
+        .read(cx)
+        .entry_by_session(session_id)
+        .map(|metadata| metadata.thread_id)
+    else {
+        return;
+    };
+    if let Some(lineage) = ThreadLineage::try_global(cx) {
+        lineage.update(cx, |lineage, cx| {
+            lineage.record_orchestrated(overseer, target, driven, cx)
+        });
+    }
+    checks.update(cx, |checks, cx| {
+        if checks.driving != Some(target) {
+            checks.driving = Some(target);
+            cx.notify();
+        }
+    });
+}
+
 impl OverseerChecks {
+    /// The thread the overseer acted on last.
+    pub(crate) fn driving(&self) -> Option<ThreadId> {
+        self.driving
+    }
+
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalOverseerChecks>()
             .map(|global| global.0.clone())
@@ -226,12 +313,7 @@ pub fn open_overseer(window: &mut Window, cx: &mut App) {
     };
     // Deferred because the window, and perhaps its workspace, is being updated right now.
     cx.defer(move |cx| {
-        let saved = ThreadMetadataStore::global(cx)
-            .read(cx)
-            .entries()
-            .filter(|metadata| is_overseer(&metadata.agent_id) && !metadata.archived)
-            .max_by_key(|metadata| metadata.interacted_at.unwrap_or(metadata.updated_at))
-            .map(|metadata| metadata.thread_id);
+        let saved = saved_overseer(cx);
         // A thread is only saved once its agent has connected, which can take a while.
         let existing = saved.or_else(|| {
             let overseer = overseer_agent();
@@ -242,7 +324,7 @@ pub fn open_overseer(window: &mut Window, cx: &mut App) {
                 .map(|view| view.thread_id)
         });
         if let Some(thread_id) = existing {
-            open_thread_in_its_window(thread_id, window, cx).log_err();
+            open_thread_in_its_window(thread_id, window, true, cx).log_err();
             return;
         }
         window
@@ -332,6 +414,16 @@ pub fn stop_checks(window: &mut Window, cx: &mut App) {
     .detach();
 }
 
+/// The overseer's saved thread, the one it used last if there are several.
+pub(crate) fn saved_overseer(cx: &App) -> Option<ThreadId> {
+    ThreadMetadataStore::global(cx)
+        .read(cx)
+        .entries()
+        .filter(|metadata| is_overseer(&metadata.agent_id) && !metadata.archived)
+        .max_by_key(|metadata| metadata.interacted_at.unwrap_or(metadata.updated_at))
+        .map(|metadata| metadata.thread_id)
+}
+
 /// The row pinned above the threads in the sidebar, once the overseer is set up in settings.
 pub fn render_sidebar_row(cx: &App) -> Option<impl IntoElement> {
     if !is_configured(cx) {
@@ -352,6 +444,27 @@ pub fn render_sidebar_row(cx: &App) -> Option<impl IntoElement> {
                     .tooltip(|_, cx| Tooltip::for_action("Open the Overseer", &OpenOverseer, cx))
                     .on_click(|_, window, cx| open_overseer(window, cx)),
             )
+            .child(div().flex_1())
+            .when(saved_overseer(cx).is_some(), |row| {
+                row.child(
+                    IconButton::new("follow-overseer", IconName::Crosshair)
+                        .icon_size(IconSize::Small)
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("Follow the Overseer", &FollowOverseer, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            if let Some(overseer) = saved_overseer(cx) {
+                                crate::follow_thread::start(overseer, window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    IconButton::new("show-overseer-workflow", IconName::GitGraph)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("Show What the Overseer Is Running"))
+                        .on_click(|_, window, cx| show_overseer_graph(window, cx)),
+                )
+            })
             .when_some(schedule, |row, schedule| {
                 row.child(
                     h_flex()
@@ -381,23 +494,24 @@ pub fn render_sidebar_row(cx: &App) -> Option<impl IntoElement> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_support::{
         active_session_id, active_thread_id, open_thread_with_connection,
         open_thread_with_custom_connection, send_message,
     };
+    use crate::workflow_graph_view::GraphKey;
     use acp_thread::StubAgentConnection;
     use agent_client_protocol::v1::schema as acp_v1;
     use agent_settings::AgentSettings;
     use fs::FakeFs;
     use gpui::{TestAppContext, VisualTestContext};
     use project::Project;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use settings::SettingsStore;
     use std::path::Path;
 
-    fn agent(id: &str) -> StubAgentConnection {
+    pub(crate) fn agent(id: &str) -> StubAgentConnection {
         let connection = StubAgentConnection::new()
             .with_agent_id(AgentId::new(id.to_string()))
             .with_supports_load_session(true);
@@ -408,11 +522,11 @@ mod tests {
         connection
     }
 
-    fn update(update: Value) -> acp_v1::SessionUpdate {
+    pub(crate) fn update(update: Value) -> acp_v1::SessionUpdate {
         serde_json::from_value(update).expect("a valid session update")
     }
 
-    async fn setup(
+    pub(crate) async fn setup(
         folders: &[&str],
         cx: &mut TestAppContext,
     ) -> (
@@ -424,6 +538,7 @@ mod tests {
             agent::ThreadStore::init_global(cx);
             language_model::LanguageModelRegistry::test(cx);
             ThreadMetadataStore::init_global(cx);
+            crate::thread_lineage::init(cx);
             init(cx);
         });
         let fs = FakeFs::new(cx.executor());
@@ -489,6 +604,116 @@ mod tests {
             cx.update(|_, cx| connection.send_update(session_id.clone(), update(value), cx));
         }
         cx.run_until_parked();
+    }
+
+    pub(crate) fn run_thread_tool(
+        connection: &StubAgentConnection,
+        panel: &Entity<AgentPanel>,
+        id: &str,
+        tool: &str,
+        input: Value,
+        output: Value,
+        cx: &mut VisualTestContext,
+    ) {
+        let session_id = active_session_id(panel, cx);
+        let meta = json!({ "claudeCode": { "toolName": format!("mcp__zed-a2ui__{tool}") } });
+        for value in [
+            json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": tool,
+                "status": "pending", "rawInput": input, "_meta": meta }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+                "rawOutput": [{ "type": "text", "text": output.to_string() }], "_meta": meta }),
+        ] {
+            cx.update(|_, cx| connection.send_update(session_id.clone(), update(value), cx));
+        }
+        cx.run_until_parked();
+    }
+
+    fn graph(cx: &mut VisualTestContext) -> Value {
+        cx.update(show_overseer_graph);
+        cx.run_until_parked();
+        let overseer = cx.update(|_, cx| saved_overseer(cx).expect("an overseer thread"));
+        let text = cx.update(|_, cx| {
+            crate::workflow_graph_view::open_graph_text(GraphKey::Workflow(overseer), cx)
+                .expect("the graph is open")
+        });
+        serde_json::from_str(text.trim()).expect("one JSON line")
+    }
+
+    #[gpui::test]
+    async fn test_the_graph_shows_what_the_overseer_drives(cx: &mut TestAppContext) {
+        let (workspaces, mut cx) = setup(&["/project"], cx).await;
+        let cx = &mut cx;
+        let panel = &workspaces[0].1;
+
+        let mut threads = Vec::new();
+        for _ in 0..3 {
+            open_thread_with_custom_connection(panel, agent("claude-acp"), cx);
+            send_message(panel, cx);
+            threads.push(active_thread_id(panel, cx).to_key_string());
+        }
+        let [started, existing, read] = threads.as_slice() else {
+            panic!("three threads");
+        };
+        let overseer = agent(OVERSEER_AGENT_ID);
+        open_thread_with_custom_connection(panel, overseer.clone(), cx);
+        send_message(panel, cx);
+
+        let done = json!({});
+        let input = json!({ "project": "/project", "text": "Fix it" });
+        let created = json!({ "created": true, "id": started });
+        run_thread_tool(&overseer, panel, "a", "create_thread", input, created, cx);
+        let input = json!({ "id": existing });
+        run_thread_tool(
+            &overseer,
+            panel,
+            "b",
+            "claim_thread",
+            input,
+            done.clone(),
+            cx,
+        );
+        let input = json!({ "id": existing, "text": "Run the\ntests" });
+        run_thread_tool(
+            &overseer,
+            panel,
+            "c",
+            "send_message",
+            input,
+            done.clone(),
+            cx,
+        );
+        let input = json!({ "id": read });
+        run_thread_tool(&overseer, panel, "d", "get_thread", input.clone(), done, cx);
+        let waiting = json!({ "status": "waiting_for_approval" });
+        run_thread_tool(&overseer, panel, "e", "claim_thread", input, waiting, cx);
+
+        let surface = graph(cx);
+        let nodes = surface["createSurface"]["dataModel"]["sections"][0]["nodes"]
+            .as_array()
+            .expect("nodes");
+        let ids: Vec<&str> = nodes
+            .iter()
+            .filter_map(|node| node["id"].as_str())
+            .collect();
+        assert_eq!(ids[1..], [started.as_str(), existing.as_str()]);
+        let sublabel = |index: usize| nodes[index]["sublabel"].as_str().unwrap_or_default();
+        assert!(
+            sublabel(1).starts_with("started \u{b7} "),
+            "{}",
+            sublabel(1)
+        );
+        assert!(
+            sublabel(2).starts_with("existing, claim ended \u{b7} "),
+            "{}",
+            sublabel(2)
+        );
+        let details = surface["createSurface"]["components"].to_string();
+        assert!(details.contains("claim ended (past)"), "{details}");
+        assert!(details.contains("last message: Run the tests"), "{details}");
+        cx.update(|_, cx| {
+            let driving = OverseerChecks::try_global(cx).and_then(|c| c.read(cx).driving());
+            assert_eq!(driving.map(|id| id.to_key_string()), Some(existing.clone()));
+        });
     }
 
     fn schedule(cx: &mut VisualTestContext) -> Option<String> {

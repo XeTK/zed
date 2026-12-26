@@ -13,6 +13,7 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+mod follow_thread;
 mod inline_assistant;
 mod inline_prompt_editor;
 mod mention_set;
@@ -451,6 +452,8 @@ actions!(
         OpenOverseer,
         /// Asks the overseer to stop its repeating check.
         StopOverseerChecks,
+        /// Follows the threads the overseer is driving, and the files they work on.
+        FollowOverseer,
         /// Copies the current thread to the clipboard as JSON for debugging.
         CopyThreadToClipboard,
         /// Loads a thread from the clipboard JSON for debugging.
@@ -819,6 +822,7 @@ pub fn init(
     thread_lineage::init(cx);
     workflow_graph_view::init(cx);
     overseer::init(cx);
+    follow_thread::init(cx);
     thread_control::init(cx);
     terminal_thread_metadata_store::init(cx);
 

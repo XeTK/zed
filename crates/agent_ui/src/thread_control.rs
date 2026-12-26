@@ -543,10 +543,19 @@ pub(crate) fn workflow(
     include: &dyn Fn(&ThreadMetadata) -> bool,
     cx: &App,
 ) -> Value {
+    let root = workflow_root(thread_id, include, cx);
+    json!({ "root": root.to_key_string(), "nodes": subtree(root, include, cx) })
+}
+
+/// The nodes of `root` and of every thread below it.
+pub(crate) fn subtree(
+    root: ThreadId,
+    include: &dyn Fn(&ThreadMetadata) -> bool,
+    cx: &App,
+) -> Vec<Value> {
     let store = ThreadMetadataStore::global(cx).read(cx);
     let visible = |id: ThreadId| store.entry(id).filter(|metadata| include(metadata));
     let lineage = ThreadLineage::try_global(cx);
-    let root = workflow_root(thread_id, include, cx);
 
     let statuses = live_statuses(cx);
     let models = live_models(cx);
@@ -586,7 +595,7 @@ pub(crate) fn workflow(
         children.sort_by_key(|child| store.entry(*child).and_then(|metadata| metadata.created_at));
         queue.extend(children.into_iter().map(|child| (child, Some(id))));
     }
-    json!({ "root": root.to_key_string(), "nodes": nodes })
+    nodes
 }
 
 /// Every workflow with a thread used since `since`, most recently used first,
