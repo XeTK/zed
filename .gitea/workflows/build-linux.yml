@@ -6,17 +6,20 @@
 # It runs only when started by hand or when a pull request changes this file,
 # because a release build of Zed is heavy.
 #
-# Where it runs: the `nixos-heavy` lane of the nixos-runner VM (8 cores, 16 GiB,
-# xetk-infra/nixos-runners). That runner is NixOS, so a binary built on the
-# host would point at /nix/store and not run on an ordinary distribution. The
-# job therefore runs in an Ubuntu 22.04 container, the same base upstream
-# builds its Linux releases on, so script/linux (apt) works unchanged and the
-# archive runs on Debian and Ubuntu.
+# Where it runs: the `nixos-heavy` lane of the NixOS runner VMs
+# (xetk-infra/nixos-runners). NixOS binaries point at /nix/store and would not
+# run on an ordinary distribution, so the build happens in an Ubuntu 22.04
+# container, the same base upstream builds its Linux releases on, and script/linux
+# (apt) works unchanged. The job container cannot be an Ubuntu image itself:
+# podman here refuses to copy the runner's files into an image where /var/run is
+# a symlink. So the job starts the Ubuntu container through the runner's podman
+# socket, copies the source in with `docker cp` and the bundle out. No bind
+# mounts: the job's paths do not exist on the host.
 #
-# Memory is the limit on that runner. The defaults below are the light
-# settings: fewer parallel compiles, no link-time optimisation, no debug info.
-# The job prints the peak memory it used, so the settings can be tuned from
-# real numbers. Release-quality settings are `light: false`.
+# Memory and disk are the limits. The defaults below are the light settings:
+# fewer parallel compiles, no link-time optimisation, no debug info. The job
+# prints the peak memory it used, so the settings can be tuned from real
+# numbers. Release-quality settings are `light: false`.
 name: build-linux
 
 on:
@@ -28,6 +31,12 @@ on:
       light:
         description: "Light settings: no LTO, no debug info (true or false)"
         default: "true"
+      memory:
+        description: "Memory limit for the build container"
+        default: "12g"
+      allow_blue:
+        description: "Allow the build on the blue-pve runner (true or false)"
+        default: "false"
   pull_request:
     branches: [main]
     paths:
@@ -48,60 +57,93 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  DEBIAN_FRONTEND: noninteractive
 
 jobs:
   build:
     runs-on: nixos-heavy
     timeout-minutes: 240
-    container:
-      image: catthehacker/ubuntu:act-22.04
     steps:
+      - name: Stay off the blue-pve runner unless asked
+        # Both NixOS runner VMs carry this label and a job goes to whichever is
+        # free. Blue-pve's runner has 12 GiB and about 30 GB of disk, and its
+        # host is short of memory, so a Zed build does not belong there.
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          ALLOW_BLUE: ${{ github.event.inputs.allow_blue || 'false' }}
+        run: |
+          echo "runner: ${RUNNER_NAME}"
+          case "${RUNNER_NAME}" in
+            *blue*)
+              if [ "${ALLOW_BLUE}" != "true" ]; then
+                echo "This job landed on the blue-pve runner. Re-run it to try the other runner." >&2
+                exit 1
+              fi
+              ;;
+          esac
+
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install system packages with the project's script
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends time
-          ./script/linux
-
-      - name: Use the pinned Rust toolchain
-        run: |
-          . "${HOME}/.cargo/env"
-          rustup toolchain install
-          rustup show
-          cargo --version
-
-      - name: Build and bundle zed, cli and remote_server
+      - name: Build in an Ubuntu 22.04 container
         env:
           CARGO_BUILD_JOBS: ${{ github.event.inputs.jobs || '6' }}
           LIGHT: ${{ github.event.inputs.light || 'true' }}
+          MEMORY: ${{ github.event.inputs.memory || '12g' }}
+          RUN_ID: ${{ github.run_id }}
         run: |
+          scratch="$(mktemp -d)"
+
+          cat > "${scratch}/inside.sh" <<'INSIDE'
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git time
+          cd /src
+          git config --global --add safe.directory /src
+          ./script/linux
           . "${HOME}/.cargo/env"
+          rustup toolchain install
+          cargo --version
           if [ "${LIGHT}" = "true" ]; then
             export CARGO_PROFILE_RELEASE_LTO=off
             export CARGO_PROFILE_RELEASE_DEBUG=0
           fi
+          export CARGO_INCREMENTAL=0
           free -m
           nproc
-          df -h .
-          # --skip-sentry: no symbol upload. `time -v` records peak memory.
-          /usr/bin/time -v ./script/bundle-linux --skip-sentry 2> >(tee build-time.txt >&2)
+          df -h /src
+          /usr/bin/time -v ./script/bundle-linux --skip-sentry 2> >(tee /tmp/build-time.txt >&2)
+          df -h /src
+          INSIDE
+
+          cat > "${scratch}/outside.sh" <<'OUTSIDE'
+          set -uo pipefail
+          name="zed-linux-build-${RUN_ID}"
+          trap 'docker rm -f "${name}" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "${name}" --memory "${MEMORY}" --memory-swap "${MEMORY}" \
+            ubuntu:22.04 sleep infinity || exit 1
+          docker exec "${name}" mkdir -p /src || exit 1
+          tar -c --exclude=./target -f - . | docker exec -i "${name}" tar -x -C /src || exit 1
+          status=0
+          docker exec -i -e CARGO_BUILD_JOBS -e LIGHT "${name}" bash -s < "${SCRATCH}/inside.sh" || status=$?
+          mkdir -p out
+          docker cp "${name}:/tmp/build-time.txt" out/build-time.txt || true
+          docker cp "${name}:/src/target/release/zed-linux-x86_64.tar.gz" out/ || true
+          docker cp "${name}:/src/target/zed-remote-server-linux-x86_64.gz" out/ || true
+          exit "${status}"
+          OUTSIDE
+
+          SCRATCH="${scratch}" nix shell nixpkgs#docker-client --command bash "${scratch}/outside.sh"
 
       - name: Report peak memory and sizes
         if: always()
         run: |
-          grep -E "Maximum resident set size|Elapsed \(wall clock\)" build-time.txt || true
-          ls -lh target/release/zed-linux-*.tar.gz target/zed-remote-server-linux-*.gz || true
-          df -h .
+          grep -E "Maximum resident set size|Elapsed \(wall clock\)" out/build-time.txt || true
+          ls -lh out || true
 
       - name: Keep the bundle
         uses: actions/upload-artifact@v4
         with:
           name: zed-linux-x86_64
-          path: |
-            target/release/zed-linux-*.tar.gz
-            target/zed-remote-server-linux-*.gz
-            build-time.txt
+          path: out/*
           retention-days: 14
