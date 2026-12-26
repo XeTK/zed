@@ -568,7 +568,14 @@ mod tests {
         let job = json!({ "id": "a1", "humanSchedule": "Every hour", "recurring": true });
         run_tool(&overseer, panel, "c", "CronCreate", job, cx);
         assert_eq!(schedule(cx).as_deref(), Some("Check status unknown"));
-        run_tool(&overseer, panel, "d", "CronDelete", json!({ "id": "a1" }), cx);
+        run_tool(
+            &overseer,
+            panel,
+            "d",
+            "CronDelete",
+            json!({ "id": "a1" }),
+            cx,
+        );
 
         let wakeup = json!({ "scheduledFor": 0, "stopped": true });
         run_tool(&overseer, panel, "b", "ScheduleWakeup", wakeup, cx);
