@@ -12788,6 +12788,7 @@ mod tests {
         use settings::{ThreadControlMode, ThreadControlPermission};
         let (_panel, mut cx) = setup_visible_panel(cx).await;
         cx.run_until_parked();
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
         set_thread_control(
             ThreadControlMode::ReadWrite,
             ThreadControlPermission::Allow,

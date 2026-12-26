@@ -231,9 +231,11 @@ async fn workspace_for_thread(
             if let Some(workspace) = multi_workspace.workspace_for_paths(paths, host, cx) {
                 return (Some((window, workspace)), None);
             }
-            if multi_workspace.project_groups(cx).iter().any(|group| {
-                group.key.host() == host && group.key.path_list() == main_paths
-            }) {
+            if multi_workspace
+                .project_groups(cx)
+                .iter()
+                .any(|group| group.key.host() == host && group.key.path_list() == main_paths)
+            {
                 listed.get_or_insert(window);
             }
         }
