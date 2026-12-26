@@ -71,7 +71,8 @@ jobs:
         env:
           ALLOW_SMALL: ${{ github.event.inputs.allow_small || 'false' }}
         run: |
-          memory_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+          # The job image has no awk or grep, so use bash alone.
+          read -r _ memory_kb _ < <(head -n 1 /proc/meminfo)
           echo "memory visible to the job: $((memory_kb / 1024)) MiB"
           if [ "${memory_kb}" -lt 14000000 ] && [ "${ALLOW_SMALL}" != "true" ]; then
             echo "This job landed on a runner with under 14 GiB. Re-run it to try the other runner." >&2
@@ -135,7 +136,9 @@ jobs:
       - name: Report peak memory and sizes
         if: always()
         run: |
-          grep -E "Maximum resident set size|Elapsed \(wall clock\)" out/build-time.txt || true
+          while IFS= read -r line; do
+            case "${line}" in *"Maximum resident set size"*|*"Elapsed (wall clock)"*) echo "${line}" ;; esac
+          done < out/build-time.txt || true
           ls -lh out || true
 
       - name: Keep the bundle
