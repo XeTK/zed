@@ -333,6 +333,46 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn what_the_overseer_did_is_merged_and_survives_a_restart(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (overseer, thread_id) = (ThreadId::new(), ThreadId::new());
+        let lineage = cx
+            .update(|cx| ThreadLineage::try_global(cx))
+            .expect("lineage is set");
+        for driven in [
+            Driven::Messaged(Some("first".into())),
+            Driven::Started(None),
+            Driven::Claimed,
+            Driven::Messaged(Some("second".into())),
+            Driven::Messaged(None),
+        ] {
+            lineage.update(cx, |lineage, cx| {
+                lineage.record_orchestrated(overseer, thread_id, driven, cx)
+            });
+            // Lets each save land before the next one is queued.
+            cx.run_until_parked();
+        }
+        lineage.update(cx, |lineage, cx| {
+            lineage.record_orchestrated(overseer, overseer, Driven::Claimed, cx)
+        });
+        cx.run_until_parked();
+
+        let reloaded = cx.new(|cx| ThreadLineage::new(open_db(cx), cx));
+        cx.run_until_parked();
+        let expected = vec![Orchestrated {
+            thread_id,
+            started: true,
+            claimed: true,
+            last_message: Some("second".into()),
+        }];
+        for lineage in [lineage, reloaded] {
+            lineage.read_with(cx, |lineage, _| {
+                assert_eq!(lineage.orchestrated(overseer), expected)
+            });
+        }
+    }
+
+    #[gpui::test]
     async fn scenario_create_thread_records_the_calling_thread_as_the_parent(
         cx: &mut TestAppContext,
     ) {
