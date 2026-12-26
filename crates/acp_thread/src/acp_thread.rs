@@ -6633,10 +6633,11 @@ impl AcpThread {
                 let delta = cost.amount - previous_amount;
                 if delta > 0.0
                     && !missing_baseline
-                    && let Some(AgentThreadEntry::AssistantMessage(message)) =
-                        self.entries.iter_mut().rev().find(|entry| {
-                            matches!(entry, AgentThreadEntry::AssistantMessage(_))
-                        })
+                    && let Some(AgentThreadEntry::AssistantMessage(message)) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find(|entry| matches!(entry, AgentThreadEntry::AssistantMessage(_)))
                 {
                     let accumulated = message.cost.as_ref().map_or(0.0, |cost| cost.amount);
                     message.cost = Some(SessionCost {
@@ -23939,8 +23940,7 @@ mod tests {
             thread
                 .handle_session_update(
                     acp_v1::SessionUpdate::UsageUpdate(
-                        acp_v1::UsageUpdate::new(5000, 10000)
-                            .cost(acp_v1::Cost::new(total, "USD")),
+                        acp_v1::UsageUpdate::new(5000, 10000).cost(acp_v1::Cost::new(total, "USD")),
                     ),
                     cx,
                 )
