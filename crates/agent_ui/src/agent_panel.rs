@@ -12745,8 +12745,22 @@ mod tests {
             Some("continue please"),
             "the message follows the history that was replayed: {user_messages:?}"
         );
+    }
 
-        // A thread whose project is not open cannot be opened.
+    #[gpui::test]
+    async fn scenario_a_thread_whose_project_is_not_open_cannot_be_resumed(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx) = setup_visible_panel(cx).await;
+        cx.run_until_parked();
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+
         let elsewhere = crate::thread_metadata_store::ThreadId::new();
         cx.update(|_, cx| {
             ThreadMetadataStore::global(cx).update(cx, |store, cx| {
@@ -12837,9 +12851,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn scenario_a_listed_project_is_loaded_in_the_background(
-        cx: &mut TestAppContext,
-    ) {
+    async fn scenario_a_listed_project_is_loaded_in_the_background(cx: &mut TestAppContext) {
         use settings::{ThreadControlMode, ThreadControlPermission};
         let (_panel, mut cx) = setup_visible_panel(cx).await;
         cx.run_until_parked();
