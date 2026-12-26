@@ -3092,9 +3092,15 @@
       },
       "Button": {
         "type": "object",
-        "description": "Shown as an inert chip in the preview",
+        "description": "Sends the person's answer to the agent that showed the form; variant 'primary' highlights it",
         "properties": {
           "label": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/$defs/ActionExpression"
+          },
+          "variant": {
             "type": "string"
           },
           "child": {
@@ -3274,20 +3280,20 @@
                 "$ref": "#/$defs/WorkflowGraph"
               }
             ]
-          },
-          "variant": {
-            "type": "string"
           }
         }
       },
       "ButtonGroup": {
         "type": "object",
-        "description": "Shown as an inert chip in the preview",
+        "description": "Buttons of which one can be chosen; options are strings or {label, value}",
         "properties": {
           "options": {
             "type": "array"
           },
           "label": {
+            "type": "string"
+          },
+          "value": {
             "type": "string"
           }
         },
@@ -3297,7 +3303,7 @@
       },
       "TextField": {
         "type": "object",
-        "description": "Shown as an inert chip with its placeholder under it",
+        "description": "Text input; variant is shortText, longText, number or obscured",
         "properties": {
           "label": {
             "type": "string"
@@ -3307,21 +3313,27 @@
           },
           "variant": {
             "type": "string"
+          },
+          "value": {
+            "type": "string"
           }
         }
       },
       "CheckBox": {
         "type": "object",
-        "description": "Shown as an inert chip in the preview",
+        "description": "A box to tick",
         "properties": {
           "label": {
             "type": "string"
+          },
+          "value": {
+            "type": "boolean"
           }
         }
       },
       "ChoicePicker": {
         "type": "object",
-        "description": "Shown as an inert chip in the preview",
+        "description": "A list of choices; options are {label, value}; variant is mutuallyExclusive or multipleSelection; value is a list of the chosen values",
         "properties": {
           "label": {
             "type": "string"
@@ -3331,12 +3343,13 @@
           },
           "variant": {
             "type": "string"
-          }
+          },
+          "value": {}
         }
       },
       "Slider": {
         "type": "object",
-        "description": "Shown as an inert chip in the preview",
+        "description": "A number chosen with minus and plus buttons",
         "properties": {
           "label": {
             "type": "string"
@@ -3349,12 +3362,15 @@
           },
           "steps": {
             "type": "number"
+          },
+          "value": {
+            "type": "number"
           }
         }
       },
       "DateTimeInput": {
         "type": "object",
-        "description": "Shown as an inert chip in the preview; min and max are ISO 8601",
+        "description": "A date and/or time typed as YYYY-MM-DD, HH:MM or both joined by T; min and max are ISO 8601",
         "properties": {
           "enableDate": {
             "type": "boolean"
@@ -3366,6 +3382,12 @@
             "type": "string"
           },
           "max": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "label": {
             "type": "string"
           }
         }
@@ -4250,32 +4272,32 @@
       "description": "A dial from min (default 0) to max. The fill takes the tone of the highest threshold reached; warning and error are shorthand thresholds"
     },
     "Button": {
-      "signature": "Button(label?: string, child?: any, variant?: string)",
-      "description": "Shown as an inert chip in the preview"
+      "signature": "Button(label?: string, action?: ActionExpression, variant?: string, child?: any)",
+      "description": "Sends the person's answer to the agent that showed the form; variant 'primary' highlights it"
     },
     "ButtonGroup": {
-      "signature": "ButtonGroup(options: any[], label?: string)",
-      "description": "Shown as an inert chip in the preview"
+      "signature": "ButtonGroup(options: any[], label?: string, value?: $binding<string>)",
+      "description": "Buttons of which one can be chosen; options are strings or {label, value}"
     },
     "TextField": {
-      "signature": "TextField(label?: string, placeholder?: string, variant?: string)",
-      "description": "Shown as an inert chip with its placeholder under it"
+      "signature": "TextField(label?: string, placeholder?: string, variant?: string, value?: $binding<string>)",
+      "description": "Text input; variant is shortText, longText, number or obscured"
     },
     "CheckBox": {
-      "signature": "CheckBox(label?: string)",
-      "description": "Shown as an inert chip in the preview"
+      "signature": "CheckBox(label?: string, value?: $binding<boolean>)",
+      "description": "A box to tick"
     },
     "ChoicePicker": {
-      "signature": "ChoicePicker(label?: string, options?: any[], variant?: string)",
-      "description": "Shown as an inert chip in the preview"
+      "signature": "ChoicePicker(label?: string, options?: any[], variant?: string, value?: $binding<any>)",
+      "description": "A list of choices; options are {label, value}; variant is mutuallyExclusive or multipleSelection; value is a list of the chosen values"
     },
     "Slider": {
-      "signature": "Slider(label?: string, min?: number, max?: number, steps?: number)",
-      "description": "Shown as an inert chip in the preview"
+      "signature": "Slider(label?: string, min?: number, max?: number, steps?: number, value?: $binding<number>)",
+      "description": "A number chosen with minus and plus buttons"
     },
     "DateTimeInput": {
-      "signature": "DateTimeInput(enableDate?: boolean, enableTime?: boolean, min?: string, max?: string)",
-      "description": "Shown as an inert chip in the preview; min and max are ISO 8601"
+      "signature": "DateTimeInput(enableDate?: boolean, enableTime?: boolean, min?: string, max?: string, value?: $binding<string>, label?: string)",
+      "description": "A date and/or time typed as YYYY-MM-DD, HH:MM or both joined by T; min and max are ISO 8601"
     },
     "Tabs": {
       "signature": "Tabs(tabs: {title: string, child: any}[])",

@@ -151,7 +151,9 @@ fn offered_tools(call: &dyn Fn(&str, Value) -> Result<Value>) -> Vec<Value> {
                     let name = match name {
                         // Handing a thread back is offered whenever taking one is.
                         "release_thread" => "claim_thread",
-                        "open_a2ui_preview" | "show_a2ui_preview" => "open_preview",
+                        "open_a2ui_preview" | "show_a2ui_preview" | "wait_for_form_answer" => {
+                            "open_preview"
+                        }
                         name => name,
                     };
                     permissions["permissions"][name]
@@ -360,7 +362,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "show_a2ui_preview",
-            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. Returns opened, whether an existing tab was reused, and the title.",
+            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. A report with a Button is a form the person can answer: the result then has a form_id to pass to wait_for_form_answer. Showing identical text keeps the form_id and what the person has entered; changed text is a new form with a new form_id. Returns opened, whether an existing tab was reused, the title, and form_id for a form.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -368,6 +370,19 @@ fn all_tools() -> Vec<Value> {
                     "content": { "type": "string", "description": "The report, at most 2 MiB: A2UI JSONL, one message per line, or OpenUI Lang (see get_openui_prompt). Text whose first character is { is read as A2UI." },
                 },
                 "required": ["title", "content"],
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+        }),
+        json!({
+            "name": "wait_for_form_answer",
+            "description": "Wait for the person to answer a form you showed with show_a2ui_preview. status is answered (with answer: the button pressed, its message and context, and the value of every input), waiting (call again to keep waiting), replaced (you showed changed text in that tab) or closed (they closed the tab). Only the connection that showed a form can read it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "form_id": { "type": "string", "description": "From show_a2ui_preview." },
+                    "wait_seconds": { "type": "integer", "description": "How long to wait. Default and maximum 45." },
+                },
+                "required": ["form_id"],
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
         }),

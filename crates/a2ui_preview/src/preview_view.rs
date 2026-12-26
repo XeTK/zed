@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    AnyElement, Role, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement, Render, Styled, Subscription, Task, Window,
 };
 use language::{Buffer, BufferEvent};
@@ -12,6 +12,7 @@ use workspace::item::Item;
 use workspace::{Pane, Workspace};
 
 use crate::error::{ErrorCode, ProtocolError};
+use crate::form::{self, Form, Signature};
 use crate::render_context::{ActionHandler, RenderContext, placeholder};
 use crate::{Catalog, OpenPreview, OpenPreviewToTheSide, SurfaceStore, openui};
 
@@ -31,6 +32,9 @@ pub struct A2uiPreviewView {
     warned_codes: HashSet<ErrorCode>,
     action_handler: Option<ActionHandler>,
     title: Option<SharedString>,
+    form: Entity<Form>,
+    signature: Signature,
+    _form_observation: Subscription,
     _reparse: Task<()>,
     _buffer_subscription: Subscription,
 }
@@ -50,7 +54,12 @@ impl A2uiPreviewView {
                     }
                 },
             );
+            let form = cx.new(|_| Form::default());
+            let form_observation = cx.observe(&form, |_, _, cx| cx.notify());
             let mut this = Self {
+                form,
+                signature: Signature::default(),
+                _form_observation: form_observation,
                 focus_handle: cx.focus_handle(),
                 buffer,
                 catalog: Catalog::with_all_components(),
@@ -71,6 +80,27 @@ impl A2uiPreviewView {
     /// Names the tab of a preview that has no file to take its name from.
     pub fn set_title(&mut self, title: SharedString) {
         self.title = Some(title);
+    }
+
+    /// For a report an agent showed: lets `owner` read what the person sends from it.
+    /// Returns the form's ID, or `None` when the report has no button to send with.
+    pub(crate) fn present_form(
+        &mut self,
+        title: &str,
+        owner: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        // Not waiting for the debounce, so the ID belongs to the text just shown.
+        self.reparse(cx);
+        if !form::has_button(&self.store) {
+            return None;
+        }
+        let view = cx.weak_entity();
+        let form_id = self
+            .form
+            .update(cx, |form, cx| form.present(title, owner, view, cx));
+        cx.notify();
+        Some(form_id)
     }
 
     /// Makes components with an `action` clickable. Only for surfaces Zed generates itself,
@@ -112,6 +142,12 @@ impl A2uiPreviewView {
             .surfaces()
             .map(|surface| surface.components.len())
             .sum();
+        let signature = Signature::of(&store);
+        if signature != self.signature {
+            let kept = self.signature.unchanged_text_fields(&signature);
+            self.form.update(cx, |form, cx| form.reset(&kept, cx));
+            self.signature = signature;
+        }
         self.store = store;
         self.errors = errors;
         log::debug!(
@@ -324,10 +360,13 @@ impl Render for A2uiPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut surfaces: Vec<AnyElement> = Vec::new();
         let mut errors = self.errors.clone();
+        self.form.update(cx, |form, _| form.begin_frame());
+        self.form.read(cx).apply_to(&mut self.store);
         for surface in self.store.surfaces() {
             if surface.has_root() {
                 let mut render_context = RenderContext::new(surface, &self.catalog)
-                    .with_action_handler(self.action_handler.clone());
+                    .with_action_handler(self.action_handler.clone())
+                    .with_form(self.form.clone());
                 surfaces.push(render_context.render_root(window, cx));
                 errors.extend(render_context.take_errors());
             } else {
@@ -338,6 +377,21 @@ impl Render for A2uiPreviewView {
             surfaces.push(placeholder(WAITING_FOR_ROOT, cx));
         }
         self.warn_about_new_error_codes(&errors);
+        let status = self.form.read(cx).status().map(|(text, sent)| {
+            let colors = cx.theme().status();
+            div()
+                .id("A2uiFormStatus")
+                .role(Role::Status)
+                .aria_label(SharedString::from(text.clone()))
+                .px_4()
+                .py_2()
+                .bg(if sent {
+                    colors.success_background
+                } else {
+                    colors.info_background
+                })
+                .child(Label::new(text))
+        });
         let error_strip = (!errors.is_empty()).then(|| self.render_error_strip(&errors, cx));
 
         v_flex()
@@ -346,6 +400,12 @@ impl Render for A2uiPreviewView {
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .bg(cx.theme().colors().editor_background)
+            // Tab and Shift-Tab move between the controls of a form.
+            .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
+            .on_action(
+                cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)),
+            )
+            .children(status)
             .children(error_strip)
             .child(
                 v_flex()

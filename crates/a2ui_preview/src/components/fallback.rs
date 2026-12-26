@@ -1,8 +1,6 @@
 //! Fallbacks for components the preview does not render yet. `Video`, `HtmlView` and `Map`
-//! show a card with what they would show and a way out. The interactive components show a
-//! chip. `Tabs` and `Modal` still render their children, so that content is not lost. The
-//! chips are placeholders until #157. A `Button` with an `action` is a real button when the
-//! view has an action handler (decision 0009).
+//! show a card with what they would show and a way out. `Tabs`, `Modal` and `FollowUp` show a
+//! chip; the first two still render their children, so that content is not lost.
 
 use gpui::{AnyElement, App, FontWeight, Window, div};
 use serde_json::Value;
@@ -16,19 +14,8 @@ use crate::render_context::RenderContext;
 /// `HtmlView` code past this many lines is cut off, with a note of how many were left out.
 const CODE_LINES: usize = 40;
 
-/// Interactive components. Each one has a catalog entry, but the preview cannot act on it yet.
-const INTERACTIVE: &[&str] = &[
-    "Button",
-    "ButtonGroup",
-    "TextField",
-    "CheckBox",
-    "ChoicePicker",
-    "Slider",
-    "DateTimeInput",
-    "Tabs",
-    "Modal",
-    "FollowUp",
-];
+/// Components that are not interactive yet. Inputs are in `form.rs`.
+const INTERACTIVE: &[&str] = &["Tabs", "Modal", "FollowUp"];
 
 pub fn register(catalog: &mut Catalog) {
     catalog.register("Video", render_video);
@@ -275,26 +262,7 @@ pub fn render_interactive(
     cx: &mut App,
 ) -> AnyElement {
     let name = spec.component.clone();
-    if name == "Button"
-        && let Some(action) = spec.prop("action")
-        && let Some(listener) = context.action_listener(spec, action)
-    {
-        let label = context
-            .string(spec, "label")
-            .unwrap_or_else(|| spec.id.clone());
-        return Button::new(
-            SharedString::from(format!("a2ui-button-{}", spec.id)),
-            label,
-        )
-        .style(ButtonStyle::Filled)
-        .on_click(listener)
-        .into_any_element();
-    }
-    let hint = if name == "TextField" {
-        context.string(spec, "placeholder")
-    } else {
-        context.string(spec, "label")
-    };
+    let hint = context.string(spec, "label");
     let mut element = v_flex().gap_1().child(
         Chip::new(format!("{name}: interactive, not available in the preview"))
             .label_color(Color::Muted),

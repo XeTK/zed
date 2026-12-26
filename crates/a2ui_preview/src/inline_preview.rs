@@ -12,6 +12,13 @@ use crate::preview_view::{A2uiPreviewView, pane_for_unrequested_preview};
 
 pub const MAX_INLINE_BYTES: usize = 2 * 1024 * 1024;
 
+pub struct InlinePreview {
+    /// A tab with this title was already open and was updated.
+    pub reused: bool,
+    /// Set when the report is a form that can be answered.
+    pub form_id: Option<String>,
+}
+
 #[derive(Default)]
 struct InlinePreviews(HashMap<SharedString, OpenInlinePreview>);
 
@@ -23,15 +30,16 @@ struct OpenInlinePreview {
 }
 
 /// Shows `text` as a preview tab named `title`, without splitting a pane.
-/// Showing the same title again replaces the text of that tab. Resolves to `true` when a
-/// tab was already open and was updated. The project must be local.
+/// Showing the same title again replaces the text of that tab. The project must be local.
+/// When the report has a button, only `owner` can read what is sent from it.
 pub fn show_inline_preview(
     workspace: &mut Workspace,
     title: &str,
     text: &str,
+    owner: Option<&str>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> Result<bool> {
+) -> Result<InlinePreview> {
     let title = title.trim();
     if title.is_empty() {
         bail!("a preview needs a title");
@@ -44,7 +52,7 @@ pub fn show_inline_preview(
     }
     let title = SharedString::from(title.to_string());
 
-    if let Some((pane, index, buffer)) = open_tab(workspace, &title, cx) {
+    if let Some((pane, index, view, buffer)) = open_tab(workspace, &title, cx) {
         buffer.update(cx, |buffer, cx| {
             if buffer.text() != text {
                 buffer.set_text(text, cx);
@@ -53,14 +61,21 @@ pub fn show_inline_preview(
         pane.update(cx, |pane, cx| {
             pane.activate_item(index, false, false, window, cx)
         });
-        return Ok(true);
+        let form_id = view.update(cx, |view, cx| view.present_form(&title, owner, cx));
+        return Ok(InlinePreview {
+            reused: true,
+            form_id,
+        });
     }
 
     let buffer = workspace.project().update(cx, |project, cx| {
         project.create_local_buffer(text, None, false, cx)
     });
     let view = A2uiPreviewView::new(buffer.clone(), cx);
-    view.update(cx, |view, _| view.set_title(title.clone()));
+    let form_id = view.update(cx, |view, cx| {
+        view.set_title(title.clone());
+        view.present_form(&title, owner, cx)
+    });
     cx.default_global::<InlinePreviews>().0.insert(
         title,
         OpenInlinePreview {
@@ -73,7 +88,10 @@ pub fn show_inline_preview(
     target_pane.update(cx, |pane, cx| {
         pane.add_item(Box::new(view), false, false, None, window, cx)
     });
-    Ok(false)
+    Ok(InlinePreview {
+        reused: false,
+        form_id,
+    })
 }
 
 /// The pane, tab index and buffer of the tab already showing `title`.
@@ -81,13 +99,18 @@ fn open_tab(
     workspace: &Workspace,
     title: &SharedString,
     cx: &App,
-) -> Option<(Entity<Pane>, usize, Entity<Buffer>)> {
+) -> Option<(
+    Entity<Pane>,
+    usize,
+    Entity<A2uiPreviewView>,
+    Entity<Buffer>,
+)> {
     let open = cx.try_global::<InlinePreviews>()?.0.get(title)?;
     let view = open.view.upgrade()?;
     let buffer = open.buffer.upgrade()?;
     workspace.panes().iter().find_map(|pane| {
         let index = pane.read(cx).index_for_item(&view)?;
-        Some((pane.clone(), index, buffer.clone()))
+        Some((pane.clone(), index, view.clone(), buffer.clone()))
     })
 }
 
@@ -141,7 +164,8 @@ mod tests {
         window
             .update(cx, |multi_workspace, window, cx| {
                 multi_workspace.workspace().update(cx, |workspace, cx| {
-                    show_inline_preview(workspace, title, text, window, cx)
+                    show_inline_preview(workspace, title, text, None, window, cx)
+                        .map(|shown| shown.reused)
                 })
             })
             .expect("the window is open")

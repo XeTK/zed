@@ -309,6 +309,7 @@ pub(crate) async fn handle_request(
         "rename_thread" => actions::rename_thread(params, cx).await,
         "open_a2ui_preview" => preview::open_a2ui_preview(params, cx).await,
         "show_a2ui_preview" => preview::show_a2ui_preview(params, cx).await,
+        "wait_for_form_answer" => preview::wait_for_form_answer(params, cx).await,
         "get_openui_prompt" => Ok(a2ui_preview::openui::prompt()),
         other => Err(anyhow!("unknown method {other:?}")),
     }
