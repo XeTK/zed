@@ -26,7 +26,7 @@ use crate::conversation_view::ConversationView;
 use crate::thread_lineage::ThreadLineage;
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use acp_thread::claude_usage::{ClaudeUsage, UsageWindow};
-use acp_thread::{AcpThread, AgentThreadEntry, MentionUri, ThreadStatus, ToolCallStatus};
+use acp_thread::{AcpThread, AgentThreadEntry, MentionUri, SessionCost, ThreadStatus, ToolCallStatus};
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
@@ -568,22 +568,10 @@ fn get_usage(cx: &App) -> Value {
             })
         })
     };
-    let policy = Policy::current(cx);
-    let store = ThreadMetadataStore::global(cx).read(cx);
-    let threads: Vec<Value> = live_threads(cx)
+    let costs = live_threads(cx)
         .into_iter()
-        .filter_map(|(thread_id, thread)| {
-            let metadata = store.entry(thread_id).filter(|metadata| {
-                policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
-            })?;
-            let cost = thread.read(cx).cost()?;
-            Some(json!({
-                "id": thread_id.to_key_string(),
-                "title": metadata.display_title(),
-                "cost": { "amount": cost.amount, "currency": cost.currency.to_string() },
-            }))
-        })
-        .collect();
+        .filter_map(|(thread_id, thread)| Some((thread_id, thread.read(cx).cost()?.clone())));
+    let threads = thread_cost_rows(costs, cx);
     json!({
         "limits": usage.map(|usage| json!({
             "five_hour": window(usage.five_hour),
@@ -592,6 +580,35 @@ fn get_usage(cx: &App) -> Value {
         })),
         "threads": threads,
     })
+}
+
+/// Dearest first, leaving out threads outside the folders thread control is limited to.
+fn thread_cost_rows(
+    costs: impl IntoIterator<Item = (ThreadId, SessionCost)>,
+    cx: &App,
+) -> Vec<Value> {
+    let policy = Policy::current(cx);
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    let mut costs: Vec<_> = costs
+        .into_iter()
+        .filter_map(|(thread_id, cost)| {
+            let metadata = store.entry(thread_id).filter(|metadata| {
+                policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
+            })?;
+            Some((metadata, cost))
+        })
+        .collect();
+    costs.sort_by(|(_, a), (_, b)| b.amount.total_cmp(&a.amount));
+    costs
+        .into_iter()
+        .map(|(metadata, cost)| {
+            json!({
+                "id": metadata.thread_id.to_key_string(),
+                "title": metadata.display_title(),
+                "cost": { "amount": cost.amount, "currency": cost.currency.to_string() },
+            })
+        })
+        .collect()
 }
 
 fn list_threads(params: Value, cx: &App) -> Result<Value> {
@@ -1444,6 +1461,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(usage, json!({ "limits": null, "threads": [] }));
+    }
+
+    #[gpui::test]
+    async fn scenario_usage_gives_the_limits_and_the_cost_of_allowed_threads(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let cheap = save_thread("cheap", "/work/app", false, cx);
+        let dear = save_thread("dear", "/work/app", false, cx);
+        let private = save_thread("private", "/home/private", false, cx);
+        let now = Utc::now();
+        let resets_at = now + chrono::Duration::hours(2);
+        cx.update(|cx| {
+            let mut settings = AgentSettings::get_global(cx).clone();
+            settings.thread_control_projects = vec!["/work".into()];
+            AgentSettings::override_global(settings, cx);
+            ClaudeUsage::set(
+                Some(ClaudeUsage {
+                    five_hour: Some(UsageWindow {
+                        utilization: 0.49,
+                        resets_at,
+                    }),
+                    seven_day: None,
+                    updated_at: now,
+                }),
+                cx,
+            );
+        });
+
+        let usage = handle_request_in_test("get_usage", json!({}), cx)
+            .await
+            .unwrap();
+        assert_eq!(
+            usage["limits"],
+            json!({
+                "five_hour": { "used_percent": 49, "resets_at": resets_at.to_rfc3339() },
+                "seven_day": null,
+                "updated_at": now.to_rfc3339(),
+            })
+        );
+
+        let cost = |amount| SessionCost {
+            amount,
+            currency: "USD".into(),
+            meta: None,
+        };
+        let rows = cx.update(|cx| {
+            thread_cost_rows(
+                [(cheap, cost(0.5)), (private, cost(9.0)), (dear, cost(2.0))],
+                cx,
+            )
+        });
+        let titles: Vec<&str> = rows.iter().filter_map(|row| row["title"].as_str()).collect();
+        assert_eq!(titles, ["dear", "cheap"]);
     }
 
     #[gpui::test]

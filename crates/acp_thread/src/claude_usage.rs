@@ -49,6 +49,12 @@ pub struct ClaudeUsageStore(Option<ClaudeUsage>);
 impl Global for ClaudeUsageStore {}
 
 impl ClaudeUsage {
+    /// Replaces the app's copy. `None` hides the limits.
+    pub fn set(usage: Option<Self>, cx: &mut App) {
+        cx.default_global::<ClaudeUsageStore>();
+        cx.update_global::<ClaudeUsageStore, _>(|store, _| store.0 = usage);
+    }
+
     /// The latest limits, without the windows that have reset since.
     pub fn current(now: DateTime<Utc>, cx: &App) -> Option<Self> {
         let mut usage = cx.try_global::<ClaudeUsageStore>()?.0?;
@@ -75,6 +81,5 @@ pub(crate) fn record(meta: &acp_v2::Meta, cx: &mut App) {
         seven_day,
         updated_at: Utc::now(),
     });
-    cx.default_global::<ClaudeUsageStore>();
-    cx.update_global::<ClaudeUsageStore, _>(|store, _| store.0 = usage);
+    ClaudeUsage::set(usage, cx);
 }
