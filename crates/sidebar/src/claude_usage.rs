@@ -2,6 +2,7 @@
 
 use acp_thread::claude_usage::{ClaudeUsage, UsageWindow};
 use chrono::{DateTime, Local, Utc};
+use gpui::Task;
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
 
 /// The share of a limit from which it is called out, in words and in colour.
@@ -61,6 +62,26 @@ fn details(usage: &ClaudeUsage, now: DateTime<Utc>) -> Vec<String> {
         })
         .chain([age_text(usage.updated_at, now)])
         .collect()
+}
+
+/// Redraws as each window resets, so that an idle sidebar does not keep showing it.
+pub(crate) fn redraw_at_reset<T: 'static>(cx: &mut Context<T>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            let now = Utc::now();
+            let next_reset = cx.update(|cx| {
+                let usage = ClaudeUsage::current(now, cx)?;
+                windows(&usage).map(|(_, window)| window.resets_at).min()
+            });
+            let Some(wait) = next_reset.and_then(|reset| (reset - now).to_std().ok()) else {
+                return;
+            };
+            cx.background_executor().timer(wait).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+        }
+    })
 }
 
 /// Nothing until a Claude agent has reported its limits.

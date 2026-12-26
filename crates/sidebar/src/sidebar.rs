@@ -1130,6 +1130,7 @@ pub struct Sidebar {
     restoring_tasks: HashMap<agent_ui::ThreadId, Task<()>>,
     recent_projects_popover_handle: PopoverMenuHandle<SidebarRecentProjects>,
     claude_usage_menu_handle: PopoverMenuHandle<ContextMenu>,
+    claude_usage_reset: Task<()>,
     project_header_menu_handles: HashMap<usize, PopoverMenuHandle<ContextMenu>>,
     project_header_new_thread_menu_handles: HashMap<usize, PopoverMenuHandle<ContextMenu>>,
     worktree_default_branches: HashMap<ProjectGroupKey, DefaultBranchCache>,
@@ -1236,8 +1237,11 @@ impl Sidebar {
         )
         .detach();
 
-        cx.observe_global::<ClaudeUsageStore>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<ClaudeUsageStore>(|this, cx| {
+            this.claude_usage_reset = claude_usage::redraw_at_reset(cx);
+            cx.notify();
+        })
+        .detach();
 
         cx.observe(&ThreadMetadataStore::global(cx), |this, _store, cx| {
             this.schedule_update_entries(false, cx);
@@ -1322,6 +1326,7 @@ impl Sidebar {
             restoring_tasks: HashMap::new(),
             recent_projects_popover_handle: PopoverMenuHandle::default(),
             claude_usage_menu_handle: PopoverMenuHandle::default(),
+            claude_usage_reset: Task::ready(()),
             project_header_menu_handles: HashMap::new(),
             project_header_new_thread_menu_handles: HashMap::new(),
             worktree_default_branches: HashMap::new(),
