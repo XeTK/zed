@@ -23971,6 +23971,23 @@ mod tests {
 
             turn(thread, 5.75, cx);
             assert_eq!(message_costs(thread), [None, None, Some(0.5)]);
+
+            // Clearing the cost loses the baseline, as reloading does.
+            thread.update_usage(
+                acp_v2::UsageUpdate::new(5000, 10000).cost(MaybeUndefined::Null),
+                cx,
+            );
+            turn(thread, 6.0, cx);
+            assert_eq!(message_costs(thread), [None, None, Some(0.5), None]);
+        });
+
+        let thread = new_test_thread(cx).await;
+        thread.update(cx, |thread, cx| {
+            thread.push_user_content_block(None, "question".into(), cx);
+            thread.push_assistant_content_block("answer".into(), false, cx);
+
+            turn(thread, 1.0, cx);
+            assert_eq!(message_costs(thread), [None, None]);
         });
     }
 
