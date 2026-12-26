@@ -1326,7 +1326,8 @@ impl Sidebar {
             restoring_tasks: HashMap::new(),
             recent_projects_popover_handle: PopoverMenuHandle::default(),
             claude_usage_menu_handle: PopoverMenuHandle::default(),
-            claude_usage_reset: Task::ready(()),
+            // The observer above misses limits reported before this window opened.
+            claude_usage_reset: claude_usage::redraw_at_reset(cx),
             project_header_menu_handles: HashMap::new(),
             project_header_new_thread_menu_handles: HashMap::new(),
             worktree_default_branches: HashMap::new(),
