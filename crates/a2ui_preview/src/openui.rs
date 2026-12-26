@@ -282,7 +282,7 @@ fn lower_group(group: &[&OpenUiError]) -> Option<ProtocolError> {
     Some(lower_error(&error))
 }
 
-/// `columns: {key, label?}[]`, from the library's schema for that prop.
+/// `columns: {key, label?, format?, align?}[]`, from the library's schema for that prop.
 fn expected_shape(component: &str, field: &str) -> Option<String> {
     fn shape(schema: &Json) -> String {
         if let Some(items) = schema.get("items") {

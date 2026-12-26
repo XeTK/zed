@@ -2186,6 +2186,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shorthand_values_keep_their_positions() {
+        let library = fixture_library();
+        let text = |value: &str| Node::Data(Value::String(value.to_string()));
+        let null = || Node::Data(Value::Null);
+        let unknown = || {
+            Node::Data(Value::Component(ComponentValue {
+                type_name: "Nope".to_string(),
+                props: BTreeMap::new(),
+                statement_id: None,
+                unknown_arguments: Some(Vec::new()),
+            }))
+        };
+        let check = |items: Vec<Node>, item_schema: Json| {
+            let mut issues = Vec::new();
+            let schema = serde_json::json!({"type": "array", "items": item_schema});
+            let node = validate(&library, Node::List(items), &schema, "/p", &mut issues);
+            (node, issues.len())
+        };
+
+        let columns = check(
+            vec![text("a"), Node::Data(Value::Number(1.0)), text("b")],
+            serde_json::json!({"type": "object", "x-shorthand": "string"}),
+        );
+        assert_eq!(
+            columns,
+            (Some(Node::List(vec![text("a"), null(), text("b")])), 1)
+        );
+
+        let rows = check(
+            vec![Node::List(vec![unknown(), text("x")])],
+            serde_json::json!({"type": "object", "x-shorthand": "array"}),
+        );
+        let row = Node::List(vec![null(), text("x")]);
+        assert_eq!(rows, (Some(Node::List(vec![row])), 0));
+    }
+
+    #[test]
     fn runtime_values_are_not_checked_against_the_schema() {
         let evaluation = run(vec![
             ("$n", Expr::Number(3.0)),

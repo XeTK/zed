@@ -131,13 +131,12 @@ pub fn parse_data_table_props(
             }
             Value::String(label) => {
                 // Two columns with one label must not read the same cell.
-                let taken = columns.iter().any(|column| column.key == *label);
+                let mut key = label.clone();
+                while columns.iter().any(|column| column.key == key) {
+                    key = format!("{key}#{index}");
+                }
                 ColumnProps {
-                    key: if taken {
-                        format!("{label}#{index}")
-                    } else {
-                        label.clone()
-                    },
+                    key,
                     label: label.clone(),
                     format: ColumnFormat::default(),
                     align: Align::default(),
@@ -775,6 +774,20 @@ mod tests {
                 json!({"a": "4"}),
                 json!({"a": "5"}),
             ]
+        );
+    }
+
+    #[test]
+    fn a_label_like_a_suffixed_key_still_gets_its_own_cell() {
+        let (result, errors) = parse_with(
+            json!({"id": "t", "component": "DataTable",
+                "columns": ["a#2", "a", "a"], "rows": [["1", "2", "3"]]}),
+            parse_data_table_props,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(
+            result.expect("table props").rows,
+            [json!({"a#2": "1", "a": "2", "a#2#2": "3"})]
         );
     }
 
