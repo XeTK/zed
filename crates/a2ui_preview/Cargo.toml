@@ -15,10 +15,12 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+editor.workspace = true
 gpui.workspace = true
 ui_input.workspace = true
 language.workspace = true
 log.workspace = true
+menu.workspace = true
 multi_buffer.workspace = true
 openui_lang.workspace = true
 project.workspace = true
@@ -27,12 +29,12 @@ serde_json.workspace = true
 settings.workspace = true
 ui.workspace = true
 util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
 worktree.workspace = true
 
 [dev-dependencies]
 db = { workspace = true, features = ["test-support"] }
-editor.workspace = true
 fs.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

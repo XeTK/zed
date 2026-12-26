@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ClickEvent, IntoElement, Window, div};
+use gpui::{AnyElement, App, ClickEvent, Entity, IntoElement, Window, div};
 use serde_json::{Map, Value};
 use ui::prelude::*;
 
 use crate::binding::{self, Scope};
 use crate::catalog::Catalog;
 use crate::error::{ErrorCode, ProtocolError};
+use crate::form::Form;
 use crate::protocol::ComponentSpec;
 use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
@@ -32,6 +33,7 @@ pub struct RenderContext<'a> {
     /// The list item being rendered: its pointer (for example `/guests/0`) and index.
     item: Option<(String, usize)>,
     action_handler: Option<ActionHandler>,
+    form: Option<Entity<Form>>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -43,12 +45,38 @@ impl<'a> RenderContext<'a> {
             errors: Vec::new(),
             item: None,
             action_handler: None,
+            form: None,
         }
     }
 
     pub fn with_action_handler(mut self, action_handler: Option<ActionHandler>) -> Self {
         self.action_handler = action_handler;
         self
+    }
+
+    pub(crate) fn with_form(mut self, form: Entity<Form>) -> Self {
+        self.form = Some(form);
+        self
+    }
+
+    pub(crate) fn form(&self) -> Option<Entity<Form>> {
+        self.form.clone()
+    }
+
+    /// What an input is called in the answer, and the data model pointer it writes to: the
+    /// bound path, or else the component ID (with the item index inside a list template).
+    pub(crate) fn input_name(&self, spec: &ComponentSpec) -> (String, Option<String>) {
+        let pointer = spec
+            .prop("value")
+            .and_then(|value| value.get("@path"))
+            .and_then(Value::as_str)
+            .and_then(|path| binding::pointer_for(path, &self.scope()).ok());
+        let name = match (&pointer, &self.item) {
+            (Some(pointer), _) => pointer.trim_start_matches('/').to_string(),
+            (None, Some((_, index))) => format!("{}/{index}", spec.id),
+            (None, None) => spec.id.clone(),
+        };
+        (name, pointer)
     }
 
     /// A click listener for `action` (an A2UI action object: `name` and an optional
@@ -93,7 +121,7 @@ impl<'a> RenderContext<'a> {
         Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| handler(&event, window, cx))
     }
 
-    fn scope(&self) -> Scope<'a> {
+    pub(crate) fn scope(&self) -> Scope<'a> {
         let surface: &'a Surface = self.surface;
         Scope {
             model: &surface.data_model,

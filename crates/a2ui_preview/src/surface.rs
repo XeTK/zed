@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
+use util::ResultExt as _;
 
 use crate::data_model::DataModel;
 use crate::error::{ErrorCode, ProtocolError};
@@ -99,6 +100,17 @@ impl SurfaceStore {
 
     pub fn surface(&self, id: &str) -> Option<&Surface> {
         self.surfaces.iter().find(|surface| surface.id == id)
+    }
+
+    /// Sets a value the person entered. A path the data model cannot hold is left alone.
+    pub(crate) fn set_data(&mut self, surface_id: &str, pointer: &str, value: Value) {
+        if let Some(surface) = self
+            .surfaces
+            .iter_mut()
+            .find(|surface| surface.id == surface_id)
+        {
+            surface.data_model.set(pointer, value).log_err();
+        }
     }
 
     pub fn has_root(&self, id: &str) -> bool {

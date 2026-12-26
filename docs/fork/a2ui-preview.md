@@ -3,8 +3,8 @@
 The A2UI preview renders an [A2UI v1.0](https://a2ui.org/specification/v1.0-a2ui/) surface
 inside Zed. An agent writes the surface to a `*.a2ui.jsonl` file, or writes the same
 components in [OpenUI Lang](#openui-lang) to a `*.oui` file, and you read it in a preview tab
-beside the file. The preview is read-only: it cannot send anything back to the
-agent.
+beside the file. An agent can also show a [form](#forms) and read your answer. Apart from
+that, the preview sends nothing back.
 
 If the preview is blank or shows errors, see the [runbook](runbooks/a2ui-preview.md).
 
@@ -74,7 +74,82 @@ the same title replaces that tab's text, so an agent can update a report in plac
 has no file behind it: it is gone when you close it or quit Zed, and it cannot be reopened.
 It uses the same permission, `open_preview`, as `open_a2ui_preview`, and opens in the active
 window's project, limited by `agent.thread_control_projects` when that is set. It returns
-`{ "opened": true, "reused": <bool>, "title": "<title>" }`.
+`{ "opened": true, "reused": <bool>, "title": "<title>" }`, plus `form_id` when the report
+has a `Button`.
+
+## Forms
+
+A report that an agent shows with `show_a2ui_preview` and that has a `Button` is a form.
+You fill it in and press the button; the agent reads the answer with `wait_for_form_answer`.
+
+1. The agent calls `show_a2ui_preview` with a `title` and the form. The result has a `form_id`.
+2. The agent calls `wait_for_form_answer` with that `form_id`, and calls it again while
+   `status` is `waiting`. One call waits at most 45 seconds (`wait_seconds`).
+3. The line at the top of the tab reads **Waiting for your answer**, then **Answer sent**.
+
+```text
+root = Column([q, pick, note, send])
+q = Title("Ship the release today?", "lg")
+pick = ChoicePicker("Pick one", [{label: "A) Ship now (recommended)", value: "a"}, {label: "B) Wait for review", value: "b"}, {label: "C) Drop it", value: "c"}], "mutuallyExclusive", $choice)
+note = TextField("Anything else?", "Optional", "longText", $note)
+send = Button("Send", @ToAssistant("Answered"), "primary")
+$choice = ["a"]
+```
+
+The answer:
+
+```json
+{
+  "form_id": "…",
+  "status": "answered",
+  "notice": "…",
+  "answer": {
+    "source": "form",
+    "form_id": "…",
+    "title": "Release",
+    "button": "Send",
+    "action": "ToAssistant",
+    "message": "Answered",
+    "agent_context": {},
+    "values": { "choice": ["a"], "note": "" }
+  }
+}
+```
+
+- `values` has one entry per input, named by its bound `$variable` or data model path, or
+  else by its component ID.
+- `values` is what you entered. `button`, `message` and `agent_context` are the agent's words;
+  a `message` that differs from the button's label is shown under it before you press.
+- A preset that matches no option, or that sits in an `obscured` field, is not sent.
+- `status` is also `replaced` (the agent showed changed text in that tab) or `closed` (you
+  closed the tab unanswered).
+- A form is sent once. Its controls are then locked.
+- Showing identical text under the same title keeps what you entered. Any change to the
+  components, or to data an input or list reads, makes a new form with a new `form_id`:
+  choices are cleared, and typed text stays in a `TextField` that did not change.
+- Tab and Shift+Tab move between controls. Space or Enter presses one.
+- A form opened from a file has inputs, but its button is disabled.
+- Forms use the `open_preview` permission: they need `agent.thread_control` set to
+  `read_write`.
+
+What a report can do with a button is limited, because a report is text an agent wrote:
+
+- A button only hands data to the connection that showed the form. It does not send a message
+  to a thread, approve a permission prompt, run a command or open a file or link.
+- `@OpenUrl`, `@Set`, `@Reset`, `@Run` and A2UI `functionCall` buttons are disabled.
+- Another connection that shows the same title gets a new, empty form and cannot read yours.
+
+The rules for input state and actions are those of
+[A2UI v1.0](https://a2ui.org/specification/v1.0-a2ui/) and
+[OpenUI Lang 1.0](https://www.openui.com/docs/openui-lang/specification), with these gaps:
+
+- The answer is the shape above, not the A2UI `action` envelope, and `sendDataModel` is not
+  read.
+- `@checks` disables a button and marks an input. It does not disable other buttons.
+- `ChoicePicker` ignores `displayStyle` and `filterable`. `DateTimeInput` is a text field,
+  not a calendar.
+- OpenUI's `Form`, `FormControl`, `Input` and `Select` are not components here, and
+  `@ToAssistant` does not start a new message by itself.
 
 To keep a report as a file but outside the project, write it to Zed's scratch folder and pass
 its path to `open_a2ui_preview`. The folder is `a2ui` inside Zed's cache folder
@@ -211,13 +286,13 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Sparkline` | `values`* (list of numbers), `label`, `value`, `delta`, `tone` [default] (default, positive, negative) | https://a2ui.open.bot/components/Sparkline |
 | `Heatmap` | `data`* (list of `x`, `y`, `value`), `title`, `subtitle`, `height`, `format` [number], `unit` | https://a2ui.open.bot/components/Heatmap |
 | `Gauge` | `value`*, `max`* (must be greater than `min`), `min` [0], `title`, `label`, `format` [number], `thresholds`. **Fork extension** ([#153](https://gitea.xetk.co.uk/xetk/zed/issues/153)): the page lists no `thresholds`. Either a list of `{value, tone}`, where tone is `default`, `positive`, `warning` or `error`, or the shorthand `warning` and `error` numbers. The fill takes the tone of the highest threshold reached, and each threshold draws a tick on the arc. | https://a2ui.open.bot/components/Gauge |
-| `Button` | `label`, `child`, `action`, `variant`. Interactive: a chip, and its `label` shows under it. In views Zed generates itself (such as the workflow graph), a `Button` with an `action` is a real button that Zed handles; file previews never act on it. | https://a2ui.open.bot/components/Button |
-| `ButtonGroup` | `options`*, `label`, `value`. Interactive: a chip. | https://a2ui.open.bot/components/ButtonGroup |
-| `TextField` | `label`, `placeholder`, `value`, `variant`. Interactive: a chip, and its `placeholder` shows under it. | https://a2ui.open.bot/components/TextField |
-| `CheckBox` | `label`, `value`. Interactive: a chip. | https://a2ui.open.bot/components/CheckBox |
-| `ChoicePicker` | `label`, `options`, `variant`. Interactive: a chip. | https://a2ui.open.bot/components/ChoicePicker |
-| `Slider` | `label`, `min`, `max`, `value`, `steps`. Interactive: a chip. | https://a2ui.open.bot/components/Slider |
-| `DateTimeInput` | `value`, `enableDate`, `enableTime`, `min`, `max`. Interactive: a chip. | https://a2ui.open.bot/components/DateTimeInput |
+| `Button` | `label`, `child`, `action`, `variant` (default, primary). Sends the answer of a [form](#forms). In views Zed generates itself (such as the workflow graph), Zed handles its `action`; in a file preview it is disabled. | https://a2ui.open.bot/components/Button |
+| `ButtonGroup` | `options`*, `label`, `value`. Buttons of which one can be chosen. | https://a2ui.open.bot/components/ButtonGroup |
+| `TextField` | `label`, `placeholder`, `variant` [shortText] (shortText, longText, number, obscured), `value` | https://a2ui.open.bot/components/TextField |
+| `CheckBox` | `label`, `value` | https://a2ui.open.bot/components/CheckBox |
+| `ChoicePicker` | `label`, `options` (`{label, value}` or text), `variant` [mutuallyExclusive] (mutuallyExclusive, multipleSelection), `value` (list) | https://a2ui.open.bot/components/ChoicePicker |
+| `Slider` | `label`, `min` [0], `max` [100], `steps`, `value`. Changed with minus and plus buttons. | https://a2ui.open.bot/components/Slider |
+| `DateTimeInput` | `enableDate`, `enableTime`, `min`, `max`, `value`, `label`. A text field: `YYYY-MM-DD`, `HH:MM`, or both joined by `T`. | https://a2ui.open.bot/components/DateTimeInput |
 | `Tabs` | `tabs`* (list of `title`, `child`). Interactive: a chip; the first tab's child is shown under it. | https://a2ui.open.bot/components/Tabs |
 | `Modal` | `trigger`, `content`*. Interactive: a chip; the `content` child is shown under it. | https://a2ui.open.bot/components/Modal |
 | `FollowUp` | `items`, `title`. Interactive: a chip. | https://a2ui.open.bot/components/FollowUp |
@@ -238,7 +313,7 @@ with one, so `weight: 2` is twice as wide as a child without one. A gauge scales
 its share. A chart with less than a pixel per bar shows "Too narrow to draw".
 
 Text, `Title`, `Heading`, `InlineHeader`, `Caption`, `Label`, the inline text styles, `Icon`, `Badge`,
-`TagList`, `Link`, `Button`, `CheckBox` and the other interactive chips keep their own width,
+`TagList`, `Link`, `Button`, `CheckBox` and the other inputs and chips keep their own width,
 and long text wraps. A `weight` makes them share too. Dividers and spacers are placed as they
 are. A row whose `justify` is not `start` keeps every child at its own width, so
 `spaceBetween` still pushes a label and a value apart.
@@ -281,11 +356,11 @@ The same file is in `crates/a2ui_preview/fixtures/minimal.oui`.
 - The first statement, `root`, is the page. A component can be written inline or in its own
   statement, and a statement can be used before it is written.
 - A file holds one surface. The whole file is evaluated again after each change.
-- `$name = value` declares state. The preview shows its starting value.
+- `$name = value` declares state. An input bound to it starts there and changes it.
 - Errors are listed in the same strip as A2UI errors, with the OpenUI error code and the
   statement in the message, such as `UNKNOWN_COMPONENT unknown-component in root: ...`.
   They have no line number.
-- Actions are view-only, as in A2UI.
+- A `Button` sends only from a [form](#forms).
 - A component the preview does not have, such as `Carousel` from the official OpenUI library, does not
   stop the report. A small warning, `Unknown component Carousel`, shows where it would be, and the
   components written in its arguments show under the warning. Everything around it renders, and this
@@ -297,11 +372,11 @@ nothing. The library behind it is `crates/a2ui_preview/src/openui_library.json`.
 
 ## Known limits
 
-- **View only.** The preview cannot send anything back to the agent.
+- **Forms are the only way back.** See [forms](#forms).
 - **No function calls inside `formatString`.** Only `${/path}` works: [#96](https://gitea.xetk.co.uk/xetk/zed/issues/96).
 - **No local image paths.** `Image` takes http, https or data URLs. Relative and local paths are refused: [#118](https://gitea.xetk.co.uk/xetk/zed/issues/118).
 - **Not registered.** `AudioPlayer` and any component not in the table above. In an A2UI file they show "not supported yet" and an `UNKNOWN_COMPONENT` error. In a `.oui` file they show the warning described under [OpenUI Lang](#openui-lang), with the same error.
-- **Fallbacks, not behaviour.** `Video`, `HtmlView` and `Map` show a card with a link out, not the media or map itself. The interactive components show a chip and do not respond to input: [#157](https://gitea.xetk.co.uk/xetk/zed/issues/157).
+- **Fallbacks, not behaviour.** `Video`, `HtmlView` and `Map` show a card with a link out, not the media or map itself. `Tabs`, `Modal` and `FollowUp` show a chip and do not respond to input: [#157](https://gitea.xetk.co.uk/xetk/zed/issues/157).
 - **Props documented but not rendered.** Text markdown, Box `background`, `border`, `radius` and sizing, Badge `variant`, `pill`, `fontWeight`, `maxWidth` and `padding`, Heading `eyebrow` and `level`, Image `description`, and the `actionLabel` and `onAction` props of Callout and EmptyState.
 - **Box spacing is in pixels.** Box `gap` and `padding` count pixels, while CopilotKit and Row and Column count 4 px steps.
 - **Bindings cannot open links.** `openUrl` always fails.

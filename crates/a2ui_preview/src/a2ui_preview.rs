@@ -10,6 +10,7 @@ pub mod charts;
 pub mod components;
 pub mod data_model;
 pub mod error;
+pub mod form;
 pub mod formatting;
 pub mod functions;
 pub mod inline_preview;
