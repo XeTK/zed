@@ -16,6 +16,7 @@ use acp_thread::ThreadStatus;
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow, bail};
+use fs::Fs;
 use gpui::{App, AsyncApp, Entity, Task, WeakEntity, WindowHandle};
 use project::{AgentId, agent_server_store::AllAgentServersSettings};
 use remote::{ConnectionState, RemoteConnectionOptions};
@@ -23,7 +24,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::Settings as _;
 use std::{collections::BTreeSet, path::Path, time::Duration};
-use fs::Fs;
 use workspace::{MultiWorkspace, OpenMode, Workspace};
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
@@ -232,7 +232,7 @@ async fn workspace_for_thread(
                 return (Some((window, workspace)), None);
             }
             if multi_workspace.project_groups(cx).iter().any(|group| {
-                group.key.host().as_ref() == host && group.key.path_list() == main_paths
+                group.key.host() == host && group.key.path_list() == main_paths
             }) {
                 listed.get_or_insert(window);
             }
