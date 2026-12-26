@@ -120,13 +120,38 @@ pub fn parse_data_table_props(
     let Some(column_values) = context.list(spec, "columns") else {
         return Err(invalid(spec, "columns", "is required".into()));
     };
-    let columns = column_values
-        .iter()
-        .map(|value| parse_column(spec, value))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut columns: Vec<ColumnProps> = Vec::new();
+    // By position, for rows written as arrays. A null column keeps its place and is not shown.
+    let mut keys = Vec::new();
+    for (index, value) in column_values.iter().enumerate() {
+        let column = match value {
+            Value::Null => {
+                keys.push(None);
+                continue;
+            }
+            Value::String(label) => {
+                // Two columns with one label must not read the same cell.
+                let taken = columns.iter().any(|column| column.key == *label);
+                ColumnProps {
+                    key: if taken {
+                        format!("{label}#{index}")
+                    } else {
+                        label.clone()
+                    },
+                    label: label.clone(),
+                    format: ColumnFormat::default(),
+                    align: Align::default(),
+                }
+            }
+            value => parse_column(spec, value)?,
+        };
+        keys.push(Some(column.key.clone()));
+        columns.push(column);
+    }
     let Some(rows) = context.list(spec, "rows") else {
         return Err(invalid(spec, "rows", "is required".into()));
     };
+    let rows = rows.into_iter().map(|row| keyed_row(row, &keys)).collect();
     let searchable = context.bool(spec, "searchable").unwrap_or(false);
     let page_size = match context.number(spec, "pageSize") {
         None => DEFAULT_PAGE_SIZE,
@@ -142,6 +167,19 @@ pub fn parse_data_table_props(
         searchable,
         page_size,
     })
+}
+
+/// A row written as an array, as an object keyed by column. Extra cells are dropped.
+fn keyed_row(row: Value, keys: &[Option<String>]) -> Value {
+    match row {
+        Value::Array(cells) => Value::Object(
+            keys.iter()
+                .zip(cells)
+                .filter_map(|(key, cell)| Some((key.clone()?, cell)))
+                .collect(),
+        ),
+        row => row,
+    }
 }
 
 fn parse_column(spec: &ComponentSpec, value: &Value) -> Result<ColumnProps, ProtocolError> {
@@ -714,6 +752,33 @@ mod tests {
     }
 
     #[test]
+    fn string_columns_and_array_rows_are_read_by_position() {
+        let (result, errors) = parse_with(
+            json!({"id": "t", "component": "DataTable",
+                "columns": ["a", null, "b", "a"],
+                "rows": [["1", "hidden", "2", "3", "extra"], ["4"], {"a": "5"}]}),
+            parse_data_table_props,
+        );
+        assert!(errors.is_empty());
+        let props = result.expect("table props");
+        let keys: Vec<&str> = props
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect();
+        assert_eq!(keys, ["a", "b", "a#3"]);
+        assert_eq!(props.columns[2].label, "a");
+        assert_eq!(
+            props.rows,
+            [
+                json!({"a": "1", "b": "2", "a#3": "3"}),
+                json!({"a": "4"}),
+                json!({"a": "5"}),
+            ]
+        );
+    }
+
+    #[test]
     fn scenario_cells_show_their_column_format() {
         let shown = |format, value: Value| display_text(format, &value).expect("a valid cell");
         assert_eq!(shown(ColumnFormat::Number, json!(1234.5)), "1,234.5");
@@ -1143,7 +1208,7 @@ mod tests {
     #[test]
     fn parse_rejects_bad_columns_and_page_sizes() {
         for columns in [
-            json!(["not an object"]),
+            json!([42]),
             json!([{"label": "no key"}]),
             json!([{"key": "a", "format": "sparkline"}]),
             json!([{"key": "a", "align": "justify"}]),

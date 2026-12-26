@@ -2682,7 +2682,7 @@
       },
       "DataTable": {
         "type": "object",
-        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10",
+        "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10. Shorthand: a column may be a plain string (its key and label) and a row an array of cells in column order",
         "properties": {
           "columns": {
             "type": "array",
@@ -2718,14 +2718,16 @@
               },
               "required": [
                 "key"
-              ]
+              ],
+              "x-shorthand": "string"
             }
           },
           "rows": {
             "type": "array",
             "items": {
               "type": "object",
-              "additionalProperties": {}
+              "additionalProperties": {},
+              "x-shorthand": "array"
             }
           },
           "title": {
@@ -4223,7 +4225,7 @@
     },
     "DataTable": {
       "signature": "DataTable(columns: {key: string, label?: string, format?: \"text\" | \"number\" | \"currency\" | \"percent\" | \"compact\" | \"badge\" | \"date\", align?: \"left\" | \"center\" | \"right\"}[], rows: Record<string, any>[], title?: string, searchable?: boolean, pageSize?: number)",
-      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10"
+      "description": "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10. Shorthand: a column may be a plain string (its key and label) and a row an array of cells in column order"
     },
     "LineChart": {
       "signature": "LineChart(data: {x: string | number, y: number, series?: string}[], title?: string, subtitle?: string, format?: \"number\" | \"currency\" | \"percent\" | \"compact\", unit?: string, height?: number, curve?: boolean)",

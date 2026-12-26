@@ -1259,6 +1259,8 @@ fn validate(
             let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) else {
                 return without_unknown(Node::List(items));
             };
+            // A string shorthand marks a list read by position, so an invalid item holds its place.
+            let keeps_positions = shorthand(item_schema) == Some("string");
             let items = items
                 .into_iter()
                 .enumerate()
@@ -1270,6 +1272,7 @@ fn validate(
                         &format!("{path}/{index}"),
                         issues,
                     )
+                    .or_else(|| keeps_positions.then_some(Node::Data(Value::Null)))
                 })
                 .collect();
             Some(Node::List(items))
@@ -1277,6 +1280,20 @@ fn validate(
         (Some("array"), _) => mismatch(issues, path, "array"),
         (Some("object"), Node::Map(entries)) => {
             validate_object(library, entries, schema, path, issues)
+        }
+        (Some("object"), node @ Node::Data(Value::String(_)))
+            if shorthand(schema) == Some("string") =>
+        {
+            Some(node)
+        }
+        // The host maps these cells by position, so a dropped one must not shift the rest.
+        (Some("object"), Node::List(items)) if shorthand(schema) == Some("array") => {
+            Some(Node::List(
+                items
+                    .into_iter()
+                    .map(|item| without_unknown(item).unwrap_or(Node::Data(Value::Null)))
+                    .collect(),
+            ))
         }
         (Some("object"), _) => mismatch(issues, path, "object"),
         (_, node) => {
@@ -1303,6 +1320,11 @@ fn validate(
             }
         }
     }
+}
+
+/// The other JSON type a schema's `x-shorthand` lets stand for an object. The host expands it.
+fn shorthand(schema: &Json) -> Option<&str> {
+    schema.get("x-shorthand").and_then(Json::as_str)
 }
 
 fn is_kept_unknown(node: &Node) -> bool {
