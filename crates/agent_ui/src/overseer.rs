@@ -2,7 +2,7 @@
 //! the agent server named [`OVERSEER_AGENT_ID`] in `agent_servers`, so setting it up is a settings
 //! entry. This module opens it, keeps track of its repeating check, and draws its sidebar row.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use acp_thread::{AcpThread, AcpThreadEvent, AgentThreadEntry};
@@ -62,8 +62,8 @@ pub struct OverseerChecks {
     next_check: Option<DateTime<Utc>>,
     /// Recurring cron jobs by id, described as Claude Code does ("Every 20 minutes").
     recurring: BTreeMap<String, String>,
-    /// Set when a scheduling result could not be read, so the row does not pass off stale state.
-    unreadable: bool,
+    /// Tools whose last result could not be read, so the row does not pass off stale state.
+    unreadable: BTreeSet<String>,
     _forget_when_due: Option<Task<()>>,
 }
 
@@ -133,12 +133,19 @@ impl OverseerChecks {
         thread: WeakEntity<AcpThread>,
         cx: &mut Context<Self>,
     ) {
+        let tool = meta
+            .get(CLAUDE_CODE_META)
+            .and_then(|claude| claude[TOOL_NAME].as_str())
+            .unwrap_or_default();
         match self.apply_tool_result(meta, cx) {
             Ok(false) => return,
-            Ok(true) => self.unreadable = false,
+            // Only the same tool can vouch for the state it failed to report.
+            Ok(true) => {
+                self.unreadable.remove(tool);
+            }
             Err(error) => {
                 log::error!("could not read the overseer's scheduling result: {error:#}");
-                self.unreadable = true;
+                self.unreadable.insert(tool.to_string());
             }
         }
         self.thread = Some(thread);
@@ -195,7 +202,7 @@ impl OverseerChecks {
 
     /// When the next check is, or `None` when nothing is scheduled.
     fn describe(&self) -> Option<String> {
-        if self.unreadable {
+        if !self.unreadable.is_empty() {
             return Some("Check status unknown".to_string());
         }
         if let Some(next_check) = self.next_check {
@@ -557,6 +564,11 @@ mod tests {
 
         run_tool(&overseer, panel, "a", "ScheduleWakeup", json!({}), cx);
         assert_eq!(schedule(cx).as_deref(), Some("Check status unknown"));
+
+        let job = json!({ "id": "a1", "humanSchedule": "Every hour", "recurring": true });
+        run_tool(&overseer, panel, "c", "CronCreate", job, cx);
+        assert_eq!(schedule(cx).as_deref(), Some("Check status unknown"));
+        run_tool(&overseer, panel, "d", "CronDelete", json!({ "id": "a1" }), cx);
 
         let wakeup = json!({ "scheduledFor": 0, "stopped": true });
         run_tool(&overseer, panel, "b", "ScheduleWakeup", wakeup, cx);
