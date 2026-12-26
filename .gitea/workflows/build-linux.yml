@@ -1,0 +1,107 @@
+# Builds the fork for x86_64 Linux with the project's own scripts (script/linux
+# for the system packages, script/bundle-linux for the build and the archive)
+# and keeps the result as a workflow artifact. It publishes nothing: no
+# release, no update feed, no secrets.
+#
+# It runs only when started by hand or when a pull request changes this file,
+# because a release build of Zed is heavy.
+#
+# Where it runs: the `nixos-heavy` lane of the nixos-runner VM (8 cores, 16 GiB,
+# xetk-infra/nixos-runners). That runner is NixOS, so a binary built on the
+# host would point at /nix/store and not run on an ordinary distribution. The
+# job therefore runs in an Ubuntu 22.04 container, the same base upstream
+# builds its Linux releases on, so script/linux (apt) works unchanged and the
+# archive runs on Debian and Ubuntu.
+#
+# Memory is the limit on that runner. The defaults below are the light
+# settings: fewer parallel compiles, no link-time optimisation, no debug info.
+# The job prints the peak memory it used, so the settings can be tuned from
+# real numbers. Release-quality settings are `light: false`.
+name: build-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Parallel compile jobs (lower uses less memory)"
+        default: "6"
+      light:
+        description: "Light settings: no LTO, no debug info (true or false)"
+        default: "true"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".gitea/workflows/build-linux.yml"
+
+# One at a time: two Zed builds at once would not fit in the runner's memory.
+concurrency:
+  group: build-linux
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  build:
+    runs-on: nixos-heavy
+    timeout-minutes: 240
+    container:
+      image: catthehacker/ubuntu:act-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install system packages with the project's script
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends time
+          ./script/linux
+
+      - name: Use the pinned Rust toolchain
+        run: |
+          . "${HOME}/.cargo/env"
+          rustup toolchain install
+          rustup show
+          cargo --version
+
+      - name: Build and bundle zed, cli and remote_server
+        env:
+          CARGO_BUILD_JOBS: ${{ github.event.inputs.jobs || '6' }}
+          LIGHT: ${{ github.event.inputs.light || 'true' }}
+        run: |
+          . "${HOME}/.cargo/env"
+          if [ "${LIGHT}" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_DEBUG=0
+          fi
+          free -m
+          nproc
+          df -h .
+          # --skip-sentry: no symbol upload. `time -v` records peak memory.
+          /usr/bin/time -v ./script/bundle-linux --skip-sentry 2> >(tee build-time.txt >&2)
+
+      - name: Report peak memory and sizes
+        if: always()
+        run: |
+          grep -E "Maximum resident set size|Elapsed \(wall clock\)" build-time.txt || true
+          ls -lh target/release/zed-linux-*.tar.gz target/zed-remote-server-linux-*.gz || true
+          df -h .
+
+      - name: Keep the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: zed-linux-x86_64
+          path: |
+            target/release/zed-linux-*.tar.gz
+            target/zed-remote-server-linux-*.gz
+            build-time.txt
+          retention-days: 14
