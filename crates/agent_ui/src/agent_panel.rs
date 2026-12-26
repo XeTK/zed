@@ -12782,7 +12782,62 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_thread_control_loads_a_listed_project_to_resume_its_thread(
+    async fn scenario_a_thread_whose_folder_is_gone_cannot_be_resumed(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx) = setup_visible_panel(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        cx.run_until_parked();
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        let gone = PathList::new(&[Path::new("/gone")]);
+        let thread_id = crate::thread_metadata_store::ThreadId::new();
+        cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.restore_project_groups(
+                    vec![workspace::SerializedProjectGroupState {
+                        key: workspace::ProjectGroupKey::new(None, gone.clone()),
+                        expanded: true,
+                    }],
+                    cx,
+                );
+            });
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.save(
+                    crate::thread_metadata_store::ThreadMetadata {
+                        thread_id,
+                        session_id: Some(acp_v2::SessionId::new("gone-project")),
+                        agent_id: project::AgentId::new("stub"),
+                        title: Some("Thread in a deleted folder".into()),
+                        title_override: None,
+                        updated_at: chrono::Utc::now(),
+                        created_at: Some(chrono::Utc::now()),
+                        interacted_at: None,
+                        worktree_paths: WorktreePaths::from_folder_paths(&gone),
+                        remote_connection: None,
+                        archived: false,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let error = control_call(
+            "claim_thread",
+            json!({ "id": thread_id.to_key_string(), "_client": "overseer" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no longer exists"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_a_listed_project_is_loaded_in_the_background(
         cx: &mut TestAppContext,
     ) {
         use settings::{ThreadControlMode, ThreadControlPermission};
@@ -12860,13 +12915,13 @@ mod tests {
             multi_workspace.read(cx).workspace().clone()
         });
 
-        control_call(
-            "claim_thread",
-            json!({ "id": thread_id.to_key_string(), "_client": "overseer" }),
-            &mut cx,
-        )
-        .await
-        .unwrap();
+        // Two at once, which must not load the project twice.
+        let params = json!({ "id": thread_id.to_key_string(), "_client": "overseer" });
+        let first = start_control_call("claim_thread", params.clone(), &mut cx);
+        let second = start_control_call("claim_thread", params, &mut cx);
+        cx.run_until_parked();
+        first.await.unwrap();
+        second.await.unwrap();
 
         cx.update(|window, cx| {
             let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();

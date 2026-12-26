@@ -17,13 +17,13 @@ use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow, bail};
 use fs::Fs;
-use gpui::{App, AsyncApp, Entity, Task, WeakEntity, WindowHandle};
+use gpui::{App, AsyncApp, Entity, Global, Task, WeakEntity, WindowHandle};
 use project::{AgentId, agent_server_store::AllAgentServersSettings};
 use remote::{ConnectionState, RemoteConnectionOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::Settings as _;
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 use workspace::{MultiWorkspace, OpenMode, Workspace};
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
@@ -149,6 +149,12 @@ pub async fn send_message(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     Ok(json!({ "sent": true, "id": params.id }))
 }
 
+/// Held while a thread is being opened, so two calls at once cannot load its project twice.
+#[derive(Default)]
+struct OpeningThread(Arc<futures::lock::Mutex<()>>);
+
+impl Global for OpeningThread {}
+
 /// The view of a thread, opening the thread in its project's agent panel first
 /// if it is not already open.
 async fn open_thread_view(
@@ -159,6 +165,11 @@ async fn open_thread_view(
     Entity<crate::conversation_view::ThreadView>,
 )> {
     let thread_id = metadata.thread_id;
+    if let Some(found) = cx.update(|cx| find_open_thread_view(thread_id, cx)) {
+        return Ok(found);
+    }
+    let lock = cx.update(|cx| cx.default_global::<OpeningThread>().0.clone());
+    let _opening = lock.lock().await;
     if let Some(found) = cx.update(|cx| find_open_thread_view(thread_id, cx)) {
         return Ok(found);
     }
@@ -257,10 +268,27 @@ async fn workspace_for_thread(
             host_name(host)
         );
     }
+    // Loading a project starts its language servers, so here every folder must be in reach.
+    if !cx.update(|cx| {
+        let policy = Policy::current(cx);
+        paths
+            .paths()
+            .iter()
+            .all(|path| policy.includes([path.as_path()]))
+    }) {
+        bail!(
+            "the thread's project ({}) is partly outside the projects thread control is limited to. Open it in Zed, then try again",
+            describe_folders(metadata)
+        );
+    }
     // Opening a folder that has been deleted, such as a removed git worktree, would show an empty project.
     let fs = cx.update(|cx| <dyn Fs>::global(cx));
     for path in paths.paths() {
-        if fs.metadata(path).await?.is_none() {
+        let found = fs
+            .metadata(path)
+            .await
+            .with_context(|| format!("could not read the folder {}", path.display()))?;
+        if found.is_none() {
             bail!("the thread's folder {} no longer exists", path.display());
         }
     }
