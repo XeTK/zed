@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::Settings as _;
 use std::{collections::BTreeSet, path::Path, time::Duration};
-use workspace::MultiWorkspace;
-use workspace::Workspace;
+use fs::Fs;
+use workspace::{MultiWorkspace, OpenMode, Workspace};
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
 const OPEN_THREAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -163,47 +163,38 @@ async fn open_thread_view(
         return Ok(found);
     }
 
-    let opened = cx.update(|cx| -> Result<()> {
-        for window in cx.windows() {
-            let Some(window) = window.downcast::<MultiWorkspace>() else {
-                continue;
-            };
-            let Ok(multi_workspace) = window.read(cx) else {
-                continue;
-            };
-            let Some(workspace) = multi_workspace.workspace_for_paths(
-                metadata.folder_paths(),
-                metadata.remote_connection.as_ref(),
-                cx,
-            ) else {
-                continue;
-            };
-            let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
-                continue;
-            };
-            let agent = Agent::from(metadata.agent_id.clone());
-            window.update(cx, |_, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.load_agent_thread(
-                        agent,
-                        thread_id,
-                        None,
-                        None,
-                        false,
-                        AgentThreadSource::AgentPanel,
-                        window,
-                        cx,
-                    );
-                });
-            })?;
-            return Ok(());
+    let (window, workspace) = workspace_for_thread(metadata, cx).await?;
+    // A workspace that was only just loaded gets its panels a little later.
+    let started = std::time::Instant::now();
+    let panel = loop {
+        if let Some(panel) = cx.update(|cx| workspace.read(cx).panel::<AgentPanel>(cx)) {
+            break panel;
         }
-        bail!(
-            "the thread's project ({}) is not open in Zed, so it cannot be opened",
-            describe_folders(metadata)
-        )
-    });
-    opened?;
+        if started.elapsed() > OPEN_THREAD_TIMEOUT {
+            bail!(
+                "Zed has no agent panel for {}; open that project in Zed and try again",
+                describe_folders(metadata)
+            );
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    };
+    let agent = Agent::from(metadata.agent_id.clone());
+    window.update(cx, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.load_agent_thread(
+                agent,
+                thread_id,
+                None,
+                None,
+                false,
+                AgentThreadSource::AgentPanel,
+                window,
+                cx,
+            );
+        });
+    })?;
 
     let started = std::time::Instant::now();
     loop {
@@ -217,6 +208,74 @@ async fn open_thread_view(
             .timer(Duration::from_millis(100))
             .await;
     }
+}
+
+/// The workspace for a thread's folders. After a restart Zed loads only the active project of each
+/// window, so a project listed in the sidebar may have to be loaded here, in the background.
+async fn workspace_for_thread(
+    metadata: &ThreadMetadata,
+    cx: &mut AsyncApp,
+) -> Result<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
+    let paths = metadata.folder_paths();
+    let host = metadata.remote_connection.as_ref();
+    let main_paths = metadata.worktree_paths.main_worktree_path_list();
+    let (loaded, listed) = cx.update(|cx| {
+        let mut listed = None;
+        for window in cx.windows() {
+            let Some(window) = window.downcast::<MultiWorkspace>() else {
+                continue;
+            };
+            let Ok(multi_workspace) = window.read(cx) else {
+                continue;
+            };
+            if let Some(workspace) = multi_workspace.workspace_for_paths(paths, host, cx) {
+                return (Some((window, workspace)), None);
+            }
+            if multi_workspace.project_groups(cx).iter().any(|group| {
+                group.key.host().as_ref() == host && group.key.path_list() == main_paths
+            }) {
+                listed.get_or_insert(window);
+            }
+        }
+        (None, listed)
+    });
+    if let Some(found) = loaded {
+        return Ok(found);
+    }
+    let Some(window) = listed else {
+        bail!(
+            "the thread's project ({}) is not open in Zed. Open it in Zed, then try again",
+            describe_folders(metadata)
+        );
+    };
+    if host.is_some() {
+        bail!(
+            "the thread's project ({}) is not open in Zed: it is on {} and is not connected. Open it from the threads sidebar, then try again",
+            describe_folders(metadata),
+            host_name(host)
+        );
+    }
+    // Opening a folder that has been deleted, such as a removed git worktree, would show an empty project.
+    let fs = cx.update(|cx| <dyn Fs>::global(cx));
+    for path in paths.paths() {
+        if fs.metadata(path).await?.is_none() {
+            bail!("the thread's folder {} no longer exists", path.display());
+        }
+    }
+    let workspace = window
+        .update(cx, |multi_workspace, window, cx| {
+            multi_workspace.find_or_create_local_workspace(
+                paths.clone(),
+                None,
+                None,
+                OpenMode::Add,
+                None,
+                window,
+                cx,
+            )
+        })?
+        .await?;
+    Ok((window, workspace))
 }
 
 fn find_open_thread_view(

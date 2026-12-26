@@ -12782,6 +12782,100 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_thread_control_loads_a_listed_project_to_resume_its_thread(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx) = setup_visible_panel(cx).await;
+        cx.run_until_parked();
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        cx.update(|_, cx| {
+            cx.observe_new(|workspace: &mut Workspace, window, cx| {
+                let Some(window) = window else {
+                    return;
+                };
+                let panel = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+                panel.update(cx, |panel, cx| {
+                    panel.connection_store.update(cx, |store, cx| {
+                        store.restart_connection(
+                            Agent::Stub,
+                            Rc::new(StubAgentServer::new(SessionTrackingConnection::new())),
+                            cx,
+                        );
+                    });
+                });
+                workspace.add_panel(panel, window, cx);
+            })
+            .detach();
+        });
+
+        // As after a restart: the sidebar lists the project, but it is not loaded.
+        let fs = cx.update(|_, cx| <dyn fs::Fs>::global(cx));
+        fs.as_fake()
+            .insert_tree("/other", json!({ "file.txt": "" }))
+            .await;
+        let other = PathList::new(&[Path::new("/other")]);
+        cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.restore_project_groups(
+                    vec![workspace::SerializedProjectGroupState {
+                        key: workspace::ProjectGroupKey::new(None, other.clone()),
+                        expanded: true,
+                    }],
+                    cx,
+                );
+            });
+        });
+        let thread_id = crate::thread_metadata_store::ThreadId::new();
+        cx.update(|_, cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.save(
+                    crate::thread_metadata_store::ThreadMetadata {
+                        thread_id,
+                        session_id: Some(acp_v2::SessionId::new("unloaded-project")),
+                        agent_id: project::AgentId::new("stub"),
+                        title: Some("Thread in an unloaded project".into()),
+                        title_override: None,
+                        updated_at: chrono::Utc::now(),
+                        created_at: Some(chrono::Utc::now()),
+                        interacted_at: None,
+                        worktree_paths: WorktreePaths::from_folder_paths(&other),
+                        remote_connection: None,
+                        archived: false,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let active = cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            multi_workspace.read(cx).workspace().clone()
+        });
+
+        control_call(
+            "claim_thread",
+            json!({ "id": thread_id.to_key_string(), "_client": "overseer" }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+
+        cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            let multi_workspace = multi_workspace.read(cx);
+            assert_eq!(multi_workspace.workspaces().count(), 2, "loaded");
+            assert_eq!(multi_workspace.workspace(), &active, "but not switched to");
+        });
+    }
+
+    #[gpui::test]
     async fn scenario_an_external_agent_s_subagents_show_in_its_workflow(cx: &mut TestAppContext) {
         let (panel, mut cx, _) = setup_panel_with_thread(cx).await;
         let (thread_id, root) = panel.read_with(&cx, |panel, cx| {
