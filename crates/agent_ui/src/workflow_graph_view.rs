@@ -225,6 +225,7 @@ fn overseer_surface(overseer: ThreadId, cx: &App) -> String {
             None if thread.claimed => "claim ended (past)".to_string(),
             None => "not claimed".to_string(),
         };
+        let follow = follow_button(&format!("follow-{index}"), "Follow", &id);
         let message = thread.last_message.as_deref().map_or_else(
             || "no message from the overseer".to_string(),
             |message| format!("last message: {}", preview(message)),
@@ -237,6 +238,7 @@ fn overseer_surface(overseer: ThreadId, cx: &App) -> String {
                 metadata.display_title()
             ),
         }));
+        details.push(follow);
     }
     if details.len() == 1 {
         details.push(json!({
@@ -245,7 +247,20 @@ fn overseer_surface(overseer: ThreadId, cx: &App) -> String {
             "text": "The overseer has not started, claimed or messaged a thread.",
         }));
     }
+    details.insert(
+        0,
+        follow_button("follow-overseer", "Follow the overseer", &overseer_key),
+    );
     surface_jsonl("Overseer", vec![(None, fold_subagents(nodes, cx))], details)
+}
+
+fn follow_button(id: &str, label: &str, thread_id: &str) -> Value {
+    json!({
+        "id": id,
+        "component": "Button",
+        "label": label,
+        "action": { "name": "follow", "context": { "thread_id": thread_id } },
+    })
 }
 
 fn preview(message: &str) -> String {
@@ -331,11 +346,19 @@ fn graph_text(key: GraphKey, cx: &App) -> String {
                 Value::Array(nodes) => nodes,
                 _ => Vec::new(),
             };
-            surface_jsonl(
-                "Workflow",
-                vec![(None, fold_subagents(nodes, cx))],
-                Vec::new(),
-            )
+            let buttons = nodes
+                .iter()
+                .filter(|node| node["kind"] == "thread")
+                .enumerate()
+                .filter_map(|(index, node)| {
+                    Some(follow_button(
+                        &format!("follow-{index}"),
+                        &format!("Follow {}", node["title"].as_str()?),
+                        node["id"].as_str()?,
+                    ))
+                })
+                .collect();
+            surface_jsonl("Workflow", vec![(None, fold_subagents(nodes, cx))], buttons)
         }
         GraphKey::Overview => {
             let since = chrono::Utc::now() - chrono::Duration::hours(OVERVIEW_HOURS);
@@ -479,7 +502,7 @@ fn open_thread_handler() -> ActionHandler {
             }
             return;
         }
-        if event.name != "open_thread" {
+        if !matches!(event.name.as_str(), "open_thread" | "follow") {
             return;
         }
         let thread_id = ThreadMetadataStore::global(cx)
@@ -488,6 +511,9 @@ fn open_thread_handler() -> ActionHandler {
             .map(|metadata| metadata.thread_id)
             .find(|thread_id| thread_id.to_key_string() == thread_key);
         match thread_id {
+            Some(thread_id) if event.name == "follow" => {
+                crate::follow_thread::start(thread_id, window, cx)
+            }
             Some(thread_id) => open_thread(thread_id, window, cx),
             None => log::error!("no thread with id {thread_key}"),
         }
@@ -496,19 +522,21 @@ fn open_thread_handler() -> ActionHandler {
 
 /// Opens the thread where it already is, in any window, as a tab or in an agent panel. Otherwise
 /// loads it in the workspace that holds its folders, or in this window's current one.
+/// Without `focus`, it is shown but neither the window nor the thread takes the keyboard.
 pub(crate) fn open_thread(thread_id: ThreadId, window: &mut Window, cx: &mut App) {
     let Some(current) = window.window_handle().downcast::<MultiWorkspace>() else {
         return;
     };
     // Deferred because the current window is being updated, and cannot be read until that ends.
     cx.defer(move |cx| {
-        open_thread_in_its_window(thread_id, current, cx).log_err();
+        open_thread_in_its_window(thread_id, current, true, cx).log_err();
     });
 }
 
 pub(crate) fn open_thread_in_its_window(
     thread_id: ThreadId,
     current: WindowHandle<MultiWorkspace>,
+    focus: bool,
     cx: &mut App,
 ) -> Result<()> {
     let metadata = ThreadMetadataStore::global(cx)
@@ -566,16 +594,23 @@ pub(crate) fn open_thread_in_its_window(
     };
 
     window.update(cx, |multi_workspace, window, cx| {
-        window.activate_window();
+        if focus {
+            window.activate_window();
+        }
         multi_workspace.activate(workspace.clone(), None, window, cx);
         multi_workspace.retain_active_workspace(cx);
         workspace.update(cx, |workspace, cx| {
             if let Some(tab) = tab {
-                workspace.activate_item(&tab, true, true, window, cx);
+                workspace.activate_item(&tab, focus, focus, window, cx);
                 return Ok(());
             }
+            if focus {
+                workspace.focus_panel::<AgentPanel>(window, cx);
+            } else {
+                workspace.open_panel::<AgentPanel>(window, cx);
+            }
             let panel = workspace
-                .focus_panel::<AgentPanel>(window, cx)
+                .panel::<AgentPanel>(cx)
                 .context("the agent panel is not loaded")?;
             panel.update(cx, |panel, cx| {
                 panel.load_agent_thread(
@@ -583,7 +618,7 @@ pub(crate) fn open_thread_in_its_window(
                     thread_id,
                     None,
                     None,
-                    true,
+                    focus,
                     AgentThreadSource::AgentPanel,
                     window,
                     cx,

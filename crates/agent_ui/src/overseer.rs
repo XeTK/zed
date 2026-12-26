@@ -22,7 +22,9 @@ use crate::thread_control::live_conversation_views;
 use crate::thread_lineage::{Driven, ThreadLineage};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
 use crate::workflow_graph_view::{open_thread_in_its_window, show_overseer_graph};
-use crate::{Agent, AgentPanel, AgentThreadSource, OpenOverseer, StopOverseerChecks};
+use crate::{
+    Agent, AgentPanel, AgentThreadSource, FollowOverseer, OpenOverseer, StopOverseerChecks,
+};
 
 pub const OVERSEER_AGENT_ID: &str = "Overseer";
 
@@ -199,7 +201,6 @@ fn record_driven(
 
 impl OverseerChecks {
     /// The thread the overseer acted on last.
-    #[cfg(test)]
     pub(crate) fn driving(&self) -> Option<ThreadId> {
         self.driving
     }
@@ -298,7 +299,7 @@ pub fn open_overseer(window: &mut Window, cx: &mut App) {
                 .map(|view| view.thread_id)
         });
         if let Some(thread_id) = existing {
-            open_thread_in_its_window(thread_id, window, cx).log_err();
+            open_thread_in_its_window(thread_id, window, true, cx).log_err();
             return;
         }
         window
@@ -421,6 +422,18 @@ pub fn render_sidebar_row(cx: &App) -> Option<impl IntoElement> {
             .child(div().flex_1())
             .when(saved_overseer(cx).is_some(), |row| {
                 row.child(
+                    IconButton::new("follow-overseer", IconName::Crosshair)
+                        .icon_size(IconSize::Small)
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("Follow the Overseer", &FollowOverseer, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            if let Some(overseer) = saved_overseer(cx) {
+                                crate::follow_thread::start(overseer, window, cx);
+                            }
+                        }),
+                )
+                .child(
                     IconButton::new("show-overseer-workflow", IconName::GitGraph)
                         .icon_size(IconSize::Small)
                         .tooltip(Tooltip::text("Show What the Overseer Is Running"))
@@ -456,7 +469,7 @@ pub fn render_sidebar_row(cx: &App) -> Option<impl IntoElement> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_support::{
         active_session_id, active_thread_id, open_thread_with_connection,
@@ -473,7 +486,7 @@ mod tests {
     use settings::SettingsStore;
     use std::path::Path;
 
-    fn agent(id: &str) -> StubAgentConnection {
+    pub(crate) fn agent(id: &str) -> StubAgentConnection {
         let connection = StubAgentConnection::new()
             .with_agent_id(AgentId::new(id.to_string()))
             .with_supports_load_session(true);
@@ -484,11 +497,11 @@ mod tests {
         connection
     }
 
-    fn update(update: Value) -> acp_v1::SessionUpdate {
+    pub(crate) fn update(update: Value) -> acp_v1::SessionUpdate {
         serde_json::from_value(update).expect("a valid session update")
     }
 
-    async fn setup(
+    pub(crate) async fn setup(
         folders: &[&str],
         cx: &mut TestAppContext,
     ) -> (
@@ -568,7 +581,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn run_thread_tool(
+    pub(crate) fn run_thread_tool(
         connection: &StubAgentConnection,
         panel: &Entity<AgentPanel>,
         id: &str,
