@@ -201,7 +201,6 @@ fn record_driven(
 
 impl OverseerChecks {
     /// The thread the overseer acted on last.
-    #[cfg(test)]
     pub(crate) fn driving(&self) -> Option<ThreadId> {
         self.driving
     }
