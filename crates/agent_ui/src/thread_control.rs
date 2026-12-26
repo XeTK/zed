@@ -25,6 +25,7 @@ use crate::AgentPanel;
 use crate::conversation_view::ConversationView;
 use crate::thread_lineage::ThreadLineage;
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
+use acp_thread::claude_usage::{ClaudeUsage, UsageWindow};
 use acp_thread::{AcpThread, AgentThreadEntry, MentionUri, ThreadStatus, ToolCallStatus};
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
@@ -298,6 +299,7 @@ pub(crate) async fn handle_request(
         "list_threads" => cx.update(|cx| list_threads(params, cx)),
         "get_thread" => get_thread(params, cx).await,
         "get_handoff" => get_handoff(params, cx).await,
+        "get_usage" => cx.update(|cx| Ok(get_usage(cx))),
         "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
         "list_prompts" => prompts::list_prompts(params, cx).await,
@@ -553,6 +555,43 @@ fn thread_status(thread: &AcpThread) -> &'static str {
     } else {
         "idle"
     }
+}
+
+/// The Claude plan limits, and what each open thread has cost so far.
+fn get_usage(cx: &App) -> Value {
+    let usage = ClaudeUsage::current(Utc::now(), cx);
+    let window = |window: Option<UsageWindow>| {
+        window.map(|window| {
+            json!({
+                "used_percent": window.used_percent(),
+                "resets_at": window.resets_at.to_rfc3339(),
+            })
+        })
+    };
+    let policy = Policy::current(cx);
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    let threads: Vec<Value> = live_threads(cx)
+        .into_iter()
+        .filter_map(|(thread_id, thread)| {
+            let metadata = store.entry(thread_id).filter(|metadata| {
+                policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
+            })?;
+            let cost = thread.read(cx).cost()?;
+            Some(json!({
+                "id": thread_id.to_key_string(),
+                "title": metadata.display_title(),
+                "cost": { "amount": cost.amount, "currency": cost.currency.to_string() },
+            }))
+        })
+        .collect();
+    json!({
+        "limits": usage.map(|usage| json!({
+            "five_hour": window(usage.five_hour),
+            "seven_day": window(usage.seven_day),
+            "updated_at": usage.updated_at.to_rfc3339(),
+        })),
+        "threads": threads,
+    })
 }
 
 fn list_threads(params: Value, cx: &App) -> Result<Value> {
@@ -1396,6 +1435,15 @@ mod tests {
                 ("docs".to_string(), vec!["notes".to_string()]),
             ]
         );
+    }
+
+    #[gpui::test]
+    async fn scenario_usage_has_no_limits_until_an_agent_reports_them(cx: &mut TestAppContext) {
+        init_test(cx);
+        let usage = handle_request_in_test("get_usage", json!({}), cx)
+            .await
+            .unwrap();
+        assert_eq!(usage, json!({ "limits": null, "threads": [] }));
     }
 
     #[gpui::test]
