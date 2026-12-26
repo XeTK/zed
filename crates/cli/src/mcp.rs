@@ -661,8 +661,8 @@ mod tests {
             })
             .count()
         };
-        assert_eq!(offered("allow"), 2);
-        assert_eq!(offered("ask"), 2);
+        assert_eq!(offered("allow"), 3);
+        assert_eq!(offered("ask"), 3);
         assert_eq!(offered("deny"), 0);
         let read_only = json!({ "mode": "read_only", "permissions": { "open_preview": "allow" } });
         assert_eq!(tool_names(Ok(read_only)), READ_TOOLS);
