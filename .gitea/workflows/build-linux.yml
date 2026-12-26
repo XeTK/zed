@@ -34,8 +34,8 @@ on:
       memory:
         description: "Memory limit for the build container"
         default: "12g"
-      allow_blue:
-        description: "Allow the build on the blue-pve runner (true or false)"
+      allow_small:
+        description: "Allow the build on a runner with under 14 GiB (true or false)"
         default: "false"
   pull_request:
     branches: [main]
@@ -63,23 +63,20 @@ jobs:
     runs-on: nixos-heavy
     timeout-minutes: 240
     steps:
-      - name: Stay off the blue-pve runner unless asked
+      - name: Stay off the small runner unless asked
         # Both NixOS runner VMs carry this label and a job goes to whichever is
-        # free. Blue-pve's runner has 12 GiB and about 30 GB of disk, and its
-        # host is short of memory, so a Zed build does not belong there.
+        # free. The blue-pve runner has 12 GiB of memory and about 30 GB of disk
+        # and its host is short of memory, so a Zed build does not belong there.
+        # (`runner.name` is empty in Gitea, so go by the memory the job can see.)
         env:
-          RUNNER_NAME: ${{ runner.name }}
-          ALLOW_BLUE: ${{ github.event.inputs.allow_blue || 'false' }}
+          ALLOW_SMALL: ${{ github.event.inputs.allow_small || 'false' }}
         run: |
-          echo "runner: ${RUNNER_NAME}"
-          case "${RUNNER_NAME}" in
-            *blue*)
-              if [ "${ALLOW_BLUE}" != "true" ]; then
-                echo "This job landed on the blue-pve runner. Re-run it to try the other runner." >&2
-                exit 1
-              fi
-              ;;
-          esac
+          memory_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+          echo "memory visible to the job: $((memory_kb / 1024)) MiB"
+          if [ "${memory_kb}" -lt 14000000 ] && [ "${ALLOW_SMALL}" != "true" ]; then
+            echo "This job landed on a runner with under 14 GiB. Re-run it to try the other runner." >&2
+            exit 1
+          fi
 
       - name: Check out repository
         uses: actions/checkout@v4
