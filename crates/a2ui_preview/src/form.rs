@@ -976,6 +976,17 @@ mod tests {
     }
 
     #[test]
+    fn scenario_a_button_that_runs_a_function_cannot_send() {
+        for action in ["@Run(refresh)", "@OpenUrl(\"https://example.com\")"] {
+            let report = format!("root = Column([go])\ngo = Button(\"Go\", {action})");
+            assert!(!has_button(&store(&report)), "{action}");
+        }
+        assert!(has_button(&store(
+            "root = Column([go])\ngo = Button(\"Go\", @ToAssistant(\"Yes\"))"
+        )));
+    }
+
+    #[test]
     fn whole_slider_values_are_integers() {
         assert_eq!(number(3.), json!(3));
         assert_eq!(number(0.1 + 0.2), json!(0.3));
