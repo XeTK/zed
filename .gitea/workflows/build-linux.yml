@@ -60,7 +60,9 @@ env:
 
 jobs:
   build:
-    runs-on: nixos-heavy
+    # Green's heavy lane only (xetk-infra/nixos-runners #81 adds the label; until
+    # it is live a job asking for it just waits). The memory check below stays.
+    runs-on: nixos-heavy-big
     timeout-minutes: 240
     steps:
       - name: Stay off the small runner unless asked
