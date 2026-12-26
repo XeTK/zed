@@ -92,7 +92,8 @@ impl A2uiPreviewView {
     ) -> Option<String> {
         // Not waiting for the debounce, so the ID belongs to the text just shown.
         self.reparse(cx);
-        if !form::has_button(&self.store) {
+        // Without an owner anyone without one could read the answer.
+        if owner.is_none() || !form::has_button(&self.store) {
             return None;
         }
         let view = cx.weak_entity();

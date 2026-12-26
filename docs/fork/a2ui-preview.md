@@ -110,7 +110,7 @@ The answer:
     "button": "Send",
     "action": "ToAssistant",
     "message": "Answered",
-    "context": {},
+    "agent_context": {},
     "values": { "choice": ["a"], "note": "" }
   }
 }
@@ -118,6 +118,9 @@ The answer:
 
 - `values` has one entry per input, named by its bound `$variable` or data model path, or
   else by its component ID.
+- `values` is what you entered. `button`, `message` and `agent_context` are the agent's words;
+  a `message` that differs from the button's label is shown under it before you press.
+- A preset that matches no option, or that sits in an `obscured` field, is not sent.
 - `status` is also `replaced` (the agent showed changed text in that tab) or `closed` (you
   closed the tab unanswered).
 - A form is sent once. Its controls are then locked.

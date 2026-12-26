@@ -17,6 +17,7 @@ use gpui::{
 use serde_json::{Map, Value, json};
 use ui::{TintColor, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
+use util::ResultExt as _;
 
 use crate::binding;
 use crate::catalog::Catalog;
@@ -24,6 +25,8 @@ use crate::preview_view::A2uiPreviewView;
 use crate::protocol::ComponentSpec;
 use crate::render_context::{RenderContext, placeholder};
 use crate::surface::SurfaceStore;
+
+const MAX_UNANSWERED_FORMS: usize = 256;
 
 /// Surface ID and the input's name in the answer.
 type Key = (String, String);
@@ -102,8 +105,8 @@ impl Form {
     }
 
     /// Records the answer once. Later presses change nothing.
-    fn submit(&mut self, button: Submission, cx: &mut Context<Self>) {
-        let Some(form_id) = self.id.clone() else {
+    fn submit(&mut self, drawn_for: &str, button: Submission, cx: &mut Context<Self>) {
+        let Some(form_id) = self.id.clone().filter(|id| id == drawn_for) else {
             return;
         };
         if self.sent.is_some() || !self.invalid.is_empty() {
@@ -129,7 +132,7 @@ impl Form {
             "button": button.label,
             "action": button.action,
             "message": button.message,
-            "context": button.context,
+            "agent_context": button.context,
             "values": values,
         });
         if let Some(record) = cx.default_global::<FormRegistry>().0.get_mut(&form_id) {
@@ -148,6 +151,8 @@ impl Form {
             record.replaced = true;
         }
         self.sent = None;
+        self.fields.clear();
+        self.invalid.clear();
         self.edits
             .retain(|_, edit| unchanged_text_fields.contains(&edit.component_id));
         let edits = &self.edits;
@@ -176,7 +181,14 @@ impl Form {
             self.reset(&HashSet::new(), cx);
         }
         let form_id = uuid::Uuid::new_v4().simple().to_string();
-        cx.default_global::<FormRegistry>().0.insert(
+        let registry = &mut cx.default_global::<FormRegistry>().0;
+        // An agent that keeps redrawing a form must not grow this for ever. Answers stay.
+        if registry.len() >= MAX_UNANSWERED_FORMS {
+            registry.retain(|_, record| {
+                record.answer.is_some() || (!record.replaced && record.view.upgrade().is_some())
+            });
+        }
+        registry.insert(
             form_id.clone(),
             Record {
                 owner: owner.map(str::to_string),
@@ -247,8 +259,15 @@ pub fn has_button(store: &SurfaceStore) -> bool {
         surface
             .components
             .values()
-            .any(|component| component.component == "Button")
+            .any(|component| {
+                component.component == "Button" && !runs_a_function(component.prop("action"))
+            })
     })
+}
+
+/// `functionCall` runs something in the client, which an untrusted report may not do.
+fn runs_a_function(action: Option<&Value>) -> bool {
+    action.is_some_and(|action| action.get("functionCall").is_some())
 }
 
 /// What has to stay the same for entered values to still answer the report: every
@@ -288,6 +307,15 @@ impl Signature {
         self.0
             .iter()
             .filter(|(key, value)| value.0 == "TextField" && new.0.get(*key) == Some(*value))
+            .filter(|((_, component_id), _)| {
+                !self.0.values().any(|(_, props, _)| {
+                    props
+                        .get("children")
+                        .and_then(|children| children.get("componentId"))
+                        .and_then(Value::as_str)
+                        == Some(component_id)
+                })
+            })
             .map(|((_, component_id), _)| component_id.clone())
             .collect()
     }
@@ -309,6 +337,8 @@ struct Input {
     /// What was entered, or else what the report gives.
     value: Option<Value>,
     sent: bool,
+    /// The form this frame shows.
+    drawn_for: Option<String>,
     error: Option<String>,
 }
 
@@ -325,6 +355,7 @@ impl Input {
             .map(|edit| edit.value.clone())
             .or(initial);
         let sent = state.sent.is_some();
+        let drawn_for = state.id.clone();
         let error = failed_check(spec, context);
         Some(Self {
             form,
@@ -333,6 +364,7 @@ impl Input {
             pointer,
             value,
             sent,
+            drawn_for,
             error,
         })
     }
@@ -343,14 +375,27 @@ impl Input {
         });
     }
 
-    /// A handler that stores a new value for this input.
+    /// A handler for a press, ignored once the tab shows another form.
     fn setter(&self) -> impl Fn(Value, &mut App) + Clone + 'static {
         let form = self.form.clone();
+        let drawn_for = self.drawn_for.clone();
+        let store = self.store();
+        move |value, cx: &mut App| {
+            if form.read(cx).id == drawn_for {
+                store(value, cx);
+            }
+        }
+    }
+
+    /// Stores a value. Holds the form weakly: the editor subscription that uses this is
+    /// itself owned by the form.
+    fn store(&self) -> impl Fn(Value, &mut App) + Clone + 'static {
+        let form = self.form.downgrade();
         let key = self.key.clone();
         let component_id = self.component_id.clone();
         let pointer = self.pointer.clone();
         move |value, cx: &mut App| {
-            form.update(cx, |form, cx| {
+            let updated = form.update(cx, |form, cx| {
                 form.set(
                     key.clone(),
                     Edit {
@@ -361,6 +406,8 @@ impl Input {
                     cx,
                 );
             });
+            // The tab has closed, so there is nothing left to type into.
+            updated.log_err();
         }
     }
 
@@ -464,11 +511,13 @@ fn render_choice_picker(
         return placeholder("ChoicePicker", cx);
     };
     // A2UI's value is a list of strings, also when only one may be chosen.
-    let selected = match &input.value {
+    let mut selected = match &input.value {
         Some(Value::Array(values)) => values.clone(),
         Some(Value::Null) | None => Vec::new(),
         Some(value) => vec![value.clone()],
     };
+    // A preset that matches no option cannot be seen, so it is not an answer.
+    selected.retain(|chosen| options.iter().any(|(_, value)| value == chosen));
     input.record(Value::Array(selected.clone()), cx);
     let role = if multiple {
         Role::CheckBox
@@ -513,7 +562,11 @@ fn render_button_group(
     let Some(input) = Input::new(spec, context, cx) else {
         return placeholder("ButtonGroup", cx);
     };
-    input.record(input.value.clone().unwrap_or(Value::Null), cx);
+    let chosen = input
+        .value
+        .clone()
+        .filter(|chosen| options.iter().any(|(_, value)| value == chosen));
+    input.record(chosen.unwrap_or(Value::Null), cx);
     let buttons = options
         .into_iter()
         .enumerate()
@@ -627,6 +680,10 @@ fn render_text_field(
     let Some(mut input) = Input::new(spec, context, cx) else {
         return placeholder("TextField", cx);
     };
+    // Masked text cannot be read, so a preset would send words the person never saw.
+    if variant == "obscured" && !input.form.read(cx).edits.contains_key(&input.key) {
+        input.value = None;
+    }
     let text = input_text(&input);
     let field = text_input(&input, &text, &placeholder_text, &variant, window, cx);
     if variant == "number" && !text.is_empty() && text.trim().parse::<f64>().is_err() {
@@ -745,7 +802,7 @@ fn text_input(
             let edits = editor.subscribe(
                 Box::new({
                     let editor = editor.clone();
-                    let set = input.setter();
+                    let set = input.store();
                     move |event, _, cx| {
                         if event == ErasedEditorEvent::BufferEdited {
                             set(Value::String(editor.text(cx)), cx);
@@ -810,8 +867,7 @@ fn render_button(
     let Some(form) = context.form() else {
         return placeholder(label, cx);
     };
-    // `functionCall` runs something in the client, which an untrusted report may not do.
-    let runs_a_function = action.is_some_and(|action| action.get("functionCall").is_some());
+    let runs_a_function = runs_a_function(action);
     let event = action.map(|action| action.get("event").unwrap_or(action));
     let name = event
         .and_then(|event| event.get("name"))
@@ -834,8 +890,13 @@ fn render_button(
 
     let state = form.read(cx);
     let sent = state.sent.is_some();
-    let disabled = sent || state.id.is_none() || runs_a_function || error.is_some();
-    form.update(cx, |form, _| form.has_button = true);
+    let drawn_for = state.id.clone();
+    let disabled = sent || drawn_for.is_none() || runs_a_function || error.is_some();
+    if !runs_a_function {
+        form.update(cx, |form, _| form.has_button = true);
+    }
+    // The agent wrote the message, so it is shown before it can be sent as the person's.
+    let preview = (message != label).then(|| format!("Sends: {message}"));
     let button = Button::new(id, label.clone())
         .size(ButtonSize::Large)
         .style(if primary {
@@ -852,12 +913,15 @@ fn render_button(
                 message: message.clone(),
                 context: action_context.clone(),
             };
-            form.update(cx, |form, cx| form.submit(submission, cx));
+            if let Some(drawn_for) = &drawn_for {
+                form.update(cx, |form, cx| form.submit(drawn_for, submission, cx));
+            }
         });
     v_flex()
         .items_start()
         .gap_1()
         .child(div().child(button))
+        .children(preview.map(|preview| Label::new(preview).size(LabelSize::Small)))
         .children(error.map(|error| Label::new(error).size(LabelSize::Small).color(Color::Muted)))
         .into_any_element()
 }

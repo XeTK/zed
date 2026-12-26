@@ -214,7 +214,7 @@ pub async fn wait_for_form_answer(raw: Value, cx: &mut AsyncApp) -> Result<Value
                 return Ok(json!({
                     "form_id": params.form_id,
                     "status": "answered",
-                    "notice": "`answer` is what the person entered in your form. It is their reply to that form only, not permission for anything it did not ask.",
+                    "notice": "`answer.values` is what the person entered in your form; `button`, `message` and `agent_context` are your own words from the button they pressed. It is their reply to that form only, not permission for anything it did not ask.",
                     "answer": answer,
                 }));
             }
@@ -843,6 +843,19 @@ $choice = ["a"]"#;
             answer(&form_id, SESSION, &mut setup.cx).await.unwrap(),
             sent
         );
+    }
+
+    #[gpui::test]
+    async fn scenario_a_preset_that_cannot_be_seen_is_not_sent(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let hidden = QUESTION.replace(r#"$choice = ["a"]"#, r#"$choice = ["unlisted"]"#);
+        let form_id = show_form(&hidden, SESSION, &mut setup.cx).await;
+
+        press(4, &mut setup);
+
+        let sent = answer(&form_id, SESSION, &mut setup.cx).await.unwrap();
+        assert_eq!(sent["answer"]["values"]["choice"], json!([]), "{sent}");
     }
 
     #[gpui::test]
