@@ -791,7 +791,10 @@ $choice = ["a"]"#;
     fn press(tabs: usize, setup: &mut Setup) {
         let workspace = setup.workspace.clone();
         setup.cx.update(|window, cx| {
-            cx.bind_keys([gpui::KeyBinding::new("tab", menu::SelectNext, None)]);
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", menu::SelectNext, None),
+                gpui::KeyBinding::new("tab", editor::actions::Tab, Some("Editor")),
+            ]);
             let item = workspace.read(cx).active_item(cx).expect("the form tab");
             window.focus(&item.item_focus_handle(cx), cx);
         });
@@ -799,7 +802,14 @@ $choice = ["a"]"#;
         for _ in 0..tabs {
             setup.cx.simulate_keystrokes("tab");
         }
-        setup.cx.simulate_keystrokes("space");
+        // A button clicks when the key comes back up, which `simulate_keystrokes` never does.
+        let keystroke = gpui::Keystroke::parse("space").expect("a keystroke");
+        setup.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        setup.cx.simulate_event(gpui::KeyUpEvent { keystroke });
         setup.cx.run_until_parked();
     }
 

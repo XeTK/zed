@@ -400,7 +400,16 @@ impl Render for A2uiPreviewView {
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .bg(cx.theme().colors().editor_background)
-            // Tab and Shift-Tab move between the controls of a form.
+            // Tab and Shift-Tab move between the controls of a form. A multi-line field would
+            // otherwise indent instead, and keep the keyboard.
+            .capture_action(cx.listener(|_, _: &editor::actions::Tab, window, cx| {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|_, _: &editor::actions::Backtab, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .children(status)

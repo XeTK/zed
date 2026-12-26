@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 17);
+        assert_eq!(all.len(), 18);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
@@ -640,6 +640,7 @@ mod tests {
         assert_eq!(required("create_thread"), json!(["project", "text"]));
         assert_eq!(required("open_a2ui_preview"), json!(["path"]));
         assert_eq!(required("show_a2ui_preview"), json!(["title", "content"]));
+        assert_eq!(required("wait_for_form_answer"), json!(["form_id"]));
     }
 
     #[test]
@@ -650,7 +651,14 @@ mod tests {
                 "cancel_turn": "deny", "archive_thread": "deny", "rename_thread": "deny",
                 "open_preview": permission } })))
             .iter()
-            .filter(|name| ["open_a2ui_preview", "show_a2ui_preview"].contains(&name.as_str()))
+            .filter(|name| {
+                [
+                    "open_a2ui_preview",
+                    "show_a2ui_preview",
+                    "wait_for_form_answer",
+                ]
+                .contains(&name.as_str())
+            })
             .count()
         };
         assert_eq!(offered("allow"), 2);
