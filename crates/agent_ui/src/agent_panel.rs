@@ -4485,7 +4485,10 @@ impl AgentPanel {
                     return true;
                 };
                 let thread = thread_view.read(cx).thread.read(cx);
-                thread.connection().supports_load_session() && thread.is_idle_for_retention()
+                thread.connection().supports_load_session()
+                    && thread.is_idle_for_retention()
+                    // It wakes itself up, which it cannot do once it is unloaded.
+                    && !crate::overseer::is_overseer(&thread.connection().agent_id())
             })
             .collect::<Vec<_>>();
 
@@ -12745,8 +12748,22 @@ mod tests {
             Some("continue please"),
             "the message follows the history that was replayed: {user_messages:?}"
         );
+    }
 
-        // A thread whose project is not open cannot be opened.
+    #[gpui::test]
+    async fn scenario_a_thread_whose_project_is_not_open_cannot_be_resumed(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx) = setup_visible_panel(cx).await;
+        cx.run_until_parked();
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+
         let elsewhere = crate::thread_metadata_store::ThreadId::new();
         cx.update(|_, cx| {
             ThreadMetadataStore::global(cx).update(cx, |store, cx| {
@@ -12779,6 +12796,154 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("is not open in Zed"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_a_thread_whose_folder_is_gone_cannot_be_resumed(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx) = setup_visible_panel(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        cx.run_until_parked();
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        let gone = PathList::new(&[Path::new("/gone")]);
+        let thread_id = crate::thread_metadata_store::ThreadId::new();
+        cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.restore_project_groups(
+                    vec![workspace::SerializedProjectGroupState {
+                        key: workspace::ProjectGroupKey::new(None, gone.clone()),
+                        expanded: true,
+                    }],
+                    cx,
+                );
+            });
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.save(
+                    crate::thread_metadata_store::ThreadMetadata {
+                        thread_id,
+                        session_id: Some(acp_v2::SessionId::new("gone-project")),
+                        agent_id: project::AgentId::new("stub"),
+                        title: Some("Thread in a deleted folder".into()),
+                        title_override: None,
+                        updated_at: chrono::Utc::now(),
+                        created_at: Some(chrono::Utc::now()),
+                        interacted_at: None,
+                        worktree_paths: WorktreePaths::from_folder_paths(&gone),
+                        remote_connection: None,
+                        archived: false,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let error = control_call(
+            "claim_thread",
+            json!({ "id": thread_id.to_key_string(), "_client": "overseer" }),
+            &mut cx,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no longer exists"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_a_listed_project_is_loaded_in_the_background(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx) = setup_visible_panel(cx).await;
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        cx.update(|_, cx| {
+            cx.observe_new(|workspace: &mut Workspace, window, cx| {
+                let Some(window) = window else {
+                    return;
+                };
+                let panel = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+                panel.update(cx, |panel, cx| {
+                    panel.connection_store.update(cx, |store, cx| {
+                        store.restart_connection(
+                            Agent::Stub,
+                            Rc::new(StubAgentServer::new(SessionTrackingConnection::new())),
+                            cx,
+                        );
+                    });
+                });
+                workspace.add_panel(panel, window, cx);
+            })
+            .detach();
+        });
+
+        // As after a restart: the sidebar lists the project, but it is not loaded.
+        let fs = cx.update(|_, cx| <dyn fs::Fs>::global(cx));
+        fs.as_fake()
+            .insert_tree("/other", json!({ "file.txt": "" }))
+            .await;
+        let other = PathList::new(&[Path::new("/other")]);
+        cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.restore_project_groups(
+                    vec![workspace::SerializedProjectGroupState {
+                        key: workspace::ProjectGroupKey::new(None, other.clone()),
+                        expanded: true,
+                    }],
+                    cx,
+                );
+            });
+        });
+        let thread_id = crate::thread_metadata_store::ThreadId::new();
+        cx.update(|_, cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.save(
+                    crate::thread_metadata_store::ThreadMetadata {
+                        thread_id,
+                        session_id: Some(acp_v2::SessionId::new("unloaded-project")),
+                        agent_id: project::AgentId::new("stub"),
+                        title: Some("Thread in an unloaded project".into()),
+                        title_override: None,
+                        updated_at: chrono::Utc::now(),
+                        created_at: Some(chrono::Utc::now()),
+                        interacted_at: None,
+                        worktree_paths: WorktreePaths::from_folder_paths(&other),
+                        remote_connection: None,
+                        archived: false,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let active = cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            multi_workspace.read(cx).workspace().clone()
+        });
+
+        // Two at once, which must not load the project twice.
+        let params = json!({ "id": thread_id.to_key_string(), "_client": "overseer" });
+        let first = start_control_call("claim_thread", params.clone(), &mut cx);
+        let second = start_control_call("claim_thread", params, &mut cx);
+        cx.run_until_parked();
+        first.await.unwrap();
+        second.await.unwrap();
+
+        cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten().unwrap();
+            let multi_workspace = multi_workspace.read(cx);
+            assert_eq!(multi_workspace.workspaces().count(), 2, "loaded");
+            assert_eq!(multi_workspace.workspace(), &active, "but not switched to");
+        });
     }
 
     #[gpui::test]

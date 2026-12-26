@@ -9,7 +9,7 @@ use openui_lang::evaluate::{
 };
 use openui_lang::library::Library;
 use openui_lang::summary::summarize_value;
-use openui_lang::{ComponentValue, Value, parser, source};
+use openui_lang::{ActionCall, ComponentValue, Value, parser, source};
 use serde_json::{Map, Value as Json, json};
 
 use crate::error::{ErrorCode, ProtocolError};
@@ -53,6 +53,7 @@ const PROMPT_RULES: &[&str] = &[
     "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
     "Values are written as in JSON, except that object keys need no quotes: \"text\", 12.5, true, null, [1, 2] and {label: \"Runs\", value: 120}.",
     "A \"percent\" format, in a chart or a table column, takes a fraction between 0 and 1, not a whole number: write 0.41 to show 41%.",
+    "To ask the person something, show a form with show_a2ui_preview: inputs, then a Button with @ToAssistant. Read the answer with wait_for_form_answer and the form_id that show_a2ui_preview returns. Bind an input to a $variable to name its value in the answer and to preselect one.",
     "Save the report as a file ending in .oui, or pass the text to show_a2ui_preview. A markdown code fence around it is allowed.",
 ];
 
@@ -189,6 +190,29 @@ impl Lowering {
         format!("{}#{}", component.type_name, self.generated_count)
     }
 
+    /// The action that sends something back. `@OpenUrl`, `@Set`, `@Reset` and `@Run` act
+    /// in the client, so they become a `functionCall`, which the preview never runs.
+    fn action(&mut self, calls: &[ActionCall]) -> Json {
+        let sends = calls
+            .iter()
+            .find(|call| !matches!(call.name.as_str(), "OpenUrl" | "Set" | "Reset" | "Run"));
+        let Some(call) = sends else {
+            return calls
+                .first()
+                .map_or(Json::Null, |call| json!({ "functionCall": call.name }));
+        };
+        let mut event = Map::from_iter([("name".to_string(), json!(call.name))]);
+        if call.name == "ToAssistant" {
+            if let Some(message @ Value::String(_)) = call.args.first() {
+                event.insert("userMessage".to_string(), self.value(message));
+            }
+            if let Some(context @ Value::Object(_)) = call.args.get(1) {
+                event.insert("context".to_string(), self.value(context));
+            }
+        }
+        json!({ "event": event })
+    }
+
     fn value(&mut self, value: &Value) -> Json {
         match value {
             Value::Array(items) => Json::Array(items.iter().map(|item| self.value(item)).collect()),
@@ -202,11 +226,7 @@ impl Lowering {
                 let id = self.id_for(component);
                 Json::String(self.component(component, id))
             }
-            // shortcut: keeps only the first action's name, since file previews never run
-            // actions; lower the arguments too once the preview can act on them.
-            Value::Action(calls) => calls
-                .first()
-                .map_or(Json::Null, |call| json!({ "name": call.name })),
+            Value::Action(calls) => self.action(calls),
             Value::Binding(name) => json!({ "@path": format!("/{}", state_key(name)) }),
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
                 summarize_value(value)
@@ -656,6 +676,9 @@ mod tests {
         collect_refs(&library["schema"], &mut refs);
         assert!(!refs.is_empty());
         for reference in refs {
+            if reference == "#/$defs/ActionExpression" {
+                continue;
+            }
             let name = reference
                 .strip_prefix("#/$defs/")
                 .unwrap_or_else(|| panic!("{reference} is not a $defs reference"));

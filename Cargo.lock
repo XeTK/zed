@@ -14,6 +14,7 @@ dependencies = [
  "gpui",
  "language",
  "log",
+ "menu",
  "multi_buffer",
  "openui_lang",
  "project",
@@ -25,6 +26,7 @@ dependencies = [
  "ui",
  "ui_input",
  "util",
+ "uuid",
  "workspace",
  "worktree",
 ]

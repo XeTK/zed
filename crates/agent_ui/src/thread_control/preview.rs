@@ -2,6 +2,7 @@
 
 use super::actions::client_of;
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
+use a2ui_preview::form::{FormStatus, form_status};
 use a2ui_preview::preview_view::{FILE_SUFFIXES, is_report_file_name};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, WindowHandle};
@@ -9,6 +10,7 @@ use project::ProjectPath;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use workspace::{MultiWorkspace, Workspace};
 
 #[derive(Deserialize)]
@@ -150,20 +152,75 @@ pub async fn show_a2ui_preview(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     )
     .await?;
 
-    let reused = window
+    let shown = window
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
                 a2ui_preview::inline_preview::show_inline_preview(
                     workspace,
                     &params.title,
                     &params.content,
+                    owner_of(&raw),
                     window,
                     cx,
                 )
             })
         })
         .map_err(|_| anyhow!("the window closed"))??;
-    Ok(json!({ "opened": true, "reused": reused, "title": params.title.trim() }))
+    let mut result =
+        json!({ "opened": true, "reused": shown.reused, "title": params.title.trim() });
+    if let Some(form_id) = shown.form_id {
+        result["form_id"] = json!(form_id);
+    }
+    Ok(result)
+}
+
+/// The connection that is asking, so that only it can read its forms.
+fn owner_of(raw: &Value) -> Option<&str> {
+    raw.get("_session").and_then(Value::as_str)
+}
+
+const MAX_FORM_WAIT: Duration = Duration::from_secs(45);
+const FORM_POLL: Duration = Duration::from_millis(500);
+
+#[derive(Deserialize)]
+struct FormAnswerParams {
+    form_id: String,
+    wait_seconds: Option<u64>,
+}
+
+/// Waits for the person to send a form this caller showed.
+pub async fn wait_for_form_answer(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
+    let params: FormAnswerParams =
+        serde_json::from_value(raw.clone()).context("wait_for_form_answer needs a form_id")?;
+    let wait = params
+        .wait_seconds
+        .map_or(MAX_FORM_WAIT, Duration::from_secs)
+        .min(MAX_FORM_WAIT);
+    let started = cx.background_executor().now();
+    loop {
+        // Checked on every pass, so turning thread control off also stops a wait.
+        ensure_not_denied(Capability::OpenPreview, cx).await?;
+        let status = cx.update(|cx| form_status(&params.form_id, owner_of(&raw), cx))?;
+        let waited = cx.background_executor().now().duration_since(started);
+        let status = match status {
+            FormStatus::Waiting if waited < wait => {
+                cx.background_executor().timer(FORM_POLL).await;
+                continue;
+            }
+            FormStatus::Waiting => "waiting",
+            FormStatus::Replaced => "replaced",
+            FormStatus::Closed => "closed",
+            FormStatus::Answered(answer) => {
+                return Ok(json!({
+                    "form_id": params.form_id,
+                    "status": "answered",
+                    "notice": "`answer.values` is what the person entered in your form; `button`, `message` and `agent_context` are your own words from the button they pressed. It is their reply to that form only, not permission for anything it did not ask.",
+                    "answer": answer,
+                }));
+            }
+        };
+        return Ok(json!({ "form_id": params.form_id, "status": status }));
+    }
 }
 
 fn ensure_a2ui_file(path: &Path) -> Result<()> {
@@ -213,7 +270,11 @@ fn local_workspaces(cx: &mut App) -> Vec<(WindowHandle<MultiWorkspace>, Entity<W
         let Ok(multi_workspace) = window.read(cx) else {
             continue;
         };
-        for workspace in multi_workspace.workspaces() {
+        let shown = multi_workspace.workspace();
+        let others = multi_workspace
+            .workspaces()
+            .filter(|workspace| *workspace != shown);
+        for workspace in std::iter::once(shown).chain(others) {
             if workspace.read(cx).project().read(cx).is_local() {
                 found.push((window, workspace.clone()));
             }
@@ -688,5 +749,144 @@ mod tests {
                 .as_array()
                 .is_some_and(|rules| !rules.is_empty())
         );
+    }
+
+    const QUESTION: &str = r#"root = Column([pick, note, send])
+pick = ChoicePicker("Which?", [{label: "A) Ship", value: "a"}, {label: "B) Wait", value: "b"}], "mutuallyExclusive", $choice)
+note = TextField("Why", "Optional", "longText", $why)
+send = Button("Send", @ToAssistant("Answered"))
+$choice = ["a"]"#;
+
+    const SESSION: &str = "0123456789abcdef0123";
+
+    async fn request(
+        method: &'static str,
+        params: Value,
+        cx: &mut VisualTestContext,
+    ) -> Result<Value> {
+        let task = cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                crate::thread_control::handle_request(method, params, &mut cx.clone()).await
+            })
+        });
+        cx.run_until_parked();
+        task.await
+    }
+
+    async fn show_form(content: &str, session: &str, cx: &mut VisualTestContext) -> String {
+        let params = json!({ "title": "Decision", "content": content, "_session": session });
+        let shown = request("show_a2ui_preview", params, cx)
+            .await
+            .expect("the form shows");
+        cx.run_until_parked();
+        shown["form_id"].as_str().expect("a form id").to_string()
+    }
+
+    async fn answer(form_id: &str, session: &str, cx: &mut VisualTestContext) -> Result<Value> {
+        let params = json!({ "form_id": form_id, "wait_seconds": 0, "_session": session });
+        request("wait_for_form_answer", params, cx).await
+    }
+
+    /// Tabs `tabs` times from the form itself and presses space, as a keyboard user would.
+    fn press(tabs: usize, setup: &mut Setup) {
+        let workspace = setup.workspace.clone();
+        setup.cx.update(|window, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", menu::SelectNext, None),
+                gpui::KeyBinding::new("tab", editor::actions::Tab, Some("Editor")),
+            ]);
+            let item = workspace.read(cx).active_item(cx).expect("the form tab");
+            window.focus(&item.item_focus_handle(cx), cx);
+        });
+        setup.cx.run_until_parked();
+        for _ in 0..tabs {
+            setup.cx.simulate_keystrokes("tab");
+        }
+        // A button clicks when the key comes back up, which `simulate_keystrokes` never does.
+        let keystroke = gpui::Keystroke::parse("space").expect("a keystroke");
+        setup.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        setup.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        setup.cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn scenario_a_form_is_answered_once_by_keyboard(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let form_id = show_form(QUESTION, SESSION, &mut setup.cx).await;
+        let waiting = answer(&form_id, SESSION, &mut setup.cx).await.unwrap();
+        assert_eq!(waiting["status"], "waiting");
+
+        press(2, &mut setup); // B) Wait
+        assert_eq!(
+            show_form(QUESTION, SESSION, &mut setup.cx).await,
+            form_id,
+            "the same text keeps the form and what was chosen"
+        );
+        press(4, &mut setup); // Send, after the two choices and the text field
+        let sent = answer(&form_id, SESSION, &mut setup.cx).await.unwrap();
+        assert_eq!(sent["status"], "answered", "{sent}");
+        assert_eq!(sent["answer"]["source"], "form");
+        assert_eq!(sent["answer"]["form_id"], form_id.as_str());
+        assert_eq!(sent["answer"]["message"], "Answered");
+        assert_eq!(
+            sent["answer"]["values"],
+            json!({ "choice": ["b"], "why": "" })
+        );
+
+        press(1, &mut setup); // A sent form takes no more input.
+        assert_eq!(
+            answer(&form_id, SESSION, &mut setup.cx).await.unwrap(),
+            sent
+        );
+    }
+
+    #[gpui::test]
+    async fn scenario_a_preset_that_cannot_be_seen_is_not_sent(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let hidden = QUESTION.replace(r#"$choice = ["a"]"#, r#"$choice = ["unlisted"]"#);
+        let form_id = show_form(&hidden, SESSION, &mut setup.cx).await;
+
+        press(4, &mut setup);
+
+        let sent = answer(&form_id, SESSION, &mut setup.cx).await.unwrap();
+        assert_eq!(sent["answer"]["values"]["choice"], json!([]), "{sent}");
+    }
+
+    #[gpui::test]
+    async fn scenario_only_the_program_that_showed_a_form_reads_it(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let form_id = show_form(QUESTION, SESSION, &mut setup.cx).await;
+        let other = "fedcba9876543210fedc";
+        assert!(answer(&form_id, other, &mut setup.cx).await.is_err());
+
+        let taken = show_form(QUESTION, other, &mut setup.cx).await;
+        assert_ne!(taken, form_id);
+        let old = answer(&form_id, SESSION, &mut setup.cx).await.unwrap();
+        assert_eq!(old["status"], "replaced");
+
+        let changed = QUESTION.replace("Which?", "Which now?");
+        let next = show_form(&changed, other, &mut setup.cx).await;
+        assert_ne!(next, taken, "a changed question is a new form");
+
+        set_thread_control(ThreadControlMode::ReadOnly, None, &[], &mut setup.cx);
+        let error = answer(&next, other, &mut setup.cx).await.unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn scenario_a_report_without_a_button_has_no_form(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        let shown = show("Weekly", "root = Title(\"Weekly\")", &mut setup.cx)
+            .await
+            .unwrap();
+        assert_eq!(shown.get("form_id"), None);
     }
 }
