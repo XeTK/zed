@@ -16,21 +16,70 @@ pub struct ThreadLineageDb(ThreadSafeConnection);
 impl Domain for ThreadLineageDb {
     const NAME: &str = stringify!(ThreadLineageDb);
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE thread_parents (
-            thread_id BLOB PRIMARY KEY,
-            parent_thread_id BLOB NOT NULL
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE thread_parents (
+                thread_id BLOB PRIMARY KEY,
+                parent_thread_id BLOB NOT NULL
+            ) STRICT;
+        ),
+        sql!(
+            CREATE TABLE orchestrated_threads (
+                overseer_thread_id BLOB NOT NULL,
+                thread_id BLOB NOT NULL,
+                started INTEGER NOT NULL,
+                claimed INTEGER NOT NULL,
+                last_message TEXT,
+                PRIMARY KEY (overseer_thread_id, thread_id)
+            ) STRICT;
+        ),
+    ];
 }
 
 db::static_connection!(ThreadLineageDb, []);
+
+/// What the overseer did to a thread.
+pub enum Driven {
+    Started(Option<String>),
+    Claimed,
+    Messaged(Option<String>),
+}
+
+/// A thread the overseer started, claimed or messaged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Orchestrated {
+    pub thread_id: ThreadId,
+    /// False for a thread that existed before the overseer acted on it.
+    pub started: bool,
+    pub claimed: bool,
+    pub last_message: Option<String>,
+}
+
+type OrchestratedRow = (ThreadId, ThreadId, bool, bool, Option<String>);
 
 impl ThreadLineageDb {
     fn list(&self) -> anyhow::Result<Vec<(ThreadId, ThreadId)>> {
         self.select::<(ThreadId, ThreadId)>(
             "SELECT thread_id, parent_thread_id FROM thread_parents",
         )?()
+    }
+
+    fn list_orchestrated(&self) -> anyhow::Result<Vec<OrchestratedRow>> {
+        self.select::<OrchestratedRow>(
+            "SELECT overseer_thread_id, thread_id, started, claimed, last_message \
+             FROM orchestrated_threads",
+        )?()
+    }
+
+    async fn save_orchestrated(&self, row: OrchestratedRow) -> anyhow::Result<()> {
+        self.write(move |connection| {
+            connection.exec_bound::<OrchestratedRow>(
+                "INSERT OR REPLACE INTO orchestrated_threads\
+                 (overseer_thread_id, thread_id, started, claimed, last_message) \
+                 VALUES (?, ?, ?, ?, ?)",
+            )?(row)
+        })
+        .await
     }
 
     async fn save(&self, thread_id: ThreadId, parent_thread_id: ThreadId) -> anyhow::Result<()> {
@@ -49,6 +98,7 @@ impl Global for GlobalThreadLineage {}
 pub struct ThreadLineage {
     db: ThreadLineageDb,
     parents: HashMap<ThreadId, ThreadId>,
+    orchestrated: HashMap<ThreadId, Vec<Orchestrated>>,
     _load: Task<()>,
 }
 
@@ -107,7 +157,10 @@ impl ThreadLineage {
         let load = cx.spawn({
             let db = ThreadLineageDb(db.0.clone());
             async move |this, cx| {
-                let rows = match cx.background_spawn(async move { db.list() }).await {
+                let rows = cx.background_spawn(async move {
+                    anyhow::Ok((db.list()?, db.list_orchestrated()?))
+                });
+                let (rows, orchestrated) = match rows.await {
                     Ok(rows) => rows,
                     Err(error) => {
                         log::error!("failed to load thread lineage: {error:#}");
@@ -119,6 +172,17 @@ impl ThreadLineage {
                         // A parent set while loading is newer than the stored one.
                         this.parents.entry(thread_id).or_insert(parent_thread_id);
                     }
+                    for (overseer, thread_id, started, claimed, last_message) in orchestrated {
+                        let threads = this.orchestrated.entry(overseer).or_default();
+                        if !threads.iter().any(|thread| thread.thread_id == thread_id) {
+                            threads.push(Orchestrated {
+                                thread_id,
+                                started,
+                                claimed,
+                                last_message,
+                            });
+                        }
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -127,6 +191,7 @@ impl ThreadLineage {
         Self {
             db,
             parents: HashMap::new(),
+            orchestrated: HashMap::new(),
             _load: load,
         }
     }
@@ -146,6 +211,66 @@ impl ThreadLineage {
             .filter(|(_, parent)| **parent == thread_id)
             .map(|(child, _)| *child)
             .collect()
+    }
+
+    pub fn orchestrated(&self, overseer: ThreadId) -> Vec<Orchestrated> {
+        self.orchestrated
+            .get(&overseer)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn record_orchestrated(
+        &mut self,
+        overseer: ThreadId,
+        thread_id: ThreadId,
+        driven: Driven,
+        cx: &mut Context<Self>,
+    ) {
+        if overseer == thread_id {
+            return;
+        }
+        let threads = self.orchestrated.entry(overseer).or_default();
+        let found = threads
+            .iter()
+            .position(|thread| thread.thread_id == thread_id);
+        let index = found.unwrap_or_else(|| {
+            threads.push(Orchestrated {
+                thread_id,
+                started: false,
+                claimed: false,
+                last_message: None,
+            });
+            threads.len() - 1
+        });
+        let Some(thread) = threads.get_mut(index) else {
+            return;
+        };
+        let before = thread.clone();
+        match driven {
+            Driven::Started(message) => {
+                thread.started = true;
+                thread.last_message = message.or(thread.last_message.take());
+            }
+            Driven::Claimed => thread.claimed = true,
+            Driven::Messaged(message) => {
+                thread.last_message = message.or(thread.last_message.take());
+            }
+        }
+        if found.is_some() && *thread == before {
+            return;
+        }
+        let row = (
+            overseer,
+            thread_id,
+            thread.started,
+            thread.claimed,
+            thread.last_message.clone(),
+        );
+        let db = ThreadLineageDb(self.db.0.clone());
+        cx.background_spawn(async move { db.save_orchestrated(row).await })
+            .detach_and_log_err(cx);
+        cx.notify();
     }
 
     pub fn set_parent(
@@ -205,6 +330,46 @@ mod tests {
         reloaded.read_with(cx, |lineage, _| {
             assert_eq!(lineage.parent(child), Some(parent))
         });
+    }
+
+    #[gpui::test]
+    async fn what_the_overseer_did_is_merged_and_survives_a_restart(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (overseer, thread_id) = (ThreadId::new(), ThreadId::new());
+        let lineage = cx
+            .update(|cx| ThreadLineage::try_global(cx))
+            .expect("lineage is set");
+        for driven in [
+            Driven::Messaged(Some("first".into())),
+            Driven::Started(None),
+            Driven::Claimed,
+            Driven::Messaged(Some("second".into())),
+            Driven::Messaged(None),
+        ] {
+            lineage.update(cx, |lineage, cx| {
+                lineage.record_orchestrated(overseer, thread_id, driven, cx)
+            });
+            // Lets each save land before the next one is queued.
+            cx.run_until_parked();
+        }
+        lineage.update(cx, |lineage, cx| {
+            lineage.record_orchestrated(overseer, overseer, Driven::Claimed, cx)
+        });
+        cx.run_until_parked();
+
+        let reloaded = cx.new(|cx| ThreadLineage::new(open_db(cx), cx));
+        cx.run_until_parked();
+        let expected = vec![Orchestrated {
+            thread_id,
+            started: true,
+            claimed: true,
+            last_message: Some("second".into()),
+        }];
+        for lineage in [lineage, reloaded] {
+            lineage.read_with(cx, |lineage, _| {
+                assert_eq!(lineage.orchestrated(overseer), expected)
+            });
+        }
     }
 
     #[gpui::test]

@@ -3977,6 +3977,28 @@ fn setup_sidebar_with_agent_panel(
 }
 
 #[gpui::test]
+async fn test_the_overseer_row_shows_once_it_is_set_up(cx: &mut TestAppContext) {
+    let project = init_test_project_with_agent_panel("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    setup_sidebar_with_agent_panel(&multi_workspace, cx);
+    assert!(cx.debug_bounds("overseer-row").is_none());
+
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_user_settings(
+                    r#"{"agent_servers": {"Overseer": {"type": "custom", "command": "/fake"}}}"#,
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("overseer-row").is_some());
+}
+
+#[gpui::test]
 async fn test_agent_panel_terminals_appear_in_sidebar_and_search(cx: &mut TestAppContext) {
     let project = init_test_project_with_agent_panel("/my-project", cx).await;
     let (multi_workspace, cx) =

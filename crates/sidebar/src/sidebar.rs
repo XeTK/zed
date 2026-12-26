@@ -5,6 +5,7 @@ use action_log::DiffStats;
 use agent::{ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentSettings, THREADS_LIST_MAX_WIDTH, THREADS_LIST_MIN_WIDTH};
+use agent_ui::overseer::{self, OverseerChecks};
 use agent_ui::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, terminal_title_prefix,
 };
@@ -1234,6 +1235,9 @@ impl Sidebar {
             this.schedule_update_entries(false, cx);
         })
         .detach();
+        if let Some(checks) = OverseerChecks::try_global(cx) {
+            cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+        }
         cx.subscribe(
             &ThreadMetadataStore::global(cx),
             |this, _, event: &ThreadTitleChanged, cx| {
@@ -8961,6 +8965,7 @@ impl Render for Sidebar {
             .map(|this| match &self.view {
                 SidebarView::ThreadList => this
                     .child(self.render_sidebar_header(no_open_projects, window, cx))
+                    .children(overseer::render_sidebar_row(cx))
                     .map(|this| {
                         if no_open_projects {
                             this.child(self.render_empty_state(cx))

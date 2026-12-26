@@ -176,7 +176,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "list_threads",
-            "description": "List Zed agent threads, newest first, with their id, title, agent, status (idle, running or waiting_for_confirmation), parent_thread_id (the thread that started it with create_thread, if any), host, and folders.",
+            "description": "List Zed agent threads, newest first, with their id, title, link, agent, status (idle, running or waiting_for_confirmation), parent_thread_id (the thread that started it with create_thread, if any), host, and folders. When you name a thread to the person, write it as a Markdown link, [title](link): clicking it in Zed opens that thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

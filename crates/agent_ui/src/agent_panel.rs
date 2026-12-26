@@ -4485,7 +4485,10 @@ impl AgentPanel {
                     return true;
                 };
                 let thread = thread_view.read(cx).thread.read(cx);
-                thread.connection().supports_load_session() && thread.is_idle_for_retention()
+                thread.connection().supports_load_session()
+                    && thread.is_idle_for_retention()
+                    // It wakes itself up, which it cannot do once it is unloaded.
+                    && !crate::overseer::is_overseer(&thread.connection().agent_id())
             })
             .collect::<Vec<_>>();
 
