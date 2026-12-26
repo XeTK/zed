@@ -6,7 +6,7 @@
 # It runs only when started by hand or when a pull request changes this file,
 # because a release build of Zed is heavy.
 #
-# Where it runs: the `nixos-heavy` lane of the NixOS runner VMs
+# Where it runs: `nixos-heavy-big`, the heavy lane on green's NixOS runner VM
 # (xetk-infra/nixos-runners). NixOS binaries point at /nix/store and would not
 # run on an ordinary distribution, so the build happens in an Ubuntu 22.04
 # container, the same base upstream builds its Linux releases on, and script/linux
@@ -18,7 +18,7 @@
 #
 # Memory and disk are the limits. The defaults below are the light settings:
 # fewer parallel compiles, no link-time optimisation, no debug info. The job
-# prints the peak memory it used, so the settings can be tuned from real
+# prints the build container's peak memory, so the settings can be tuned from real
 # numbers. Release-quality settings are `light: false`.
 name: build-linux
 
@@ -35,7 +35,7 @@ on:
         description: "Memory limit for the build container"
         default: "12g"
       allow_small:
-        description: "Allow the build on a runner with under 14 GiB (true or false)"
+        description: "Allow the build on a runner with under 14000000 kB, about 13.4 GiB (true or false)"
         default: "false"
   pull_request:
     branches: [main]
@@ -43,9 +43,10 @@ on:
       - ".gitea/workflows/build-linux.yml"
 
 # One at a time: two Zed builds at once would not fit in the runner's memory.
+# A newer push to a pull request replaces the build of the older one.
 concurrency:
   group: build-linux
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -63,13 +64,14 @@ jobs:
     # Green's heavy lane only (xetk-infra/nixos-runners #81 adds the label; until
     # it is live a job asking for it just waits). The memory check below stays.
     runs-on: nixos-heavy-big
+    # A fork's code must not reach the self-hosted runner's container socket.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 240
     steps:
       - name: Stay off the small runner unless asked
-        # Both NixOS runner VMs carry this label and a job goes to whichever is
-        # free. The blue-pve runner has 12 GiB of memory and about 30 GB of disk
-        # and its host is short of memory, so a Zed build does not belong there.
-        # (`runner.name` is empty in Gitea, so go by the memory the job can see.)
+        # Second guard behind the label: a Zed build does not fit the small
+        # runner. (`runner.name` is empty in Gitea, so go by the memory the job
+        # can see.)
         env:
           ALLOW_SMALL: ${{ github.event.inputs.allow_small || 'false' }}
         run: |
@@ -77,12 +79,14 @@ jobs:
           read -r _ memory_kb _ < <(head -n 1 /proc/meminfo)
           echo "memory visible to the job: $((memory_kb / 1024)) MiB"
           if [ "${memory_kb}" -lt 14000000 ] && [ "${ALLOW_SMALL}" != "true" ]; then
-            echo "This job landed on a runner with under 14 GiB. Re-run it to try the other runner." >&2
+            echo "This runner has under 14000000 kB of memory, too little for a Zed build." >&2
             exit 1
           fi
 
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Build in an Ubuntu 22.04 container
         env:
@@ -92,10 +96,13 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           scratch="$(mktemp -d)"
+          trap 'rm -rf "${scratch}"' EXIT
 
           cat > "${scratch}/inside.sh" <<'INSIDE'
           set -euxo pipefail
           export DEBIAN_FRONTEND=noninteractive
+          # Printed however the build ends, to tell an out-of-memory kill apart.
+          trap 'echo "container peak memory, bytes: $(cat /sys/fs/cgroup/memory.peak)"; cat /sys/fs/cgroup/memory.events' EXIT
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git time
           cd /src
@@ -112,7 +119,7 @@ jobs:
           free -m
           nproc
           df -h /src
-          /usr/bin/time -v ./script/bundle-linux --skip-sentry 2> >(tee /tmp/build-time.txt >&2)
+          /usr/bin/time -v ./script/bundle-linux --skip-sentry
           df -h /src
           INSIDE
 
@@ -120,32 +127,30 @@ jobs:
           set -uo pipefail
           name="zed-linux-build-${RUN_ID}"
           trap 'docker rm -f "${name}" >/dev/null 2>&1 || true' EXIT
-          docker run -d --name "${name}" --memory "${MEMORY}" --memory-swap "${MEMORY}" \
-            ubuntu:22.04 sleep infinity || exit 1
+          # The sleep outlasts the job timeout, then removes a container whose
+          # job was killed before the trap could.
+          docker run -d --rm --name "${name}" --memory "${MEMORY}" --memory-swap "${MEMORY}" \
+            docker.io/library/ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
+            sleep 14400 || exit 1
           docker exec "${name}" mkdir -p /src || exit 1
           tar -c --exclude=./target -f - . | docker exec -i "${name}" tar -x -C /src || exit 1
           status=0
           docker exec -i -e CARGO_BUILD_JOBS -e LIGHT "${name}" bash -s < "${SCRATCH}/inside.sh" || status=$?
+          [ "${status}" -eq 0 ] || exit "${status}"
           mkdir -p out
-          docker cp "${name}:/tmp/build-time.txt" out/build-time.txt || true
-          docker cp "${name}:/src/target/release/zed-linux-x86_64.tar.gz" out/ || true
-          docker cp "${name}:/src/target/zed-remote-server-linux-x86_64.gz" out/ || true
+          docker cp "${name}:/src/target/release/zed-linux-x86_64.tar.gz" out/ || exit 1
+          docker cp "${name}:/src/target/zed-remote-server-linux-x86_64.gz" out/ || exit 1
+          ls -lh out
           exit "${status}"
           OUTSIDE
 
           SCRATCH="${scratch}" nix shell nixpkgs#docker-client --command bash "${scratch}/outside.sh"
 
-      - name: Report peak memory and sizes
-        if: always()
-        run: |
-          while IFS= read -r line; do
-            case "${line}" in *"Maximum resident set size"*|*"Elapsed (wall clock)"*) echo "${line}" ;; esac
-          done < out/build-time.txt || true
-          ls -lh out || true
-
       - name: Keep the bundle
-        uses: actions/upload-artifact@v4
+        # v4 of this action refuses to run against anything but github.com.
+        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
         with:
           name: zed-linux-x86_64
           path: out/*
+          if-no-files-found: error
           retention-days: 14
