@@ -2191,12 +2191,12 @@ pub(crate) mod tests {
         let text = |value: &str| Node::Data(Value::String(value.to_string()));
         let null = || Node::Data(Value::Null);
         let unknown = || {
-            Node::Data(Value::Component(ComponentValue {
+            Node::Data(Value::Component(Box::new(ComponentValue {
                 type_name: "Nope".to_string(),
                 props: BTreeMap::new(),
                 statement_id: None,
                 unknown_arguments: Some(Vec::new()),
-            }))
+            })))
         };
         let check = |items: Vec<Node>, item_schema: Json| {
             let mut issues = Vec::new();
