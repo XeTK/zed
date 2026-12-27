@@ -15,7 +15,7 @@ use db::{
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, TaskExt as _};
 use jiff::{SignedDuration, Timestamp, civil, tz::TimeZone};
 
-use crate::thread_metadata_store::ThreadId;
+use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
 
 pub const RESUME_MESSAGE: &str = "My Claude usage limit has reset. First check what was already \
      done, then carry on with the task where you left off.";
@@ -686,11 +686,17 @@ impl ScheduledRuns {
         if self.firing.is_some() || self.next_send_at.is_some_and(|next| now < next) {
             return;
         }
-        let blocked = self.blocked_until.is_some_and(|until| {
-            until
-                .checked_add(SignedDuration::from_secs(AFTER_RESET_SECONDS))
-                .is_ok_and(|until| now < until)
-        });
+        // The stored reset times still say there is a limit after a restart.
+        let blocked = self
+            .resumes
+            .values()
+            .filter_map(|resume| Timestamp::from_second(resume.reset_at?).ok())
+            .chain(self.blocked_until)
+            .any(|until| {
+                until
+                    .checked_add(SignedDuration::from_secs(AFTER_RESET_SECONDS))
+                    .is_ok_and(|until| now < until)
+            });
         let resumes = self
             .resumes
             .iter()
@@ -699,18 +705,18 @@ impl ScheduledRuns {
             .schedules
             .iter()
             .filter(|(id, scheduled)| {
-                !blocked
+                !(blocked && may_be_claude(scheduled.thread_id, cx))
                     && !scheduled.paused
                     && self.not_before.get(id).is_none_or(|time| now >= *time)
             })
             .filter_map(|(id, scheduled)| {
                 Some((scheduled.next_at?, scheduled.thread_id, Some(*id)))
             });
-        // A resume goes first when both are due at once.
+        // Resumes go first: a scheduled message would cancel its thread's resume.
         let Some((_, thread_id, schedule)) = resumes
             .chain(schedules)
             .filter(|(due_at, ..)| *due_at <= now)
-            .min_by_key(|(due_at, _, schedule)| (*due_at, schedule.is_some()))
+            .min_by_key(|(due_at, _, schedule)| (schedule.is_some(), *due_at))
         else {
             return;
         };
@@ -791,6 +797,16 @@ impl ScheduledRuns {
         })
         .detach_and_log_err(cx);
     }
+}
+
+/// Whether a Claude limit could stop this thread. Unknown threads count.
+fn may_be_claude(thread_id: ThreadId, cx: &App) -> bool {
+    ThreadMetadataStore::try_global(cx)
+        .and_then(|store| {
+            let metadata = store.read(cx).entry(thread_id)?;
+            Some(metadata.agent_id.as_ref() == agent_servers::CLAUDE_AGENT_ID)
+        })
+        .unwrap_or(true)
 }
 
 /// The reset time in a message such as
@@ -1361,5 +1377,39 @@ mod tests {
             // Only the scheduled message is retried, not a resume as well.
             assert_eq!(runs.resume(thread).due_at(), None);
         });
+    }
+
+    #[gpui::test]
+    async fn a_scheduled_message_waits_behind_a_resume(cx: &mut TestAppContext) {
+        let before = Harness::new(cx);
+        let (_, thread) = before.scheduled(Repeat::Once, cx);
+        // Lifts at 19:30, after the message was due.
+        let reset_at = before
+            .now
+            .get()
+            .checked_add(SignedDuration::from_secs(5400));
+        before.runs.update(cx, |runs, cx| {
+            runs.set_enabled(thread, true, cx);
+            runs.turn_failed(thread, reset_at.ok(), cx);
+        });
+        cx.run_until_parked();
+        before.runs.update(cx, |runs, _| {
+            runs.resumes.clear();
+            runs.schedules.clear();
+        });
+
+        // After a restart the limit is only known from the stored resume.
+        let after = Harness::new(cx);
+        after.pass(3600, cx);
+        assert_eq!(after.sent(), []);
+        after.pass(1800 + AFTER_RESET_SECONDS, cx);
+        assert_eq!(after.sent(), [thread]);
+        // The resume went, and left the schedule to follow it.
+        after.runs.read_with(cx, |runs, _| {
+            assert_eq!(runs.resume(thread).due_at(), None);
+            assert!(runs.schedules().iter().any(|(_, s)| s.next_at.is_some()));
+        });
+        after.pass(GAP_SECONDS, cx);
+        assert_eq!(after.sent(), [thread, thread]);
     }
 }
