@@ -982,8 +982,7 @@ $choice = ["a"]"#;
     struct Threads {
         setup: Setup,
         panel: Entity<AgentPanel>,
-        other: StubAgentConnection,
-        asking: StubAgentConnection,
+        connection: StubAgentConnection,
         asking_session: acp::SessionId,
         form_id: String,
     }
@@ -995,20 +994,20 @@ $choice = ["a"]"#;
         let (workspace, panel) = workspaces[0].clone();
         set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut cx);
 
-        let other = StubAgentConnection::new();
-        open_thread_with_custom_connection(&panel, other.clone(), &mut cx);
+        // The panel keeps one connection for each agent, so both threads are on this one.
+        let connection = StubAgentConnection::new();
+        open_thread_with_custom_connection(&panel, connection.clone(), &mut cx);
         send_message(&panel, &mut cx);
-        other.end_turn(active_session_id(&panel, &cx), acp_v1::StopReason::EndTurn);
+        connection.end_turn(active_session_id(&panel, &cx), acp_v1::StopReason::EndTurn);
         cx.run_until_parked();
 
-        let asking = StubAgentConnection::new();
-        open_thread_with_custom_connection(&panel, asking.clone(), &mut cx);
+        open_thread_with_custom_connection(&panel, connection.clone(), &mut cx);
         send_message(&panel, &mut cx);
         let asking_session = active_session_id(&panel, &cx);
         let form_id = show_form(QUESTION, SESSION, &mut cx).await;
         if let Some(tool) = reported_tool {
             crate::overseer::tests::run_thread_tool(
-                &asking,
+                &connection,
                 &panel,
                 "show-1",
                 tool,
@@ -1020,8 +1019,7 @@ $choice = ["a"]"#;
         Threads {
             setup: Setup { cx, workspace },
             panel,
-            other,
-            asking,
+            connection,
             asking_session,
             form_id,
         }
@@ -1029,7 +1027,7 @@ $choice = ["a"]"#;
 
     impl Threads {
         fn end_turn(&mut self) {
-            self.asking
+            self.connection
                 .end_turn(self.asking_session.clone(), acp_v1::StopReason::EndTurn);
             self.setup.cx.run_until_parked();
         }
@@ -1076,7 +1074,6 @@ $choice = ["a"]"#;
         assert_eq!(threads.poll().await["status"], "delivered");
         press(1, &mut threads.setup);
         assert_eq!(threads.answers(), (vec![1, 0], 0));
-        drop(threads.other);
     }
 
     #[gpui::test]
