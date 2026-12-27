@@ -6615,6 +6615,16 @@ impl AcpThread {
             MaybeUndefined::Undefined => {}
             MaybeUndefined::Null => self.cost = None,
             MaybeUndefined::Value(cost) => {
+                // A reloaded thread has no baseline, but the agent reports what the whole
+                // session has spent, so its first report belongs to no single message. A new
+                // thread whose first turn reported nothing also goes unlabelled once, by choice.
+                let missing_baseline = self.cost.is_none()
+                    && self
+                        .entries
+                        .iter()
+                        .filter(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)))
+                        .nth(1)
+                        .is_some();
                 let previous_amount = self
                     .cost
                     .as_ref()
@@ -6622,10 +6632,12 @@ impl AcpThread {
                     .map_or(0.0, |previous| previous.amount);
                 let delta = cost.amount - previous_amount;
                 if delta > 0.0
-                    && let Some(AgentThreadEntry::AssistantMessage(message)) =
-                        self.entries.iter_mut().rev().find(|entry| {
-                            matches!(entry, AgentThreadEntry::AssistantMessage(_))
-                        })
+                    && !missing_baseline
+                    && let Some(AgentThreadEntry::AssistantMessage(message)) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find(|entry| matches!(entry, AgentThreadEntry::AssistantMessage(_)))
                 {
                     let accumulated = message.cost.as_ref().map_or(0.0, |cost| cost.amount);
                     message.cost = Some(SessionCost {
@@ -23913,6 +23925,69 @@ mod tests {
             let cost = thread.cost().expect("cost should be set");
             assert!((cost.amount - 0.42).abs() < f64::EPSILON);
             assert_eq!(cost.currency.as_ref(), "USD");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_first_cost_of_a_reloaded_thread_is_not_put_on_one_message(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let thread = new_test_thread(cx).await;
+        let turn = |thread: &mut AcpThread, total: f64, cx: &mut Context<AcpThread>| {
+            thread.push_user_content_block(None, "question".into(), cx);
+            thread.push_assistant_content_block("answer".into(), false, cx);
+            thread
+                .handle_session_update(
+                    acp_v1::SessionUpdate::UsageUpdate(
+                        acp_v1::UsageUpdate::new(5000, 10000).cost(acp_v1::Cost::new(total, "USD")),
+                    ),
+                    cx,
+                )
+                .expect("usage update");
+        };
+        let message_costs = |thread: &AcpThread| {
+            thread
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    AgentThreadEntry::AssistantMessage(message) => {
+                        Some(message.cost.as_ref().map(|cost| cost.amount))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        thread.update(cx, |thread, cx| {
+            // Loading a saved thread replays its messages without any cost.
+            thread.push_user_content_block(None, "earlier question".into(), cx);
+            thread.push_assistant_content_block("earlier answer".into(), false, cx);
+
+            // Claude Code restores what the session had already spent.
+            turn(thread, 5.25, cx);
+            assert_eq!(thread.cost().map(|cost| cost.amount), Some(5.25));
+            assert_eq!(message_costs(thread), [None, None]);
+
+            turn(thread, 5.75, cx);
+            assert_eq!(message_costs(thread), [None, None, Some(0.5)]);
+
+            // Clearing the cost loses the baseline, as reloading does.
+            thread.update_usage(
+                acp_v2::UsageUpdate::new(5000, 10000).cost(MaybeUndefined::Null),
+                cx,
+            );
+            turn(thread, 6.0, cx);
+            assert_eq!(message_costs(thread), [None, None, Some(0.5), None]);
+        });
+
+        let thread = new_test_thread(cx).await;
+        thread.update(cx, |thread, cx| {
+            thread.push_user_content_block(None, "question".into(), cx);
+            thread.push_assistant_content_block("answer".into(), false, cx);
+
+            turn(thread, 1.0, cx);
+            assert_eq!(message_costs(thread), [None, None]);
         });
     }
 
