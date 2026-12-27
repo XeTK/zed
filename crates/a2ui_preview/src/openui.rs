@@ -53,7 +53,7 @@ const PROMPT_RULES: &[&str] = &[
     "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
     "Values are written as in JSON, except that object keys need no quotes: \"text\", 12.5, true, null, [1, 2] and {label: \"Runs\", value: 120}.",
     "A \"percent\" format, in a chart or a table column, takes a fraction between 0 and 1, not a whole number: write 0.41 to show 41%.",
-    "To ask the person something, show a form with show_a2ui_preview: inputs, then a Button with @ToAssistant. Read the answer with wait_for_form_answer and the form_id that show_a2ui_preview returns. Bind an input to a $variable to name its value in the answer and to preselect one.",
+    "To ask the person something, show a form with show_a2ui_preview: inputs, then a Button with @ToAssistant. In a Zed agent thread, end your turn and the answer arrives as a message; otherwise read it with wait_for_form_answer and the form_id that show_a2ui_preview returns. Bind an input to a $variable to name its value in the answer and to preselect one.",
     "Save the report as a file ending in .oui, or pass the text to show_a2ui_preview. A markdown code fence around it is allowed.",
 ];
 

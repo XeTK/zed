@@ -66,6 +66,7 @@ const WAIT_FOR_ANSWER: std::time::Duration = std::time::Duration::from_secs(45);
 const KEEP_UNCOLLECTED_ANSWER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub fn init(cx: &mut App) {
+    preview::init(cx);
     claims::init(cx);
     cx.set_global(ControlServer::default());
     apply_settings(cx);
