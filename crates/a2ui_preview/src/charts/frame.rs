@@ -877,7 +877,18 @@ mod tests {
             ChartFrame::new(&days(), 200.0, Format::Number, FrameOptions::default())
                 .expect("valid data")
         });
-        cx.simulate_resize(size(px(200.), px(300.)));
+        let (margins, labels_width) = frame.read_with(cx, |frame, _| {
+            let labels_width: f64 = frame
+                .geometry
+                .x_ticks
+                .iter()
+                .map(|tick| tick.label.chars().count() as f64 * LABEL_CHARACTER_WIDTH)
+                .sum();
+            (frame.geometry.margins, labels_width)
+        });
+        // The plot is half as wide as its labels need, so some of them must go.
+        let pane_width = margins.left + margins.right + labels_width / 2.0;
+        cx.simulate_resize(size(px(pane_width as f32), px(300.)));
         cx.run_until_parked();
         let shown = frame.read_with(cx, |frame, _| frame.geometry.shown_labels.borrow().clone());
         let shown = shown.expect("the chart was painted");
