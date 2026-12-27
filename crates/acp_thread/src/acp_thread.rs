@@ -1,4 +1,5 @@
 pub mod auth_methods;
+pub mod claude_usage;
 pub mod commands;
 pub mod compaction;
 pub mod config_options;
@@ -5409,6 +5410,9 @@ impl AcpThread {
                 config_options::from_v1(config_options).map_err(acp_v1::Error::from)?,
             )),
             acp_v1::SessionUpdate::UsageUpdate(update) => {
+                if let Some(meta) = &update.meta {
+                    claude_usage::record(meta, cx);
+                }
                 // v1 metadata describes this report, not a patch to the previous one.
                 self.usage_meta = update.meta;
                 self.update_usage(
@@ -6612,6 +6616,9 @@ impl AcpThread {
     }
 
     pub fn update_usage(&mut self, update: acp_v2::UsageUpdate, cx: &mut Context<Self>) {
+        if let MaybeUndefined::Value(meta) = &update.meta {
+            claude_usage::record(meta, cx);
+        }
         MetadataUpdate::V2(update.meta).apply(&mut self.usage_meta);
         let usage = self.token_usage.get_or_insert_with(Default::default);
         usage.max_tokens = update.size;
@@ -23859,6 +23866,67 @@ mod tests {
                     .to_markdown(cx)
                     .contains("Optional integration failed")
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn claude_plan_limits_are_read_from_usage_metadata(cx: &mut TestAppContext) {
+        use crate::claude_usage::ClaudeUsage;
+
+        init_test(cx);
+        let thread = new_test_thread(cx).await;
+        let now = Utc::now();
+        let later = now.timestamp() + 3600;
+        let limits = json!({"status": "allowed", "unifiedWindows": {
+            "five_hour": {"utilization": 0.494, "resetsAt": later},
+            "seven_day": {"utilization": 0.25, "resetsAt": later + 3600},
+        }});
+        let v1_update = |meta: serde_json::Value| -> acp_v1::SessionUpdate {
+            serde_json::from_value(json!({
+                "sessionUpdate": "usage_update", "used": 4, "size": 10, "_meta": meta,
+            }))
+            .expect("usage update")
+        };
+        let percentages = |cx: &App| {
+            ClaudeUsage::current(now, cx).map(|usage| {
+                (
+                    usage.five_hour.map(|window| window.used_percent()),
+                    usage.seven_day.map(|window| window.used_percent()),
+                )
+            })
+        };
+
+        thread.update(cx, |thread, cx| {
+            // `claude-acp` speaks v1.
+            thread
+                .handle_session_update(v1_update(json!({"_claude/rateLimit": limits})), cx)
+                .expect("usage update");
+            assert_eq!(percentages(cx), Some((Some(49), Some(25))));
+            assert_eq!(
+                ClaudeUsage::current(now + chrono::Duration::seconds(3600), cx)
+                    .map(|usage| usage.five_hour),
+                Some(None),
+                "a window that has reset is not shown"
+            );
+
+            // An update without a rate-limit event says nothing about the limits.
+            thread
+                .handle_session_update(v1_update(json!({"_claude/model": "a"})), cx)
+                .expect("usage update");
+            assert_eq!(percentages(cx), Some((Some(49), Some(25))));
+
+            // An event without the undocumented field drops the old numbers.
+            thread
+                .handle_session_update(
+                    v1_update(json!({"_claude/rateLimit": {"status": "allowed"}})),
+                    cx,
+                )
+                .expect("usage update");
+            assert_eq!(percentages(cx), None);
+
+            let update = json!({"used": 4, "size": 10, "_meta": {"_claude/rateLimit": limits}});
+            thread.update_usage(serde_json::from_value(update).expect("usage update"), cx);
+            assert_eq!(percentages(cx), Some((Some(49), Some(25))));
         });
     }
 

@@ -276,6 +276,15 @@
         "**Show Agents Overview** opens one tab with every workflow used in the last 24 hours, one graph per project.",
         "With thread control on, `get_workflow` returns the same tree over MCP, and `list_threads` gives each thread's `parent_thread_id`. No setting."
       ]
+    },
+    {
+      "section": "agent",
+      "title": "Claude plan usage in the threads sidebar",
+      "summary": "See how much of your 5-hour and weekly Claude limits is used.",
+      "details": [
+        "After a Claude thread replies, a line at the foot of the threads sidebar shows the 5-hour and weekly percentages. Click it for reset times. With the sidebar focused, you can also run `agents sidebar: toggle claude usage`.",
+        "With thread control on, other programs can read the same numbers, and the cost of open threads, with the `get_usage` tool."
+      ]
     }
   ]
 }
