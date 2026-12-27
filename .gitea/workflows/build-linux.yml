@@ -104,7 +104,8 @@ jobs:
           # Printed however the build ends, to tell an out-of-memory kill apart.
           trap 'echo "container peak memory, bytes: $(cat /sys/fs/cgroup/memory.peak)"; cat /sys/fs/cgroup/memory.events' EXIT
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git time
+          # script/linux calls lsb_release, which the bare image does not have.
+          apt-get install -y --no-install-recommends ca-certificates curl git lsb-release time
           cd /src
           git config --global --add safe.directory /src
           ./script/linux
