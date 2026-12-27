@@ -7,6 +7,7 @@
 //! the form: it never opens a link, runs a function or touches a thread.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use anyhow::{Result, bail};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
@@ -139,6 +140,10 @@ impl Form {
             record.answer = Some(answer);
             self.sent = Some(button.message);
             cx.notify();
+            if let Some(OnFormSent(listener)) = cx.try_global::<OnFormSent>() {
+                let listener = listener.clone();
+                cx.defer(move |cx| listener(form_id, cx));
+            }
         }
     }
 
@@ -194,6 +199,9 @@ impl Form {
                 owner: owner.map(str::to_string),
                 answer: None,
                 replaced: false,
+                waiting: Rc::new(()),
+                read: false,
+                delivered: false,
                 view,
             },
         );
@@ -213,7 +221,22 @@ struct Record {
     owner: Option<String>,
     answer: Option<Value>,
     replaced: bool,
+    /// Shared with each call now waiting for the answer.
+    waiting: Rc<()>,
+    /// A call has returned the answer.
+    read: bool,
+    /// The answer went out as a message instead.
+    delivered: bool,
     view: WeakEntity<A2uiPreviewView>,
+}
+
+struct OnFormSent(Rc<dyn Fn(String, &mut App)>);
+
+impl Global for OnFormSent {}
+
+/// Calls `listener` with the form's ID each time a person sends a form.
+pub fn on_form_sent(listener: impl Fn(String, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(OnFormSent(Rc::new(listener)));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -224,6 +247,8 @@ pub enum FormStatus {
     Replaced,
     /// The tab was closed unanswered.
     Closed,
+    /// The answer was taken by `take_answer_for_delivery`.
+    Delivered,
 }
 
 /// The state of the form `form_id`, for the program that showed it and nobody else.
@@ -231,17 +256,42 @@ pub fn form_status(form_id: &str, owner: Option<&str>, cx: &mut App) -> Result<F
     let record = cx
         .default_global::<FormRegistry>()
         .0
-        .get(form_id)
+        .get_mut(form_id)
         .filter(|record| record.owner.as_deref() == owner);
     let Some(record) = record else {
         bail!("no form with this id was shown by you since Zed started");
     };
     Ok(match &record.answer {
-        Some(answer) => FormStatus::Answered(answer.clone()),
+        Some(_) if record.delivered => FormStatus::Delivered,
+        Some(answer) => {
+            record.read = true;
+            FormStatus::Answered(answer.clone())
+        }
         None if record.replaced => FormStatus::Replaced,
         None if record.view.upgrade().is_none() => FormStatus::Closed,
         None => FormStatus::Waiting,
     })
+}
+
+/// Marks a call as waiting for this form's answer until the returned value is dropped.
+pub fn begin_wait(form_id: &str, owner: Option<&str>, cx: &mut App) -> Option<Rc<()>> {
+    cx.default_global::<FormRegistry>()
+        .0
+        .get(form_id)
+        .filter(|record| record.owner.as_deref() == owner)
+        .map(|record| record.waiting.clone())
+}
+
+/// The answer to send as a message, once, unless a call is waiting for it or has read it.
+/// The caller must deliver it to whoever showed the form and nobody else.
+pub fn take_answer_for_delivery(form_id: &str, cx: &mut App) -> Option<Value> {
+    let record = cx.default_global::<FormRegistry>().0.get_mut(form_id)?;
+    if record.read || record.delivered || Rc::strong_count(&record.waiting) > 1 {
+        return None;
+    }
+    let answer = record.answer.clone()?;
+    record.delivered = true;
+    Some(answer)
 }
 
 const INPUTS: [&str; 7] = [

@@ -80,7 +80,15 @@ has a `Button`.
 ## Forms
 
 A report that an agent shows with `show_a2ui_preview` and that has a `Button` is a form.
-You fill it in and press the button; the agent reads the answer with `wait_for_form_answer`.
+You fill it in and press the button; the answer goes to the agent thread that showed the form,
+or the agent reads it with `wait_for_form_answer`.
+
+If no `wait_for_form_answer` call is waiting when you press the button, Zed sends the answer to
+that thread as a message, marked as a form answer, which starts its turn. A busy thread gets it
+from its message queue once the turn ends. The answer goes one way or the other, never both.
+This needs the thread to be open in the agent panel. Other programs, and a thread Zed cannot
+identify with certainty, still have to call `wait_for_form_answer`. If you stop an agent while
+its call is waiting, that call can still take the answer for up to 45 seconds.
 
 1. The agent calls `show_a2ui_preview` with a `title` and the form. The result has a `form_id`.
 2. The agent calls `wait_for_form_answer` with that `form_id`, and calls it again while

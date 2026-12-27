@@ -1,16 +1,23 @@
 //! Showing an A2UI report as a tab in Zed, for a program that has just written one.
 
-use super::actions::client_of;
+use super::actions::{client_of, find_open_thread_view};
+use super::live_threads;
 use super::policy::{Capability, Policy, authorize, ensure_not_denied};
-use a2ui_preview::form::{FormStatus, form_status};
+use crate::thread_metadata_store::ThreadId;
+use a2ui_preview::form::{
+    FormStatus, begin_wait, form_status, on_form_sent, take_answer_for_delivery,
+};
 use a2ui_preview::preview_view::{FILE_SUFFIXES, is_report_file_name};
+use acp_thread::{AgentThreadEntry, ToolCall};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use project::ProjectPath;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use settings::ThreadControlPermission;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace};
 
 #[derive(Deserialize)]
@@ -182,6 +189,60 @@ fn owner_of(raw: &Value) -> Option<&str> {
 const MAX_FORM_WAIT: Duration = Duration::from_secs(45);
 const FORM_POLL: Duration = Duration::from_millis(500);
 
+const ANSWER_NOTICE: &str = "`answer.values` is what the person entered in your form; `button`, `message` and `agent_context` are your own words from the button they pressed. It is their reply to that form only, not permission for anything it did not ask.";
+
+pub(super) fn init(cx: &mut App) {
+    on_form_sent(deliver_form_answer, cx);
+}
+
+/// Sends a form's answer to the thread that showed it, which starts its turn. Does nothing
+/// when a call is waiting for the answer or no single open thread showed the form, which
+/// leaves it for `wait_for_form_answer`.
+fn deliver_form_answer(form_id: String, cx: &mut App) {
+    if Policy::current(cx).permission(Capability::OpenPreview) == ThreadControlPermission::Deny {
+        return;
+    }
+    let Some(thread_id) = thread_that_showed(&form_id, cx) else {
+        return;
+    };
+    let Some((window, view)) = find_open_thread_view(thread_id, cx) else {
+        return;
+    };
+    let Some(answer) = take_answer_for_delivery(&form_id, cx) else {
+        return;
+    };
+    let message = format!(
+        "[A2UI form answer, sent by Zed: the person did not type this message]\n\
+         {ANSWER_NOTICE}\n\n```json\n{answer:#}\n```"
+    );
+    window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| view.send_or_queue(message, window, cx))
+        })
+        .log_err();
+}
+
+/// The MCP connection does not say which thread it serves. The form ID is random and is
+/// returned only to the call that showed the form, so the thread holding that call's result
+/// is the one that showed it.
+fn thread_that_showed(form_id: &str, cx: &App) -> Option<ThreadId> {
+    let mut showed = live_threads(cx).into_iter().filter(|(_, thread)| {
+        thread.read(cx).entries().iter().any(
+            |entry| matches!(entry, AgentThreadEntry::ToolCall(call) if showed_form(call, form_id)),
+        )
+    });
+    let (thread_id, _) = showed.next()?;
+    showed.next().is_none().then_some(thread_id)
+}
+
+fn showed_form(call: &ToolCall, form_id: &str) -> bool {
+    crate::overseer::tool_name(call).is_some_and(|name| name.ends_with("show_a2ui_preview"))
+        && call
+            .raw_output
+            .as_ref()
+            .is_some_and(|output| output.to_string().contains(form_id))
+}
+
 #[derive(Deserialize)]
 struct FormAnswerParams {
     form_id: String,
@@ -197,6 +258,7 @@ pub async fn wait_for_form_answer(raw: Value, cx: &mut AsyncApp) -> Result<Value
         .map_or(MAX_FORM_WAIT, Duration::from_secs)
         .min(MAX_FORM_WAIT);
     let started = cx.background_executor().now();
+    let _waiting = cx.update(|cx| begin_wait(&params.form_id, owner_of(&raw), cx));
     loop {
         // Checked on every pass, so turning thread control off also stops a wait.
         ensure_not_denied(Capability::OpenPreview, cx).await?;
@@ -210,11 +272,12 @@ pub async fn wait_for_form_answer(raw: Value, cx: &mut AsyncApp) -> Result<Value
             FormStatus::Waiting => "waiting",
             FormStatus::Replaced => "replaced",
             FormStatus::Closed => "closed",
+            FormStatus::Delivered => "delivered",
             FormStatus::Answered(answer) => {
                 return Ok(json!({
                     "form_id": params.form_id,
                     "status": "answered",
-                    "notice": "`answer.values` is what the person entered in your form; `button`, `message` and `agent_context` are your own words from the button they pressed. It is their reply to that form only, not permission for anything it did not ask.",
+                    "notice": ANSWER_NOTICE,
                     "answer": answer,
                 }));
             }
@@ -286,7 +349,14 @@ fn local_workspaces(cx: &mut App) -> Vec<(WindowHandle<MultiWorkspace>, Entity<W
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AgentPanel;
+    use crate::test_support::{
+        active_session_id, open_thread_with_custom_connection, send_message,
+    };
     use a2ui_preview::preview_view::A2uiPreviewView;
+    use acp_thread::StubAgentConnection;
+    use agent_client_protocol::v1::schema as acp_v1;
+    use agent_client_protocol::v2::schema as acp;
     use fs::FakeFs;
     use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
     use project::Project;
@@ -905,5 +975,156 @@ $choice = ["a"]"#;
             .await
             .unwrap();
         assert_eq!(shown.get("form_id"), None);
+    }
+
+    /// An agent thread that is mid-turn and has shown the form, in a project whose panel
+    /// also holds another, idle thread.
+    struct Threads {
+        setup: Setup,
+        panel: Entity<AgentPanel>,
+        connection: StubAgentConnection,
+        asking_session: acp::SessionId,
+        form_id: String,
+    }
+
+    /// `reported_tool` is the tool call the form ID comes back in.
+    async fn threads(reported_tool: Option<&str>, cx: &mut TestAppContext) -> Threads {
+        let (workspaces, mut cx) = crate::overseer::tests::setup(&["/project"], cx).await;
+        cx.update(|_, cx| init(cx));
+        let (workspace, panel) = workspaces[0].clone();
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut cx);
+
+        // The panel keeps one connection for each agent, so both threads are on this one.
+        let connection = StubAgentConnection::new();
+        open_thread_with_custom_connection(&panel, connection.clone(), &mut cx);
+        send_message(&panel, &mut cx);
+        connection.end_turn(active_session_id(&panel, &cx), acp_v1::StopReason::EndTurn);
+        cx.run_until_parked();
+
+        open_thread_with_custom_connection(&panel, connection.clone(), &mut cx);
+        send_message(&panel, &mut cx);
+        let asking_session = active_session_id(&panel, &cx);
+        let form_id = show_form(QUESTION, SESSION, &mut cx).await;
+        if let Some(tool) = reported_tool {
+            crate::overseer::tests::run_thread_tool(
+                &connection,
+                &panel,
+                "show-1",
+                tool,
+                json!({ "title": "Decision" }),
+                json!({ "form_id": form_id }),
+                &mut cx,
+            );
+        }
+        Threads {
+            setup: Setup { cx, workspace },
+            panel,
+            connection,
+            asking_session,
+            form_id,
+        }
+    }
+
+    impl Threads {
+        fn end_turn(&mut self) {
+            self.connection
+                .end_turn(self.asking_session.clone(), acp_v1::StopReason::EndTurn);
+            self.setup.cx.run_until_parked();
+        }
+
+        /// How many form answers each open thread has been sent, and how many are queued.
+        fn answers(&mut self) -> (Vec<usize>, usize) {
+            let panel = self.panel.clone();
+            self.setup.cx.update(|_, cx| {
+                let mut sent = Vec::new();
+                let mut queued = 0;
+                for view in panel.read(cx).conversation_views() {
+                    let Some(view) = view.read(cx).root_thread_view() else {
+                        continue;
+                    };
+                    let view = view.read(cx);
+                    let text = view.thread.read(cx).to_markdown(cx);
+                    let count = text.matches("A2UI form answer").count();
+                    if view.thread.read(cx).session_id() == &self.asking_session {
+                        sent.insert(0, count);
+                        queued = view.message_queue.len();
+                    } else {
+                        sent.push(count);
+                    }
+                }
+                (sent, queued)
+            })
+        }
+
+        async fn poll(&mut self) -> Value {
+            answer(&self.form_id, SESSION, &mut self.setup.cx)
+                .await
+                .expect("the form is ours")
+        }
+    }
+
+    #[gpui::test]
+    async fn scenario_a_sent_form_wakes_the_idle_thread_that_showed_it(cx: &mut TestAppContext) {
+        let mut threads = threads(Some("show_a2ui_preview"), cx).await;
+        threads.end_turn();
+
+        press(4, &mut threads.setup);
+
+        assert_eq!(threads.answers(), (vec![1, 0], 0));
+        assert_eq!(threads.poll().await["status"], "delivered");
+        press(1, &mut threads.setup);
+        assert_eq!(threads.answers(), (vec![1, 0], 0));
+    }
+
+    #[gpui::test]
+    async fn scenario_a_busy_thread_gets_the_answer_after_its_turn(cx: &mut TestAppContext) {
+        let mut threads = threads(Some("show_a2ui_preview"), cx).await;
+
+        press(4, &mut threads.setup);
+        assert_eq!(threads.answers(), (vec![0, 0], 1));
+
+        threads.end_turn();
+        assert_eq!(threads.answers(), (vec![1, 0], 0));
+    }
+
+    #[gpui::test]
+    async fn scenario_a_waiting_call_takes_the_answer_instead_of_a_message(
+        cx: &mut TestAppContext,
+    ) {
+        let mut threads = threads(Some("show_a2ui_preview"), cx).await;
+        let params = json!({ "form_id": threads.form_id, "_session": SESSION });
+        let waiting = threads.setup.cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                crate::thread_control::handle_request(
+                    "wait_for_form_answer",
+                    params,
+                    &mut cx.clone(),
+                )
+                .await
+            })
+        });
+        threads.setup.cx.run_until_parked();
+
+        press(4, &mut threads.setup);
+        threads.setup.cx.executor().advance_clock(FORM_POLL);
+        threads.setup.cx.run_until_parked();
+
+        assert_eq!(waiting.await.expect("answered")["status"], "answered");
+        threads.end_turn();
+        assert_eq!(threads.answers(), (vec![0, 0], 0));
+    }
+
+    #[gpui::test]
+    async fn scenario_an_answer_no_thread_is_known_to_want_waits_to_be_polled(
+        cx: &mut TestAppContext,
+    ) {
+        // Reading a thread that quotes the ID is not showing the form.
+        let mut threads = threads(Some("get_thread"), cx).await;
+        threads.end_turn();
+
+        press(4, &mut threads.setup);
+
+        assert_eq!(threads.answers(), (vec![0, 0], 0));
+        assert_eq!(threads.poll().await["status"], "answered");
     }
 }

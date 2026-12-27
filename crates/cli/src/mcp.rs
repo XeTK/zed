@@ -368,7 +368,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "show_a2ui_preview",
-            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. A report with a Button is a form the person can answer: the result then has a form_id to pass to wait_for_form_answer. Showing identical text keeps the form_id and what the person has entered; changed text is a new form with a new form_id. Returns opened, whether an existing tab was reused, the title, and form_id for a form.",
+            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. A report with a Button is a form the person can answer: the result then has a form_id. In an agent thread inside Zed you may end your turn and the answer arrives as a new message; otherwise pass the form_id to wait_for_form_answer. Showing identical text keeps the form_id and what the person has entered; changed text is a new form with a new form_id. Returns opened, whether an existing tab was reused, the title, and form_id for a form.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -381,7 +381,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "wait_for_form_answer",
-            "description": "Wait for the person to answer a form you showed with show_a2ui_preview. status is answered (with answer: the button pressed, its message and context, and the value of every input), waiting (call again to keep waiting), replaced (you showed changed text in that tab) or closed (they closed the tab). Only the connection that showed a form can read it.",
+            "description": "Wait for the person to answer a form you showed with show_a2ui_preview. status is answered (with answer: the button pressed, its message and context, and the value of every input), waiting (call again to keep waiting), delivered (it was already sent to your thread as a message), replaced (you showed changed text in that tab) or closed (they closed the tab). Only the connection that showed a form can read it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
