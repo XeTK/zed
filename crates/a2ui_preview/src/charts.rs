@@ -285,6 +285,7 @@ mod tests {
             json!(5),
             json!({"y": 1}),
             json!({"x": 1}),
+            json!({"x": "one", "y": 1}),
             json!({"x": 1, "y": null}),
             json!({"x": 1, "y": 1, "series": 3}),
         ];
