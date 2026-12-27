@@ -4,7 +4,7 @@ use crate::{
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, open_file_link_target, project_path_for_file_link,
     schedule_modal::ScheduleModal,
-    scheduled_runs::{Outcome, ScheduledRuns},
+    scheduled_runs::{Outcome, ScheduledRuns, Unattended},
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
@@ -2769,12 +2769,12 @@ impl ThreadView {
             .filter(|_| self.agent_id.as_ref() == agent_servers::CLAUDE_AGENT_ID)
     }
 
-    /// Sends a waiting resume (`message` is `None`) or a scheduled message, if
-    /// it is still wanted and the thread is free. Anything typed but not sent
-    /// stays in the message box, and no permission prompt is answered.
+    /// Sends a waiting resume or a scheduled message, if it is still wanted and
+    /// the thread is free. Anything typed but not sent stays in the message box,
+    /// and no permission prompt is answered.
     pub(crate) fn send_unattended(
         &mut self,
-        message: Option<String>,
+        unattended: Unattended,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Outcome {
@@ -2790,7 +2790,7 @@ impl ThreadView {
         {
             return Outcome::Busy;
         }
-        let text = message.unwrap_or_else(|| crate::scheduled_runs::RESUME_MESSAGE.to_string());
+        let text = unattended.text();
         // Sending counts as stepping in, which clears the firing state.
         let still_firing = runs.read(cx).firing();
         self.send_content(

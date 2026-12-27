@@ -10,7 +10,7 @@ use super::policy::{
 use super::{find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt};
 use crate::agent_panel::CreateThreadOptions;
 use crate::conversation_view::ConversationView;
-use crate::scheduled_runs::Outcome;
+use crate::scheduled_runs::{Outcome, Unattended};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;
@@ -150,11 +150,11 @@ pub async fn send_message(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     Ok(json!({ "sent": true, "id": params.id }))
 }
 
-/// Sends a waiting resume (`message` is `None`) or a scheduled message, unless
-/// the thread has been archived or is in no state to take it.
+/// Sends a waiting resume or a scheduled message, unless the thread has been
+/// archived or is in no state to take it.
 pub(crate) async fn send_to_thread(
     thread_id: ThreadId,
-    message: Option<String>,
+    unattended: Unattended,
     cx: &mut AsyncApp,
 ) -> Result<Outcome> {
     let metadata = cx.update(|cx| {
@@ -170,7 +170,7 @@ pub(crate) async fn send_to_thread(
     }
     let (window, view) = open_thread_view(&metadata, cx).await?;
     window.update(cx, |_, window, cx| {
-        view.update(cx, |view, cx| view.send_unattended(message, window, cx))
+        view.update(cx, |view, cx| view.send_unattended(unattended, window, cx))
     })
 }
 

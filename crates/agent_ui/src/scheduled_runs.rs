@@ -166,6 +166,23 @@ pub fn parse_when(text: &str, now: Timestamp, zone: &TimeZone) -> Option<civil::
     }
 }
 
+/// What Zed sends to a thread on its own.
+pub enum Unattended {
+    /// Carries on after a Claude usage limit has reset.
+    Resume,
+    /// A message you scheduled.
+    Scheduled(String),
+}
+
+impl Unattended {
+    pub fn text(self) -> String {
+        match self {
+            Self::Resume => RESUME_MESSAGE.to_string(),
+            Self::Scheduled(message) => message,
+        }
+    }
+}
+
 /// What became of a message Zed tried to send.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -252,8 +269,8 @@ impl ScheduledRunsDb {
     }
 }
 
-/// Sends a message to a thread. `None` is the resume-after-limit message.
-type Sender = Rc<dyn Fn(ThreadId, Option<String>, &mut AsyncApp) -> Task<Result<Outcome>>>;
+/// Sends a message to a thread.
+type Sender = Rc<dyn Fn(ThreadId, Unattended, &mut AsyncApp) -> Task<Result<Outcome>>>;
 type Clock = Rc<dyn Fn() -> Timestamp>;
 
 struct GlobalScheduledRuns(Entity<ScheduledRuns>);
@@ -289,9 +306,9 @@ pub fn init(cx: &mut App) {
         ScheduledRuns::new(
             open_db(cx),
             Rc::new(Timestamp::now),
-            Rc::new(|thread_id, message, cx| {
+            Rc::new(|thread_id, unattended, cx| {
                 cx.spawn(async move |cx| {
-                    crate::thread_control::send_to_thread(thread_id, message, cx).await
+                    crate::thread_control::send_to_thread(thread_id, unattended, cx).await
                 })
             }),
             cx,
@@ -745,10 +762,10 @@ impl ScheduledRuns {
                 });
             }
         }
-        let message = scheduled
-            .as_ref()
-            .map(|scheduled| scheduled.message.clone());
-        let send = (self.send)(thread_id, message, &mut cx.to_async());
+        let unattended = scheduled.as_ref().map_or(Unattended::Resume, |scheduled| {
+            Unattended::Scheduled(scheduled.message.clone())
+        });
+        let send = (self.send)(thread_id, unattended, &mut cx.to_async());
         let timeout = cx.background_executor().timer(SEND_TIMEOUT);
         cx.spawn(async move |this, cx| {
             let result = match futures::future::select(send, timeout).await {
