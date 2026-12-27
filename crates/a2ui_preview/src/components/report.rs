@@ -2043,7 +2043,7 @@ mod tests {
 
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
         cx.update(|window, cx| {
-            window.blur();
+            window.blur(cx);
             window.focus_next(cx);
         });
         cx.run_until_parked();
