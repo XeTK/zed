@@ -284,8 +284,7 @@ impl ChartGeometry {
                     ChartScales::fit(&series, UNIT_PLOT)
                 };
                 if x_mode == XMode::Categories {
-                    // Half a step at each end centres each point in its label's slot.
-                    scales.x.domain = (-0.5, labels.len() as f64 - 0.5);
+                    scales.x = LinearScale::for_categories(labels.len(), scales.x.range);
                 }
                 let positions = positions(&series, &scales);
                 let x_ticks = if x_mode == XMode::Numeric {

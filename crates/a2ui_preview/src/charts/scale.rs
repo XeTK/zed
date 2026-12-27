@@ -9,6 +9,15 @@ pub struct LinearScale {
 }
 
 impl LinearScale {
+    /// A scale for `count` categories, whose indices are 0 to `count - 1`. Each index sits in the
+    /// middle of an equal slot, so the first and last are half a slot in from the ends.
+    pub fn for_categories(count: usize, range: (f64, f64)) -> Self {
+        LinearScale {
+            domain: (-0.5, count as f64 - 0.5),
+            range,
+        }
+    }
+
     /// Maps `value` into the range. A domain with no width, or a value that is not finite,
     /// maps to the middle of the range, so a single point or a flat series is drawn centred.
     pub fn map(&self, value: f64) -> f64 {
@@ -173,6 +182,13 @@ mod tests {
         let scale = linear((4.0, 4.0), (0.0, 100.0));
         assert_close(scale.map(4.0), 50.0);
         assert_close(scale.map(9.0), 50.0);
+    }
+
+    #[test]
+    fn categories_sit_in_the_middle_of_their_slots() {
+        let scale = LinearScale::for_categories(4, (0.0, 100.0));
+        assert_close(scale.map(0.0), 12.5);
+        assert_close(scale.map(3.0), 87.5);
     }
 
     #[test]
