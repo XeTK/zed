@@ -215,6 +215,12 @@ fn all_tools() -> Vec<Value> {
             "annotations": read_only,
         }),
         json!({
+            "name": "get_usage",
+            "description": "Claude plan usage: the 5-hour and weekly limits as used_percent with resets_at, and the estimated cost of each thread open in Zed at API list prices. limits is null until a Claude thread has had a reply since Zed started, or when Claude Code does not report them.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        }),
+        json!({
             "name": "get_workflow",
             "description": "The multi-agent workflow a Zed agent thread belongs to: every thread started from the same root with create_thread, plus spawn_agent subagents of threads open in Zed, each with its parent_thread_id, model (for threads open in Zed, when the agent lets Zed pick one) and status (idle, running, waiting_for_confirmation, done or failed).",
             "inputSchema": {
@@ -523,11 +529,12 @@ mod tests {
             .collect()
     }
 
-    const READ_TOOLS: [&str; 7] = [
+    const READ_TOOLS: [&str; 8] = [
         "list_projects",
         "list_threads",
         "get_thread",
         "get_handoff",
+        "get_usage",
         "get_workflow",
         "list_prompts",
         "get_openui_prompt",
@@ -558,6 +565,7 @@ mod tests {
                 "list_threads",
                 "get_thread",
                 "get_handoff",
+                "get_usage",
                 "get_workflow",
                 "list_prompts",
                 "get_openui_prompt",
@@ -579,6 +587,7 @@ mod tests {
                 "list_threads",
                 "get_thread",
                 "get_handoff",
+                "get_usage",
                 "get_workflow",
                 "list_prompts",
                 "get_openui_prompt",
@@ -619,7 +628,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 19);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());

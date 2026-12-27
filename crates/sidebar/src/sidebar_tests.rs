@@ -9485,6 +9485,38 @@ async fn init_test_project_with_git(
 }
 
 #[gpui::test]
+async fn test_claude_usage_details_open_from_the_keyboard(cx: &mut TestAppContext) {
+    let project = init_test_project("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+
+    cx.update(|_, cx| {
+        let now = chrono::Utc::now();
+        let usage = acp_thread::claude_usage::ClaudeUsage {
+            five_hour: Some(acp_thread::claude_usage::UsageWindow {
+                utilization: 0.49,
+                resets_at: now + chrono::Duration::hours(2),
+            }),
+            seven_day: None,
+            updated_at: now,
+        };
+        acp_thread::claude_usage::ClaudeUsage::set(Some(usage), cx);
+    });
+    cx.run_until_parked();
+    focus_sidebar(&sidebar, cx);
+
+    let deployed = |cx: &mut gpui::VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, _| {
+            sidebar.claude_usage_menu_handle.is_deployed()
+        })
+    };
+    cx.dispatch_action(ToggleClaudeUsage);
+    cx.run_until_parked();
+    assert!(deployed(cx));
+}
+
+#[gpui::test]
 async fn test_search_matches_worktree_name(cx: &mut TestAppContext) {
     let (project, fs) = init_test_project_with_git("/project", cx).await;
 

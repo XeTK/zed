@@ -1,6 +1,8 @@
+mod claude_usage;
 mod thread_switcher;
 
 use acp_thread::ThreadStatus;
+use acp_thread::claude_usage::ClaudeUsageStore;
 use action_log::DiffStats;
 use agent::{ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
@@ -216,6 +218,8 @@ gpui::actions!(
         NewThreadInGroup,
         /// Toggles between the thread list and the thread history.
         ToggleThreadHistory,
+        /// Shows or hides the Claude plan usage details.
+        ToggleClaudeUsage,
     ]
 );
 
@@ -1125,6 +1129,8 @@ pub struct Sidebar {
     view: SidebarView,
     restoring_tasks: HashMap<agent_ui::ThreadId, Task<()>>,
     recent_projects_popover_handle: PopoverMenuHandle<SidebarRecentProjects>,
+    claude_usage_menu_handle: PopoverMenuHandle<ContextMenu>,
+    claude_usage_reset: Task<()>,
     project_header_menu_handles: HashMap<usize, PopoverMenuHandle<ContextMenu>>,
     project_header_new_thread_menu_handles: HashMap<usize, PopoverMenuHandle<ContextMenu>>,
     worktree_default_branches: HashMap<ProjectGroupKey, DefaultBranchCache>,
@@ -1231,6 +1237,12 @@ impl Sidebar {
         )
         .detach();
 
+        cx.observe_global::<ClaudeUsageStore>(|this, cx| {
+            this.claude_usage_reset = claude_usage::redraw_at_reset(cx);
+            cx.notify();
+        })
+        .detach();
+
         cx.observe(&ThreadMetadataStore::global(cx), |this, _store, cx| {
             this.schedule_update_entries(false, cx);
         })
@@ -1313,6 +1325,9 @@ impl Sidebar {
             view: SidebarView::default(),
             restoring_tasks: HashMap::new(),
             recent_projects_popover_handle: PopoverMenuHandle::default(),
+            claude_usage_menu_handle: PopoverMenuHandle::default(),
+            // The observer above misses limits reported before this window opened.
+            claude_usage_reset: claude_usage::redraw_at_reset(cx),
             project_header_menu_handles: HashMap::new(),
             project_header_new_thread_menu_handles: HashMap::new(),
             worktree_default_branches: HashMap::new(),
@@ -8889,6 +8904,9 @@ impl Render for Sidebar {
             .key_context(self.dispatch_context(window, cx))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(|this, _: &ToggleClaudeUsage, window, cx| {
+                this.claude_usage_menu_handle.toggle(window, cx);
+            }))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::editor_move_down))
             .on_action(cx.listener(Self::editor_move_up))
@@ -9013,6 +9031,10 @@ impl Render for Sidebar {
                     this.child(self.render_cross_channel_import_onboarding(verbose, cx))
                 })
             })
+            .children(claude_usage::render_claude_usage(
+                self.claude_usage_menu_handle.clone(),
+                cx,
+            ))
             .child(self.render_sidebar_bottom_bar(cx))
     }
 }
