@@ -56,6 +56,11 @@ Feature: Report components
     When they are parsed
     Then the first keeps its filename and code, and the second is reported
 
+  Scenario: A code blocks copy button copies the exact code
+    Given a code block with indentation, blank lines and a line that wraps
+    When its copy button is clicked, or reached with the keyboard and pressed
+    Then the clipboard holds exactly the code
+
   Scenario: A timeline entry needs a title
     Given a timeline with an entry that has no title
     When it is parsed

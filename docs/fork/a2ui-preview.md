@@ -279,7 +279,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `KeyValueList` | `title`, `columns` [1] (pairs per row), `items`* (list of objects with `label`*, `value`*, `hint`) | https://a2ui.open.bot/components/KeyValueList |
 | `EmptyState` | `title`*, `description`, `icon` | https://a2ui.open.bot/components/EmptyState |
 | `Skeleton` | `lines` [3] (whole number, 1 or more; text variant only), `variant` [text] (text, card, chart) | https://a2ui.open.bot/components/Skeleton |
-| `CodeBlock` | `code`*, `filename` | https://a2ui.open.bot/components/CodeBlock |
+| `CodeBlock` | `code`*, `filename`. A button above the code copies it exactly as written. | https://a2ui.open.bot/components/CodeBlock |
 | `Timeline` | `items`* (list of objects with `title`*, `time`, `description`, `status`) | https://a2ui.open.bot/components/Timeline |
 | `Progress` | `label`, `value`* (0 to 100), `caption`, `tone` [default] (same values as Stat) | https://a2ui.open.bot/components/Progress |
 | `RadialProgress` | `label`, `value`* (0 to 100), `tone` [default] (same values as Stat) | https://a2ui.open.bot/components/RadialProgress |

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use gpui::{AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Window, div, px};
 use serde_json::{Map, Value};
-use ui::{Callout, CircularProgress, Disclosure, ProgressBar, Tooltip, prelude::*};
+use ui::{Callout, CircularProgress, CopyButton, Disclosure, ProgressBar, Tooltip, prelude::*};
 
 use super::data_table::badge_tone;
 use super::icon::icon_for_name;
@@ -760,17 +760,38 @@ pub fn render_code_block(
         CodeBlockProps::default()
     });
     let color = cx.theme().colors().element_background;
+    // A template repeats one component id, so the scope tells its buttons apart.
+    let copy_id = ElementId::from(format!(
+        "a2ui/{}/{}/copy",
+        context.scope().base_path.unwrap_or_default(),
+        spec.id
+    ));
+    let header = h_flex()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .min_w_0()
+                .when_some(props.filename, |element, filename| {
+                    element.child(
+                        Label::new(filename)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                }),
+        )
+        .child(
+            div().debug_selector(|| "a2ui-code-copy".into()).child(
+                CopyButton::new(copy_id, props.code.clone())
+                    .tooltip_label("Copy Code")
+                    .tab_index(0),
+            ),
+        );
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .when_some(props.filename, |element, filename| {
-            element.child(
-                Label::new(filename)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
-        })
+        .child(header)
         .child(
             div()
                 .font_buffer(cx)
@@ -1178,7 +1199,7 @@ mod tests {
     use crate::data_model::DataModel;
     use gpui::{Context, IntoElement, Render};
 
-    use crate::render_context::test_view::render_in_view;
+    use crate::render_context::test_view::{render_at_width, render_in_view};
     use crate::surface::{ROOT_COMPONENT_ID, Surface};
 
     fn parse_with<T>(
@@ -1994,6 +2015,46 @@ mod tests {
         };
         let errors = render_in_view(cx, surface, catalog, &["code", "timeline"]);
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[gpui::test]
+    fn scenario_a_code_blocks_copy_button_copies_the_exact_code(cx: &mut TestAppContext) {
+        init(cx);
+        let code = "  cargo test \\\n\t--workspace   \n\n# a line long enough that the block has to wrap it onto a second row\n";
+        let mut surface = Surface::new("report");
+        surface.upsert_component(
+            ComponentSpec::from_value(
+                json!({"id": "code", "component": "CodeBlock", "code": code}),
+            )
+            .expect("valid component"),
+        );
+        let mut catalog = Catalog::new();
+        register(&mut catalog);
+        let cx = render_at_width(cx, surface, catalog, "code", 200.);
+        let copied = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+
+        let button = cx
+            .debug_bounds("a2ui-code-copy")
+            .expect("the copy button was laid out");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        assert_eq!(copied(cx).as_deref(), Some(code));
+
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        assert_eq!(copied(cx).as_deref(), Some(code));
     }
 
     /// The renderers draw without reporting errors.
