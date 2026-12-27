@@ -1135,9 +1135,7 @@ mod tests {
                         Reply::Failed => Task::ready(Err(anyhow::anyhow!("the thread refused"))),
                         Reply::Hangs => {
                             reply.set(Reply::Sent);
-                            cx.spawn(async move |_| {
-                                std::future::pending::<Result<Outcome>>().await
-                            })
+                            cx.spawn(async move |_| std::future::pending::<Result<Outcome>>().await)
                         }
                     }),
                     cx,
@@ -1417,7 +1415,10 @@ mod tests {
         harness.runs.read_with(cx, |runs, _| {
             let scheduled = runs.schedules.get(&id).expect("kept, with a note");
             assert!(scheduled.paused);
-            assert_eq!(scheduled.note.as_deref(), Some("The thread is archived or deleted"));
+            assert_eq!(
+                scheduled.note.as_deref(),
+                Some("The thread is archived or deleted")
+            );
         });
         harness.reply.set(Reply::Sent);
         harness.pass(86_400, cx);
@@ -1434,7 +1435,10 @@ mod tests {
             let scheduled = runs.schedules.get(&id).expect("kept, with a note");
             assert_eq!(scheduled.attempts, 1);
             assert!(!scheduled.paused);
-            assert_eq!(scheduled.note.as_deref(), Some("Could not send: the thread refused"));
+            assert_eq!(
+                scheduled.note.as_deref(),
+                Some("Could not send: the thread refused")
+            );
         });
         // Each failure is tried again after the gap, until it is paused.
         for _ in 1..MAX_ATTEMPTS {
