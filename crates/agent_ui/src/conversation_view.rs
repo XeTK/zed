@@ -93,14 +93,14 @@ use crate::profile_selector::{ProfileProvider, ProfileSelector};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
 use crate::{
     Agent, AgentDiffPane, AgentInitialContent, AgentPanel, AgentPanelEvent, AllowAlways, AllowOnce,
-    AuthorizeToolCall, ClearMessageQueue, CycleFavoriteModels, CycleModeSelector,
-    CycleThinkingEffort, EditFirstQueuedMessage, ExpandMessageEditor, Follow, KeepAll, NewThread,
-    OpenAddContextMenu, OpenAgentDiff, RejectAll, RejectOnce, RemoveFirstQueuedMessage,
-    ResetThreadToDefaults, SaveThreadAsDefaults, ScrollOutputLineDown, ScrollOutputLineUp,
-    ScrollOutputPageDown, ScrollOutputPageUp, ScrollOutputToBottom, ScrollOutputToNextMessage,
-    ScrollOutputToPreviousMessage, ScrollOutputToTop, SendImmediately, SendNextQueuedMessage,
-    ToggleFastMode, ToggleProfileSelector, ToggleSteerFirstQueuedMessage, ToggleThinkingEffortMenu,
-    ToggleThinkingMode, UndoLastReject,
+    AuthorizeToolCall, CancelLimitResume, ClearMessageQueue, CycleFavoriteModels,
+    CycleModeSelector, CycleThinkingEffort, EditFirstQueuedMessage, ExpandMessageEditor, Follow,
+    KeepAll, NewThread, OpenAddContextMenu, OpenAgentDiff, RejectAll, RejectOnce,
+    RemoveFirstQueuedMessage, ResetThreadToDefaults, SaveThreadAsDefaults, ScrollOutputLineDown,
+    ScrollOutputLineUp, ScrollOutputPageDown, ScrollOutputPageUp, ScrollOutputToBottom,
+    ScrollOutputToNextMessage, ScrollOutputToPreviousMessage, ScrollOutputToTop, SendImmediately,
+    SendNextQueuedMessage, ToggleFastMode, ToggleProfileSelector, ToggleResumeOnLimit,
+    ToggleSteerFirstQueuedMessage, ToggleThinkingEffortMenu, ToggleThinkingMode, UndoLastReject,
 };
 
 const STOPWATCH_THRESHOLD: Duration = Duration::from_secs(30);
@@ -12387,6 +12387,98 @@ pub(crate) mod tests {
         fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
             self
         }
+    }
+
+    async fn stopped_on_a_limit(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ConversationView>,
+        Entity<crate::scheduled_runs::ScheduledRuns>,
+        StubAgentConnection,
+        &mut VisualTestContext,
+    ) {
+        init_test(cx);
+        cx.update(crate::scheduled_runs::init);
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let view = active_thread(&conversation_view, cx);
+        let runs = cx
+            .update(|_, cx| crate::scheduled_runs::ScheduledRuns::try_global(cx))
+            .expect("scheduled runs");
+        let thread_id = view.update(cx, |view, _| {
+            view.agent_id = AgentId::new("claude-acp");
+            view.thread_id
+        });
+        runs.update(cx, |runs, cx| runs.set_enabled(thread_id, true, cx));
+
+        connection.set_next_prompt_action(|_, _| {
+            let mut error = agent_client_protocol::v2::schema::Error::internal_error();
+            error.message = "You've hit your limit \u{b7} resets 11pm (Europe/London)".into();
+            Err(error
+                .data(serde_json::json!({ "errorKind": "rate_limit" }))
+                .into())
+        });
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("Hello", window, cx);
+        });
+        view.update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+        (conversation_view, runs, connection, cx)
+    }
+
+    #[gpui::test]
+    async fn resuming_after_a_limit_leaves_the_typed_draft_alone(cx: &mut TestAppContext) {
+        let (conversation_view, runs, _connection, cx) = stopped_on_a_limit(cx).await;
+        let view = active_thread(&conversation_view, cx);
+        let thread_id = view.read_with(cx, |view, _| view.thread_id);
+        assert!(runs.read_with(cx, |runs, _| runs.resume(thread_id).due_at().is_some()));
+
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("half written", window, cx);
+        });
+        let entries = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| view.thread.read(cx).entries().len())
+        };
+        // A resume that is no longer wanted sends nothing.
+        let before = entries(cx);
+        view.update_in(cx, |view, window, cx| view.resume_after_limit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(entries(cx), before);
+
+        runs.update(cx, |runs, _| runs.start_firing(thread_id));
+        view.update_in(cx, |view, window, cx| view.resume_after_limit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(entries(cx), before + 1);
+        let last = view.read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .entries()
+                .last()
+                .map(|entry| entry.to_markdown(cx))
+        });
+        assert!(last.is_some_and(|text| text.contains("usage limit has reset")));
+        message_editor(&conversation_view, cx).read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "half written");
+        });
+    }
+
+    #[gpui::test]
+    async fn sending_a_message_cancels_the_resume(cx: &mut TestAppContext) {
+        let (conversation_view, runs, _connection, cx) = stopped_on_a_limit(cx).await;
+        let view = active_thread(&conversation_view, cx);
+        let thread_id = view.read_with(cx, |view, _| view.thread_id);
+
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("never mind", window, cx);
+        });
+        view.update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+
+        let resume = runs.read_with(cx, |runs, _| runs.resume(thread_id));
+        assert!(resume.enabled);
+        assert_eq!(resume.due_at(), None);
     }
 
     pub(crate) fn init_test(cx: &mut TestAppContext) {

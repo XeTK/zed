@@ -3,6 +3,7 @@ use crate::{
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, open_file_link_target, project_path_for_file_link,
+    scheduled_runs::ScheduledRuns,
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
@@ -11,8 +12,8 @@ use std::{cell::RefCell, path::Path};
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
     SandboxAuthorizationDetails, SandboxFallbackAuthorizationDetails, SandboxNotAppliedReason,
-    SessionCost, SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState, ToolCallLocation,
-    decode_path_escapes,
+    SessionCost, SessionMessageSide, SubmissionId, SubmissionResponse, SubmissionState,
+    ToolCallLocation, decode_path_escapes,
 };
 use agent::{
     SandboxStatusKey, SandboxStatusRefresh, SkillLoadingIssue, SkillLoadingIssueKind,
@@ -1088,6 +1089,9 @@ impl ThreadView {
         let parent_session_id = thread.read(cx).parent_session_id().cloned();
 
         subscriptions.push(cx.observe(&thread, |_, _, cx| cx.notify()));
+        if let Some(runs) = ScheduledRuns::try_global(cx) {
+            subscriptions.push(cx.observe(&runs, |_, _, cx| cx.notify()));
+        }
         subscriptions.push(cx.observe(&conversation, |_, _, cx| cx.notify()));
         subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
             if matches!(
@@ -2562,6 +2566,11 @@ impl ThreadView {
         let agent_telemetry_id = self.thread.read(cx).connection().telemetry_id();
         let is_first_message = self.thread.read(cx).entries().is_empty();
         let thread = self.thread.downgrade();
+        let limit_runs = self.limit_runs(cx);
+        let thread_id = self.thread_id;
+        if let Some(runs) = &limit_runs {
+            runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
+        }
 
         self.is_loading_contents = true;
 
@@ -2704,6 +2713,23 @@ impl ThreadView {
                     }
                     return;
                 }
+                if let Some(runs) = &limit_runs {
+                    match &res {
+                        Ok(Some(SubmissionResponse::LegacyCompleted(_))) => {
+                            runs.update(cx, |runs, cx| runs.turn_succeeded(thread_id, cx));
+                        }
+                        Err(error) => {
+                            let now = runs.read(cx).now();
+                            let reset_at = crate::scheduled_runs::limit_reset(
+                                error,
+                                this.thread.read(cx).usage_meta(),
+                                now,
+                            );
+                            runs.update(cx, |runs, cx| runs.turn_failed(thread_id, reset_at, cx));
+                        }
+                        Ok(_) => {}
+                    }
+                }
                 match res {
                     Ok(Some(SubmissionResponse::LegacyCompleted(_))) => {
                         this.current_submission.take();
@@ -2726,6 +2752,127 @@ impl ThreadView {
             }
         })
         .detach();
+    }
+
+    /// The store of waiting resumes, for the threads a Claude limit can stop.
+    fn limit_runs(&self, cx: &App) -> Option<Entity<ScheduledRuns>> {
+        let applies = self.agent_id.as_ref() == agent_servers::CLAUDE_AGENT_ID
+            && self.thread.read(cx).parent_session_id().is_none();
+        ScheduledRuns::try_global(cx).filter(|_| applies)
+    }
+
+    /// Carries on after a usage limit, unless something has happened since that
+    /// makes it unwanted. Anything typed but not sent stays in the message box.
+    pub(crate) fn resume_after_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self
+            .limit_runs(cx)
+            .is_some_and(|runs| runs.read(cx).is_firing(self.thread_id));
+        if !wanted
+            || self.thread.read(cx).status() != ThreadStatus::Idle
+            || self.is_loading_contents
+            || self.externally_controlled
+            || self.has_queued_messages()
+        {
+            return;
+        }
+        let contents = vec![acp_v2::ContentBlock::from(
+            crate::scheduled_runs::RESUME_MESSAGE,
+        )];
+        self.send_content(
+            Task::ready(Ok(Some((contents, Vec::new())))),
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn render_limit_resume(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const LABEL: &str = "Resume when my Claude limit resets";
+        let runs = self.limit_runs(cx)?;
+        let thread_id = self.thread_id;
+        let resume = runs.read(cx).resume(thread_id);
+        let enabled = resume.enabled;
+        let due = resume.due_at().and_then(|due| {
+            crate::scheduled_runs::describe_time(due, runs.read(cx).now()).log_err()
+        });
+        let toggle = h_flex()
+            .id("resume-on-limit")
+            .role(gpui::accesskit::Role::CheckBox)
+            .aria_label(LABEL)
+            .aria_toggled(if enabled {
+                gpui::accesskit::Toggled::True
+            } else {
+                gpui::accesskit::Toggled::False
+            })
+            .tab_index(0isize)
+            .rounded_sm()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(cx.theme().colors().border_focused))
+            .cursor_pointer()
+            .gap_1()
+            .pr_1()
+            .child(Checkbox::new("resume-on-limit-box", enabled.into()).visualization_only(true))
+            .child(Label::new(LABEL).size(LabelSize::Small).color(Color::Muted))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_resume_on_limit(&ToggleResumeOnLimit, window, cx)
+            }));
+        Some(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(toggle)
+                .when_some(due, |this, due| {
+                    this.child(Label::new(format!("Resumes at {due}")).size(LabelSize::Small))
+                        .child(
+                            Button::new("cancel-limit-resume", "Cancel")
+                                .label_size(LabelSize::Small)
+                                .tab_index(0isize)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_limit_resume(&CancelLimitResume, window, cx)
+                                })),
+                        )
+                })
+                .when_some(resume.needs_you.filter(|_| enabled), |this, needs_you| {
+                    this.child(
+                        Label::new(needs_you)
+                            .size(LabelSize::Small)
+                            .color(Color::Warning),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn toggle_resume_on_limit(
+        &mut self,
+        _: &ToggleResumeOnLimit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(runs) = self.limit_runs(cx) {
+            let thread_id = self.thread_id;
+            runs.update(cx, |runs, cx| {
+                runs.set_enabled(thread_id, !runs.resume(thread_id).enabled, cx)
+            });
+        }
+    }
+
+    fn cancel_limit_resume(
+        &mut self,
+        _: &CancelLimitResume,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(runs) = self.limit_runs(cx) {
+            let thread_id = self.thread_id;
+            runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
+        }
     }
 
     pub fn interrupt_and_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2902,6 +3049,10 @@ impl ThreadView {
     }
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
+        if let Some(runs) = self.limit_runs(cx) {
+            let thread_id = self.thread_id;
+            runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
+        }
         self.thread_retry_status.take();
         self.thread_error.take();
         self.message_queue.pause();
@@ -14754,6 +14905,8 @@ impl Render for ThreadView {
                 }
                 this.cycle_native_agent_thinking_effort(cx);
             }))
+            .on_action(cx.listener(Self::toggle_resume_on_limit))
+            .on_action(cx.listener(Self::cancel_limit_resume))
             .on_action(
                 cx.listener(|this, _: &ToggleThinkingEffortMenu, window, cx| {
                     if this.thread.read(cx).status() != ThreadStatus::Idle {
@@ -14937,6 +15090,7 @@ impl Render for ThreadView {
             .children(self.render_token_limit_callout(cx))
             .children(self.render_request_elicitations(cx))
             .children(self.render_external_control_banner(cx))
+            .children(self.render_limit_resume(cx))
             .child(self.render_message_editor(window, cx))
     }
 }

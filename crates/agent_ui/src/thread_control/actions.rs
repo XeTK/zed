@@ -149,6 +149,28 @@ pub async fn send_message(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     Ok(json!({ "sent": true, "id": params.id }))
 }
 
+/// Sends the message for a thread whose Claude limit has reset, unless it has
+/// been archived or is being driven by another program.
+pub(crate) async fn resume_thread(thread_id: ThreadId, cx: &mut AsyncApp) -> Result<()> {
+    let metadata = cx.update(|cx| {
+        ThreadMetadataStore::try_global(cx)
+            .and_then(|store| store.read(cx).entry(thread_id).cloned())
+    });
+    let Some(metadata) = metadata else {
+        return Ok(());
+    };
+    if metadata.archived
+        || metadata.is_draft()
+        || cx.update(|cx| claims::holder(thread_id, cx)).is_some()
+    {
+        return Ok(());
+    }
+    let (window, view) = open_thread_view(&metadata, cx).await?;
+    window.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| view.resume_after_limit(window, cx))
+    })
+}
+
 /// Held while a thread is being opened, so two calls at once cannot load its project twice.
 #[derive(Default)]
 struct OpeningThread(Arc<futures::lock::Mutex<()>>);
