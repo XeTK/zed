@@ -4432,6 +4432,11 @@ impl AcpThread {
         self.entries().is_empty()
     }
 
+    /// Metadata the agent attached to its latest usage report.
+    pub fn usage_meta(&self) -> Option<&acp_v2::Meta> {
+        self.usage_meta.as_ref()
+    }
+
     pub fn draft_prompt(&self) -> Option<&[acp_v2::ContentBlock]> {
         self.draft_prompt.as_deref()
     }

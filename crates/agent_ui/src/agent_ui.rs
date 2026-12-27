@@ -24,6 +24,7 @@ mod model_selector;
 mod model_selector_popover;
 pub mod overseer;
 mod profile_selector;
+mod scheduled_runs;
 mod system_notifications;
 mod terminal_codegen;
 mod terminal_inline_assistant;
@@ -419,6 +420,10 @@ actions!(
         ToggleOptionsMenu,
         /// Toggles the profile or mode selector for switching between agent profiles.
         ToggleProfileSelector,
+        /// Ticks or unticks "Resume when my Claude limit resets" for this thread.
+        ToggleResumeOnLimit,
+        /// Cancels this thread's waiting resume.
+        CancelLimitResume,
         /// Cycles through available session modes.
         CycleModeSelector,
         /// Expands the message editor to full size.
@@ -823,6 +828,7 @@ pub fn init(
     workflow_graph_view::init(cx);
     overseer::init(cx);
     follow_thread::init(cx);
+    scheduled_runs::init(cx);
     thread_control::init(cx);
     terminal_thread_metadata_store::init(cx);
 
