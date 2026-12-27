@@ -1259,6 +1259,8 @@ fn validate(
             let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) else {
                 return without_unknown(Node::List(items));
             };
+            // A string shorthand marks a list read by position, so an invalid item holds its place.
+            let keeps_positions = shorthand(item_schema) == Some("string");
             let items = items
                 .into_iter()
                 .enumerate()
@@ -1270,6 +1272,7 @@ fn validate(
                         &format!("{path}/{index}"),
                         issues,
                     )
+                    .or_else(|| keeps_positions.then_some(Node::Data(Value::Null)))
                 })
                 .collect();
             Some(Node::List(items))
@@ -1277,6 +1280,20 @@ fn validate(
         (Some("array"), _) => mismatch(issues, path, "array"),
         (Some("object"), Node::Map(entries)) => {
             validate_object(library, entries, schema, path, issues)
+        }
+        (Some("object"), node @ Node::Data(Value::String(_)))
+            if shorthand(schema) == Some("string") =>
+        {
+            Some(node)
+        }
+        // The host maps these cells by position, so a dropped one must not shift the rest.
+        (Some("object"), Node::List(items)) if shorthand(schema) == Some("array") => {
+            Some(Node::List(
+                items
+                    .into_iter()
+                    .map(|item| without_unknown(item).unwrap_or(Node::Data(Value::Null)))
+                    .collect(),
+            ))
         }
         (Some("object"), _) => mismatch(issues, path, "object"),
         (_, node) => {
@@ -1303,6 +1320,11 @@ fn validate(
             }
         }
     }
+}
+
+/// The other JSON type a schema's `x-shorthand` lets stand for an object. The host expands it.
+fn shorthand(schema: &Json) -> Option<&str> {
+    schema.get("x-shorthand").and_then(Json::as_str)
 }
 
 fn is_kept_unknown(node: &Node) -> bool {
@@ -2161,6 +2183,43 @@ pub(crate) mod tests {
             panic!("no card children");
         };
         assert_eq!(card_children.len(), 1);
+    }
+
+    #[test]
+    fn shorthand_values_keep_their_positions() {
+        let library = fixture_library();
+        let text = |value: &str| Node::Data(Value::String(value.to_string()));
+        let null = || Node::Data(Value::Null);
+        let unknown = || {
+            Node::Data(Value::Component(Box::new(ComponentValue {
+                type_name: "Nope".to_string(),
+                props: BTreeMap::new(),
+                statement_id: None,
+                unknown_arguments: Some(Vec::new()),
+            })))
+        };
+        let check = |items: Vec<Node>, item_schema: Json| {
+            let mut issues = Vec::new();
+            let schema = serde_json::json!({"type": "array", "items": item_schema});
+            let node = validate(&library, Node::List(items), &schema, "/p", &mut issues);
+            (node, issues.len())
+        };
+
+        let columns = check(
+            vec![text("a"), Node::Data(Value::Number(1.0)), text("b")],
+            serde_json::json!({"type": "object", "x-shorthand": "string"}),
+        );
+        assert_eq!(
+            columns,
+            (Some(Node::List(vec![text("a"), null(), text("b")])), 1)
+        );
+
+        let rows = check(
+            vec![Node::List(vec![unknown(), text("x")])],
+            serde_json::json!({"type": "object", "x-shorthand": "array"}),
+        );
+        let row = Node::List(vec![null(), text("x")]);
+        assert_eq!(rows, (Some(Node::List(vec![row])), 0));
     }
 
     #[test]
