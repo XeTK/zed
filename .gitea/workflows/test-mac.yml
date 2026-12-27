@@ -88,13 +88,15 @@ jobs:
         # directories), which is unconfirmed - this is the experiment.
         env:
           SHELL: /bin/bash
+          # PRs stop at the first test that fails all its retries; main runs everything.
+          FAIL_MODE: ${{ github.event_name == 'pull_request' && '--fail-fast' || '--no-fail-fast' }}
         run: |
           current="$(ulimit -n)"
           if [ "$current" != "unlimited" ] && [ "$current" -lt 10240 ]; then
             ulimit -Sn 10240
           fi
           echo "open file limit: $(ulimit -n)"
-          cargo nextest run --workspace --no-fail-fast --no-tests=warn --retries 2
+          cargo nextest run --workspace "$FAIL_MODE" --no-tests=warn --retries 2
 
       - name: Clean up cargo CI config
         if: always()
