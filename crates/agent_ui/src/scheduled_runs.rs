@@ -25,6 +25,9 @@ const TICK: Duration = Duration::from_secs(15);
 const AFTER_RESET_SECONDS: i64 = 60;
 const GAP_SECONDS: i64 = 60;
 const MAX_ATTEMPTS: i64 = 3;
+/// Opening a thread can hang, and nothing else is sent until its send returns,
+/// so a send that takes this long counts as failed.
+const SEND_TIMEOUT: Duration = Duration::from_secs(120);
 
 type Row = (ThreadId, bool, Option<i64>, i64, Option<String>, i64);
 
@@ -166,6 +169,23 @@ pub fn parse_when(text: &str, now: Timestamp, zone: &TimeZone) -> Option<civil::
     }
 }
 
+/// What Zed sends to a thread on its own.
+pub enum Unattended {
+    /// Carries on after a Claude usage limit has reset.
+    Resume,
+    /// A message you scheduled.
+    Scheduled(String),
+}
+
+impl Unattended {
+    pub fn text(self) -> String {
+        match self {
+            Self::Resume => RESUME_MESSAGE.to_string(),
+            Self::Scheduled(message) => message,
+        }
+    }
+}
+
 /// What became of a message Zed tried to send.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -255,8 +275,8 @@ impl ScheduledRunsDb {
     }
 }
 
-/// Sends a message to a thread. `None` is the resume-after-limit message.
-type Sender = Rc<dyn Fn(ThreadId, Option<String>, &mut AsyncApp) -> Task<Result<Outcome>>>;
+/// Sends a message to a thread.
+type Sender = Rc<dyn Fn(ThreadId, Unattended, &mut AsyncApp) -> Task<Result<Outcome>>>;
 type Clock = Rc<dyn Fn() -> Timestamp>;
 
 struct GlobalScheduledRuns(Entity<ScheduledRuns>);
@@ -292,9 +312,9 @@ pub fn init(cx: &mut App) {
         ScheduledRuns::new(
             open_db(cx),
             Rc::new(Timestamp::now),
-            Rc::new(|thread_id, message, cx| {
+            Rc::new(|thread_id, unattended, cx| {
                 cx.spawn(async move |cx| {
-                    crate::thread_control::send_to_thread(thread_id, message, cx).await
+                    crate::thread_control::send_to_thread(thread_id, unattended, cx).await
                 })
             }),
             cx,
@@ -754,12 +774,18 @@ impl ScheduledRuns {
                 });
             }
         }
-        let message = scheduled
-            .as_ref()
-            .map(|scheduled| scheduled.message.clone());
-        let send = (self.send)(thread_id, message, &mut cx.to_async());
+        let unattended = scheduled.as_ref().map_or(Unattended::Resume, |scheduled| {
+            Unattended::Scheduled(scheduled.message.clone())
+        });
+        let send = (self.send)(thread_id, unattended, &mut cx.to_async());
+        let timeout = cx.background_executor().timer(SEND_TIMEOUT);
         cx.spawn(async move |this, cx| {
-            let result = send.await;
+            let result = match futures::future::select(send, timeout).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(_) => Err(anyhow::anyhow!(
+                    "the send did not finish within {SEND_TIMEOUT:?}"
+                )),
+            };
             this.update(cx, |this, cx| {
                 // Sending clears `firing`, so a send is never undone.
                 let still_wanted = this.firing == Some((thread_id, schedule));
@@ -1069,31 +1095,50 @@ mod tests {
         }
     }
 
+    /// How the harness answers a send.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Sent,
+        Busy,
+        Gone,
+        Failed,
+        /// The next send never returns, then the replies go back to `Sent`.
+        Hangs,
+    }
+
     struct Harness {
         runs: Entity<ScheduledRuns>,
         now: Rc<Cell<Timestamp>>,
         sent: Rc<RefCell<Vec<ThreadId>>>,
-        busy: Rc<Cell<bool>>,
+        reply: Rc<Cell<Reply>>,
     }
 
     impl Harness {
         fn new(cx: &mut TestAppContext) -> Self {
             let now = Rc::new(Cell::new(at("2026-01-10T18:00:00Z")));
             let sent = Rc::new(RefCell::new(Vec::new()));
-            let busy = Rc::new(Cell::new(false));
+            let reply = Rc::new(Cell::new(Reply::Sent));
             let runs = cx.new(|cx| {
                 let clock = now.clone();
                 let sent = sent.clone();
-                let busy = busy.clone();
+                let reply = reply.clone();
                 let mut runs = ScheduledRuns::new(
                     open_db(cx),
                     Rc::new(move || clock.get()),
-                    Rc::new(move |thread_id, _, _| {
-                        if busy.get() {
-                            return Task::ready(Ok(Outcome::Busy));
+                    Rc::new(move |thread_id, _, cx| match reply.get() {
+                        Reply::Sent => {
+                            sent.borrow_mut().push(thread_id);
+                            Task::ready(Ok(Outcome::Sent))
                         }
-                        sent.borrow_mut().push(thread_id);
-                        Task::ready(Ok(Outcome::Sent))
+                        Reply::Busy => Task::ready(Ok(Outcome::Busy)),
+                        Reply::Gone => Task::ready(Ok(Outcome::Gone)),
+                        Reply::Failed => Task::ready(Err(anyhow::anyhow!("the thread refused"))),
+                        Reply::Hangs => {
+                            reply.set(Reply::Sent);
+                            cx.spawn(async move |_| {
+                                std::future::pending::<Result<Outcome>>().await
+                            })
+                        }
                     }),
                     cx,
                 );
@@ -1105,7 +1150,7 @@ mod tests {
                 runs,
                 now,
                 sent,
-                busy,
+                reply,
             }
         }
 
@@ -1343,14 +1388,14 @@ mod tests {
         let harness = Harness::new(cx);
         let (first, thread) = harness.scheduled(Repeat::Once, cx);
         let (second, _) = harness.scheduled(Repeat::Once, cx);
-        harness.busy.set(true);
+        harness.reply.set(Reply::Busy);
         harness.pass(3600, cx);
         harness.pass(GAP_SECONDS, cx);
         assert_eq!(harness.sent(), []);
         harness.runs.update(cx, |runs, cx| {
             runs.set_paused(second, true, cx);
         });
-        harness.busy.set(false);
+        harness.reply.set(Reply::Sent);
         harness.pass(GAP_SECONDS, cx);
         harness.pass(GAP_SECONDS, cx);
         assert_eq!(harness.sent(), [thread]);
@@ -1360,6 +1405,74 @@ mod tests {
         });
         harness.pass(86_400, cx);
         assert_eq!(harness.sent(), [thread]);
+    }
+
+    #[gpui::test]
+    async fn a_scheduled_message_to_an_archived_thread_is_paused(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        harness.reply.set(Reply::Gone);
+        let (id, _) = harness.scheduled(Repeat::Once, cx);
+        harness.pass(3600, cx);
+        harness.pass(GAP_SECONDS, cx);
+        harness.runs.read_with(cx, |runs, _| {
+            let scheduled = runs.schedules.get(&id).expect("kept, with a note");
+            assert!(scheduled.paused);
+            assert_eq!(scheduled.note.as_deref(), Some("The thread is archived or deleted"));
+        });
+        harness.reply.set(Reply::Sent);
+        harness.pass(86_400, cx);
+        assert_eq!(harness.sent(), []);
+    }
+
+    #[gpui::test]
+    async fn a_scheduled_message_that_fails_is_retried_then_paused(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        harness.reply.set(Reply::Failed);
+        let (id, _) = harness.scheduled(Repeat::Once, cx);
+        harness.pass(3600, cx);
+        harness.runs.read_with(cx, |runs, _| {
+            let scheduled = runs.schedules.get(&id).expect("kept, with a note");
+            assert_eq!(scheduled.attempts, 1);
+            assert!(!scheduled.paused);
+            assert_eq!(scheduled.note.as_deref(), Some("Could not send: the thread refused"));
+        });
+        // Each failure is tried again after the gap, until it is paused.
+        for _ in 1..MAX_ATTEMPTS {
+            harness.pass(GAP_SECONDS, cx);
+        }
+        harness.runs.read_with(cx, |runs, _| {
+            let scheduled = runs.schedules.get(&id).expect("kept, with a note");
+            assert_eq!(scheduled.attempts, MAX_ATTEMPTS);
+            assert!(scheduled.paused);
+        });
+        harness.reply.set(Reply::Sent);
+        harness.pass(86_400, cx);
+        assert_eq!(harness.sent(), []);
+    }
+
+    #[gpui::test]
+    async fn a_send_that_never_returns_is_given_up_on(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        harness.reply.set(Reply::Hangs);
+        let (id, _) = harness.scheduled(Repeat::Once, cx);
+        harness.pass(3600, cx);
+        assert_eq!(harness.sent(), []);
+        // Due while the first send is stuck, so it must not wait on that send for ever.
+        let (_, later) = harness.scheduled(Repeat::Once, cx);
+        for _ in 0..(SEND_TIMEOUT.as_secs() / TICK.as_secs()) + 2 {
+            harness.pass(0, cx);
+        }
+        assert_eq!(harness.sent(), []);
+        harness.runs.read_with(cx, |runs, _| {
+            let scheduled = runs.schedules.get(&id).expect("still scheduled");
+            assert_eq!(scheduled.attempts, 1);
+            assert!(scheduled.note.is_some());
+        });
+        harness.pass(GAP_SECONDS, cx);
+        harness.pass(GAP_SECONDS, cx);
+        let sent = harness.sent();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.contains(&later));
     }
 
     #[gpui::test]
