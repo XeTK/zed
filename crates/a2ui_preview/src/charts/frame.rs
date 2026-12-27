@@ -22,7 +22,8 @@ use crate::charts::axis::{
 use crate::charts::format::{Format, format_value};
 use crate::charts::paint::{area_path, paint_rect, polyline_path, smooth_line_path};
 use crate::charts::palette::series_palette;
-use crate::charts::{group_categories, group_series, stack_series};
+use crate::charts::scale::LinearScale;
+use crate::charts::{group_categories, group_points, stack_series};
 use crate::error::ProtocolError;
 
 const MARGINS: Margins = Margins {
@@ -112,7 +113,19 @@ fn margins_for(options: &FrameOptions, labels: &[String]) -> Margins {
     MARGINS
 }
 
-/// The slot of a vertical bar's category label, as (left, width) in plot units. Each category
+/// One tick per category, each at its index on `scale`.
+fn category_ticks(labels: &[String], scale: &LinearScale) -> Vec<Tick> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| Tick {
+            position: scale.map(index as f64),
+            label: label.clone(),
+        })
+        .collect()
+}
+
+/// The slot of a category label along the x axis, as (left, width) in plot units. Each category
 /// gets an equal share of the plot width, so neighbouring labels cannot overlap. Its text is
 /// truncated to that share, and the full name is in the tooltip.
 pub(crate) fn category_slot(index: usize, count: usize) -> (f32, f32) {
@@ -209,7 +222,10 @@ impl ChartGeometry {
                 let categories = group_categories(data)?;
                 (categories.series, categories.labels)
             }
-            None => (group_series(data)?, Vec::new()),
+            None => {
+                let grouped = group_points(data)?;
+                (grouped.series, grouped.labels)
+            }
         };
         for found in &mut series {
             found
@@ -247,15 +263,23 @@ impl ChartGeometry {
                 }
             }
             None => {
-                let scales = if options.area {
+                let mut scales = if options.area {
                     let scales = ChartScales::fit_from_zero(&series, UNIT_PLOT);
                     baseline = scales.y.map(0.0);
                     scales
                 } else {
                     ChartScales::fit(&series, UNIT_PLOT)
                 };
+                if !labels.is_empty() {
+                    // Half a step at each end centres each point in its label's slot.
+                    scales.x.domain = (-0.5, labels.len() as f64 - 0.5);
+                }
                 let positions = positions(&series, &scales);
-                let x_ticks = ticks(&scales.x, TICK_COUNT, &format)?;
+                let x_ticks = if labels.is_empty() {
+                    ticks(&scales.x, TICK_COUNT, &format)?
+                } else {
+                    category_ticks(&labels, &scales.x)
+                };
                 let y_ticks = ticks(&scales.y, TICK_COUNT, &format)?;
                 (x_ticks, y_ticks, positions, Vec::new())
             }
@@ -335,22 +359,28 @@ impl ChartGeometry {
         self.options.annotated && plot.width < needed as f64
     }
 
-    /// Category labels run along the x axis of vertical bars and down the y axis of horizontal
-    /// ones. Widths are estimated from the character count, as for the left margin.
+    /// Whether the x axis names categories: vertical bars, and lines or areas with text `x`.
+    fn has_x_categories(&self) -> bool {
+        !self.labels.is_empty() && self.options.bar != Some(Orientation::Horizontal)
+    }
+
+    /// Category labels run along the x axis, or down the y axis of horizontal bars. Widths are estimated from the character count, as for the left margin.
     fn update_shown_labels(&self, plot: PlotArea, view: EntityId, cx: &mut App) {
-        let (slot, widths): (f64, Vec<f64>) = match self.options.bar {
-            Some(Orientation::Vertical) => (
+        let (slot, widths): (f64, Vec<f64>) = if self.has_x_categories() {
+            (
                 plot.width / self.x_ticks.len().max(1) as f64,
                 self.x_ticks
                     .iter()
                     .map(|tick| tick.label.chars().count() as f64 * LABEL_CHARACTER_WIDTH)
                     .collect(),
-            ),
-            Some(Orientation::Horizontal) => (
+            )
+        } else if self.options.bar == Some(Orientation::Horizontal) {
+            (
                 plot.height / self.y_ticks.len().max(1) as f64,
                 vec![LABEL_HEIGHT; self.y_ticks.len()],
-            ),
-            None => return,
+            )
+        } else {
+            return;
         };
         let shown = Some(visible_labels(slot, &widths));
         if self.shown_labels.replace(shown.clone()) != shown {
@@ -629,8 +659,7 @@ impl Render for ChartFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let geometry = self.geometry.clone();
         let plot = PlotArea::new((0.0, geometry.height), geometry.margins);
-        let vertical_bars = geometry.options.bar == Some(Orientation::Vertical);
-        let x_labels: Vec<AnyElement> = if vertical_bars {
+        let x_labels: Vec<AnyElement> = if geometry.has_x_categories() {
             let count = geometry.x_ticks.len();
             let shown = geometry.shown_labels.borrow().clone();
             let all: Vec<usize> = (0..count).collect();
@@ -785,6 +814,53 @@ mod tests {
 
     fn geometry(data: &[Value], options: FrameOptions) -> ChartGeometry {
         ChartGeometry::new(data, 200.0, Format::Number, options).expect("valid data")
+    }
+
+    fn days() -> Vec<Value> {
+        ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            .into_iter()
+            .map(|day| json!({"x": day, "y": 1}))
+            .collect()
+    }
+
+    #[test]
+    fn scenario_line_and_area_charts_space_text_x_values_evenly() {
+        for area in [false, true] {
+            let chart = geometry(
+                &days(),
+                FrameOptions {
+                    area,
+                    ..FrameOptions::default()
+                },
+            );
+            let ticks: Vec<(&str, f64)> = chart
+                .x_ticks
+                .iter()
+                .map(|tick| (tick.label.as_str(), tick.position))
+                .collect();
+            assert_eq!(ticks[0].0, "Monday");
+            assert_eq!(ticks[6].0, "Sunday");
+            for (index, (_, position)) in ticks.iter().enumerate() {
+                assert!((position - (index as f64 + 0.5) / 7.0).abs() < 1e-9);
+                assert!((chart.positions[0][index].0 - position).abs() < 1e-9);
+            }
+            assert!(chart.has_x_categories());
+        }
+    }
+
+    #[gpui::test]
+    fn scenario_a_line_chart_thins_out_text_labels_that_do_not_fit(cx: &mut TestAppContext) {
+        init(cx);
+        let (frame, cx) = cx.add_window_view(|_, _| {
+            ChartFrame::new(&days(), 200.0, Format::Number, FrameOptions::default())
+                .expect("valid data")
+        });
+        cx.simulate_resize(size(px(200.), px(300.)));
+        cx.run_until_parked();
+        let shown = frame.read_with(cx, |frame, _| frame.geometry.shown_labels.borrow().clone());
+        let shown = shown.expect("the chart was painted");
+        assert_eq!(shown.first(), Some(&0));
+        assert!(shown.len() < 7, "{shown:?}");
     }
 
     #[test]

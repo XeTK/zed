@@ -53,7 +53,22 @@ pub fn group_series(data: &[Value]) -> Result<Vec<Series>, ProtocolError> {
     Ok(series)
 }
 
-/// Points whose `x` is a category label (text or a number), for bar charts. Each distinct label
+/// Groups the points of a line or area chart. One text `x` makes every `x` a category, numbers
+/// included; otherwise `x` stays numeric and `labels` is empty.
+pub fn group_points(data: &[Value]) -> Result<Categories, ProtocolError> {
+    if data
+        .iter()
+        .any(|item| item.get("x").is_some_and(Value::is_string))
+    {
+        return group_categories(data);
+    }
+    Ok(Categories {
+        labels: Vec::new(),
+        series: group_series(data)?,
+    })
+}
+
+/// Points whose `x` is a category label (text or a number). Each distinct label
 /// gets the next index, in first-appearance order, and a point's `x` becomes that index.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Categories {
@@ -238,6 +253,28 @@ mod tests {
     }
 
     #[test]
+    fn one_text_x_makes_every_x_a_category() {
+        let data = [
+            json!({"x": 10, "y": 1}),
+            json!({"x": "later", "y": 2}),
+            json!({"x": 1, "y": 3}),
+        ];
+        let grouped = group_points(&data).expect("valid points");
+        assert_eq!(grouped.labels, ["10", "later", "1"]);
+        assert_eq!(
+            grouped.series[0].points,
+            vec![at(0.0, 1.0), at(1.0, 2.0), at(2.0, 3.0)]
+        );
+    }
+
+    #[test]
+    fn numeric_x_keeps_its_value() {
+        let grouped = group_points(&[json!({"x": 10, "y": 1})]).expect("valid points");
+        assert!(grouped.labels.is_empty());
+        assert_eq!(grouped.series[0].points, vec![at(10.0, 1.0)]);
+    }
+
+    #[test]
     fn no_points_give_no_series() {
         assert_eq!(group_series(&[]).expect("empty is valid"), Vec::new());
     }
@@ -248,7 +285,6 @@ mod tests {
             json!(5),
             json!({"y": 1}),
             json!({"x": 1}),
-            json!({"x": "one", "y": 1}),
             json!({"x": 1, "y": null}),
             json!({"x": 1, "y": 1, "series": 3}),
         ];
