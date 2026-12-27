@@ -12409,7 +12409,7 @@ pub(crate) mod tests {
             .expect("scheduled runs");
         let thread_id = view.update(cx, |view, _| {
             view.agent_id = AgentId::new("claude-acp");
-            view.thread_id
+            view.root_thread_id
         });
         runs.update(cx, |runs, cx| runs.set_enabled(thread_id, true, cx));
 
@@ -12432,7 +12432,7 @@ pub(crate) mod tests {
     async fn resuming_after_a_limit_leaves_the_typed_draft_alone(cx: &mut TestAppContext) {
         let (conversation_view, runs, _connection, cx) = stopped_on_a_limit(cx).await;
         let view = active_thread(&conversation_view, cx);
-        let thread_id = view.read_with(cx, |view, _| view.thread_id);
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
         assert!(runs.read_with(cx, |runs, _| runs.resume(thread_id).due_at().is_some()));
 
         message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
@@ -12468,7 +12468,7 @@ pub(crate) mod tests {
     async fn sending_a_message_cancels_the_resume(cx: &mut TestAppContext) {
         let (conversation_view, runs, _connection, cx) = stopped_on_a_limit(cx).await;
         let view = active_thread(&conversation_view, cx);
-        let thread_id = view.read_with(cx, |view, _| view.thread_id);
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
 
         message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
             editor.set_text("never mind", window, cx);

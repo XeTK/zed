@@ -2567,7 +2567,7 @@ impl ThreadView {
         let is_first_message = self.thread.read(cx).entries().is_empty();
         let thread = self.thread.downgrade();
         let limit_runs = self.limit_runs(cx);
-        let thread_id = self.thread_id;
+        let thread_id = self.root_thread_id;
         if let Some(runs) = &limit_runs {
             runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
         }
@@ -2766,7 +2766,7 @@ impl ThreadView {
     pub(crate) fn resume_after_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self
             .limit_runs(cx)
-            .is_some_and(|runs| runs.read(cx).is_firing(self.thread_id));
+            .is_some_and(|runs| runs.read(cx).is_firing(self.root_thread_id));
         if !wanted
             || self.thread.read(cx).status() != ThreadStatus::Idle
             || self.is_loading_contents
@@ -2789,7 +2789,7 @@ impl ThreadView {
     fn render_limit_resume(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         const LABEL: &str = "Resume when my Claude limit resets";
         let runs = self.limit_runs(cx)?;
-        let thread_id = self.thread_id;
+        let thread_id = self.root_thread_id;
         let resume = runs.read(cx).resume(thread_id);
         let enabled = resume.enabled;
         let due = resume.due_at().and_then(|due| {
@@ -2856,7 +2856,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if let Some(runs) = self.limit_runs(cx) {
-            let thread_id = self.thread_id;
+            let thread_id = self.root_thread_id;
             runs.update(cx, |runs, cx| {
                 runs.set_enabled(thread_id, !runs.resume(thread_id).enabled, cx)
             });
@@ -2870,7 +2870,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if let Some(runs) = self.limit_runs(cx) {
-            let thread_id = self.thread_id;
+            let thread_id = self.root_thread_id;
             runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
         }
     }
@@ -3050,7 +3050,7 @@ impl ThreadView {
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
         if let Some(runs) = self.limit_runs(cx) {
-            let thread_id = self.thread_id;
+            let thread_id = self.root_thread_id;
             runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
         }
         self.thread_retry_status.take();
