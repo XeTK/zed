@@ -3288,6 +3288,24 @@ impl ThreadView {
         .detach_and_log_err(cx);
     }
 
+    /// Sends `text` as a message now, or queues it behind the turn that is running.
+    pub(crate) fn send_or_queue(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = vec![acp_v2::ContentBlock::from(text.as_str())];
+        if self.thread.read(cx).status() != acp_thread::ThreadStatus::Idle
+            || self.is_loading_contents
+        {
+            self.add_to_queue(content, Vec::new(), window, cx);
+        } else {
+            let content = Task::ready(Ok(Some((content, Vec::new()))));
+            self.send_content(content, false, window, cx);
+        }
+    }
+
     pub fn add_to_queue(
         &mut self,
         content: Vec<acp_v2::ContentBlock>,

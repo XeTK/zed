@@ -80,7 +80,15 @@ has a `Button`.
 ## Forms
 
 A report that an agent shows with `show_a2ui_preview` and that has a `Button` is a form.
-You fill it in and press the button; the agent reads the answer with `wait_for_form_answer`.
+You fill it in and press the button; the answer goes to the agent thread that showed the form,
+or the agent reads it with `wait_for_form_answer`.
+
+If no `wait_for_form_answer` call is waiting when you press the button, Zed sends the answer to
+that thread as a message, marked as a form answer, which starts its turn. A busy thread gets it
+from its message queue once the turn ends. The answer goes one way or the other, never both.
+This needs the thread to be open in the agent panel. Other programs, and a thread Zed cannot
+identify with certainty, still have to call `wait_for_form_answer`. If you stop an agent while
+its call is waiting, that call can still take the answer for up to 45 seconds.
 
 1. The agent calls `show_a2ui_preview` with a `title` and the form. The result has a `form_id`.
 2. The agent calls `wait_for_form_answer` with that `form_id`, and calls it again while
@@ -280,7 +288,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Accordion` | `items`* (list of objects with `title`*, `text`, `child`), `multiple` [false]. Items start closed. | https://a2ui.open.bot/components/Accordion |
 | `Section` | `title`*, `eyebrow`, `description`, `children`. Starts open. | https://a2ui.open.bot/components/Section |
 | `DataTable` | `title`, `columns`* (list of objects with `key`*, `label` [the key], `format` [text] (text, number, currency, percent, compact, badge, date), `align` [left] (left, center, right)), `rows`* (list of objects), `searchable` [false], `pageSize` [10]. Long headers and cells end in an ellipsis. Columns keep at least 80 px, and a table too wide for the pane scrolls sideways. Shorthand: a column may be a plain string (its `key` and `label`) and a row a list of cells in column order; extra cells are dropped and missing ones are empty. | https://a2ui.open.bot/components/DataTable |
-| `LineChart` | `data`* (list of `x`, `y`, optional `series`), `title`, `subtitle`, `height` [240] (the width fills the space the chart is given), `format` [number] (number, currency, percent, compact), `unit`, `curve` [false] (smooth line when true) | https://a2ui.open.bot/components/LineChart |
+| `LineChart` | `data`* (list of `x`, `y`, optional `series`; with any text `x`, each distinct `x` becomes an evenly spaced, labelled category, in first-seen order, as for `AreaChart`), `title`, `subtitle`, `height` [240] (the width fills the space the chart is given), `format` [number] (number, currency, percent, compact), `unit`, `curve` [false] (smooth line when true) | https://a2ui.open.bot/components/LineChart |
 | `AreaChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `stacked` [false]. Areas are straight. | https://a2ui.open.bot/components/AreaChart |
 | `BarChart` | `data`*, `title`, `subtitle`, `height` [240], `format` [number], `unit`, `horizontal` [false], `stacked` [false]. Vertical category names are cut to their share of the width with an ellipsis, and the full name is in the tooltip. They never overlap. | https://a2ui.open.bot/components/BarChart |
 | `Sparkline` | `values`* (list of numbers), `label`, `value`, `delta`, `tone` [default] (default, positive, negative) | https://a2ui.open.bot/components/Sparkline |
@@ -299,7 +307,7 @@ Some props are documented on the source page but not rendered yet, such as Box
 | `Video` | `url`* (http or https link only), `title`, `posterUrl`. Fallback card with an "Open in browser" link; the video is not played. | https://github.com/google/A2UI/blob/main/catalogs/basic/v1/catalog.json |
 | `HtmlView` | `html`*, `title`, `url` (fallback only; the page does not list it). With a `url` it shows a link card, otherwise the HTML as code, cut to 40 lines. `height` and `width` are ignored. | https://a2ui.open.bot/components/HtmlView |
 | `Map` | `center` (`lat`, `lng`), `markers` (list of `label`, `lat`, `lng`), `selected`. Fallback card with an OpenStreetMap link; no map is drawn. Top-level `lat` and `lng` are not read. | https://a2ui.open.bot/components/Map |
-| `WorkflowGraph` | `nodes`* (list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status` (running, needs_approval, done, failed, idle; any other word is idle), `action`). **Fork extension** ([#223](https://gitea.xetk.co.uk/xetk-forks/zed/issues/223)): a tree of agent threads, one row per depth, each parent centred over its children. A node whose parent is missing, or that sits in a parent cycle, is drawn as a root with a warning. Running nodes pulse. A graph wider than the pane scrolls sideways. `action` is kept but nodes are not clickable yet. | None. No A2UI catalog has a graph, so the fork defines this one. |
+| `WorkflowGraph` | `nodes`* (list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status` (running, needs_approval, done, failed, idle; any other word is idle), `action`). **Fork extension** ([#223](https://gitea.xetk.co.uk/xetk-forks/zed/issues/223)): a tree of agent threads, one row per depth, each parent centred over its children. A node whose parent is missing, or that sits in a parent cycle, is drawn as a root with a warning. Running nodes pulse. Siblings that do not fit the pane wrap onto more rows and nodes widen when there is room; it scrolls sideways only when the pane cannot hold one node. A node with an `action` is clickable where the pane handles actions. | None. No A2UI catalog has a graph, so the fork defines this one. |
 
 That is 58 components. The test `crates/a2ui_preview/tests/docs_cover_components.rs` fails if a
 registered component is missing from this table.

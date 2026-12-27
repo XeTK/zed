@@ -333,7 +333,7 @@ async fn workspace_for_thread(
     Ok((window, workspace))
 }
 
-fn find_open_thread_view(
+pub(super) fn find_open_thread_view(
     thread_id: ThreadId,
     cx: &gpui::App,
 ) -> Option<(
