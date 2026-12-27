@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 19);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());
