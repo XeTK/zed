@@ -817,10 +817,18 @@ mod tests {
     }
 
     fn days() -> Vec<Value> {
-        ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-            .into_iter()
-            .map(|day| json!({"x": day, "y": 1}))
-            .collect()
+        [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ]
+        .into_iter()
+        .map(|day| json!({"x": day, "y": 1}))
+        .collect()
     }
 
     #[test]
