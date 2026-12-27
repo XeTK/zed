@@ -22,6 +22,7 @@
     {
       "section": "agent",
       "title": "Scheduled messages",
+      "pr": 320,
       "summary": "Send a message to a thread at a set time: once, daily, on weekdays or weekly.",
       "details": [
         "Open the thread and run `agent: schedule message` from the command palette, or press Schedule… above a Claude thread's message box. Give a message and a time such as `09:00` or `2027-01-05 09:00`.",
