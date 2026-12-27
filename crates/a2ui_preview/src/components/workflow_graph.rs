@@ -20,6 +20,12 @@ use crate::protocol::ComponentSpec;
 use crate::render_context::RenderContext;
 
 const NODE_WIDTH: f32 = 168.;
+const MAX_NODE_WIDTH: f32 = 280.;
+/// How far a node may shrink in a pane that cannot hold `NODE_WIDTH`, before the graph scrolls.
+const MIN_NODE_WIDTH: f32 = 120.;
+const WIDTH_STEP: f32 = 8.;
+/// Room left of wrapped siblings for the line that reaches the lower rows.
+const GUTTER: f32 = 12.;
 const NODE_HEIGHT: f32 = 48.;
 const COLUMN_GAP: f32 = 16.;
 const ROW_GAP: f32 = 32.;
@@ -256,11 +262,163 @@ impl WorkflowStatus {
     }
 }
 
-fn node_origin(position: NodePosition) -> (f32, f32) {
-    (
-        position.column * (NODE_WIDTH + COLUMN_GAP),
-        position.depth as f32 * (NODE_HEIGHT + ROW_GAP),
-    )
+/// Where everything goes, in pixels from the top left of the graph.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Arrangement {
+    /// The top left of each node, in the order of the nodes.
+    origins: Vec<(f32, f32)>,
+    node_width: f32,
+    /// The points of each line from a parent to a child.
+    lines: Vec<Vec<(f32, f32)>>,
+    width: f32,
+    height: f32,
+}
+
+/// Arranges the graph in `available` pixels, or unwrapped before the pane has been measured.
+/// Nodes are as wide as they can be without making the graph taller.
+fn arrange(layout: &WorkflowLayout, available: Option<f32>) -> Arrangement {
+    let Some(available) = available else {
+        return arrange_at(layout, f32::INFINITY, NODE_WIDTH);
+    };
+    let mut narrowest = NODE_WIDTH.min(available).max(MIN_NODE_WIDTH);
+    let mut shortest = arrange_at(layout, available, narrowest);
+    // The gutters take room too, so a very narrow pane needs narrower nodes still.
+    while shortest.width > available && narrowest > MIN_NODE_WIDTH {
+        narrowest = (narrowest - WIDTH_STEP).max(MIN_NODE_WIDTH);
+        shortest = arrange_at(layout, available, narrowest);
+    }
+    let mut width = MAX_NODE_WIDTH;
+    while width > narrowest {
+        let candidate = arrange_at(layout, available, width);
+        if candidate.height <= shortest.height && candidate.width <= available {
+            return candidate;
+        }
+        width -= WIDTH_STEP;
+    }
+    shortest
+}
+
+fn arrange_at(layout: &WorkflowLayout, available: f32, node_width: f32) -> Arrangement {
+    let count = layout.positions.len();
+    let mut children = vec![Vec::new(); count];
+    let mut is_child = vec![false; count];
+    for &(parent, child) in &layout.edges {
+        children[parent].push(child);
+        is_child[child] = true;
+    }
+    let mut roots: Vec<usize> = (0..count).filter(|&index| !is_child[index]).collect();
+    roots.sort_by(|&first, &second| {
+        layout.positions[first]
+            .column
+            .total_cmp(&layout.positions[second].column)
+    });
+    let mut arranger = Arranger {
+        children,
+        node_width,
+        arrangement: Arrangement {
+            origins: vec![(0., 0.); count],
+            node_width,
+            ..Arrangement::default()
+        },
+    };
+    arranger.place_row(&roots, 0., 0., available);
+    arranger.arrangement
+}
+
+struct Arranger {
+    children: Vec<Vec<usize>>,
+    node_width: f32,
+    arrangement: Arrangement,
+}
+
+impl Arranger {
+    /// The width of a subtree that is not wrapped.
+    fn natural_width(&self, index: usize) -> f32 {
+        self.row_width(&self.children[index]).max(self.node_width)
+    }
+
+    fn row_width(&self, row: &[usize]) -> f32 {
+        let widths: f32 = row.iter().map(|&index| self.natural_width(index)).sum();
+        widths + COLUMN_GAP * row.len().saturating_sub(1) as f32
+    }
+
+    /// Places the subtrees of `siblings` left to right from `(left, top)`, starting a new row
+    /// when the next one does not fit. Returns the size used and how many are in the first row.
+    fn place_row(
+        &mut self,
+        siblings: &[usize],
+        left: f32,
+        top: f32,
+        available: f32,
+    ) -> (f32, f32, usize) {
+        let (mut x, mut y, mut row_height, mut width) = (0.0_f32, top, 0.0_f32, 0.0_f32);
+        let mut first_row = 0;
+        for &index in siblings {
+            let expected = self.natural_width(index).min(available);
+            if x > 0. && x + expected > available {
+                y += row_height + ROW_GAP;
+                x = 0.;
+                row_height = 0.;
+            }
+            let (subtree_width, subtree_height) =
+                self.place_subtree(index, left + x, y, available);
+            if y == top {
+                first_row += 1;
+            }
+            width = width.max(x + subtree_width);
+            x += subtree_width + COLUMN_GAP;
+            row_height = row_height.max(subtree_height);
+        }
+        (width, y + row_height - top, first_row)
+    }
+
+    /// Places `index` and everything under it, and returns the size of the box they fill. No
+    /// line leaves that box, and lines inside it run only through gaps and the gutter.
+    fn place_subtree(&mut self, index: usize, left: f32, top: f32, available: f32) -> (f32, f32) {
+        let node_width = self.node_width;
+        let children = self.children[index].clone();
+        if children.is_empty() {
+            self.arrangement.origins[index] = (left, top);
+            self.arrangement.width = self.arrangement.width.max(left + node_width);
+            self.arrangement.height = self.arrangement.height.max(top + NODE_HEIGHT);
+            return (node_width, NODE_HEIGHT);
+        }
+        let wraps = self.row_width(&children) > available;
+        let gutter = if wraps { GUTTER } else { 0. };
+        let children_top = top + NODE_HEIGHT + ROW_GAP;
+        let (block_width, block_height, first_row) =
+            self.place_row(&children, left + gutter, children_top, available - gutter);
+        let centre_of = |child: Option<&usize>| {
+            child
+                .and_then(|&child| self.arrangement.origins.get(child))
+                .map_or(left, |origin| origin.0 + node_width / 2.)
+        };
+        let parent_x = (centre_of(children.first())
+            + centre_of(children.get(first_row.saturating_sub(1))))
+            / 2.;
+        self.arrangement.origins[index] = (parent_x - node_width / 2., top);
+        let parent_bottom = top + NODE_HEIGHT;
+        let bus = parent_bottom + ROW_GAP / 2.;
+        for &child in &children {
+            let (child_left, child_top) = self.arrangement.origins[child];
+            let child_x = child_left + node_width / 2.;
+            let mut line = vec![(parent_x, parent_bottom), (parent_x, bus)];
+            if child_top > children_top {
+                let trunk = left + GUTTER / 2.;
+                let lower_bus = child_top - ROW_GAP / 2.;
+                line.extend([(trunk, bus), (trunk, lower_bus), (child_x, lower_bus)]);
+            } else {
+                line.push((child_x, bus));
+            }
+            line.push((child_x, child_top));
+            self.arrangement.lines.push(line);
+        }
+        let width = (block_width + gutter).max(node_width);
+        let height = NODE_HEIGHT + ROW_GAP + block_height;
+        self.arrangement.width = self.arrangement.width.max(left + width);
+        self.arrangement.height = self.arrangement.height.max(top + height);
+        (width, height)
+    }
 }
 
 type NodeClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -268,11 +426,11 @@ type NodeClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 fn node_element(
     graph_id: &str,
     node: WorkflowNode,
-    position: NodePosition,
+    (left, top): (f32, f32),
+    width: f32,
     on_click: Option<NodeClickListener>,
     cx: &App,
 ) -> AnyElement {
-    let (left, top) = node_origin(position);
     let status_color = node.status.color().color(cx);
     let dot = div()
         .size(px(8.))
@@ -298,7 +456,7 @@ fn node_element(
         .absolute()
         .left(px(left))
         .top(px(top))
-        .w(px(NODE_WIDTH))
+        .w(px(width))
         .h(px(NODE_HEIGHT))
         .px_2()
         .flex()
@@ -334,13 +492,21 @@ fn node_element(
         .into_any_element()
 }
 
-/// A graph wider than the pane scrolls sideways rather than squeezing its nodes.
+/// Rows of siblings wrap to fit the pane. It scrolls sideways only when the pane cannot hold
+/// even one node.
 pub fn render_workflow_graph(
     spec: &ComponentSpec,
     context: &mut RenderContext,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let surface_id = context.surface().id.clone();
+    // The pane's width is only known once painted, so it is kept for the next render.
+    let available = window.use_keyed_state(
+        ElementId::from(format!("a2ui/{surface_id}/{}/width", spec.id)),
+        cx,
+        |_, _| None::<f32>,
+    );
     let nodes = parse_workflow_graph_props(spec, context).unwrap_or_else(|error| {
         context.report(error);
         Vec::new()
@@ -349,31 +515,13 @@ pub fn render_workflow_graph(
     for warning in layout.warnings.drain(..) {
         context.report(warning);
     }
-    let width = layout.columns as f32 * (NODE_WIDTH + COLUMN_GAP) - COLUMN_GAP;
-    let height = layout.rows as f32 * (NODE_HEIGHT + ROW_GAP) - ROW_GAP;
-    let edge_lines: Vec<[(f32, f32); 4]> = layout
-        .edges
-        .iter()
-        .filter_map(|&(parent, child)| {
-            let (parent_left, parent_top) = node_origin(*layout.positions.get(parent)?);
-            let (child_left, child_top) = node_origin(*layout.positions.get(child)?);
-            let parent_x = parent_left + NODE_WIDTH / 2.;
-            let child_x = child_left + NODE_WIDTH / 2.;
-            let parent_bottom = parent_top + NODE_HEIGHT;
-            let middle = parent_bottom + ROW_GAP / 2.;
-            Some([
-                (parent_x, parent_bottom),
-                (parent_x, middle),
-                (child_x, middle),
-                (child_x, child_top),
-            ])
-        })
-        .collect();
+    let arrangement = arrange(&layout, *available.read(cx));
+    let lines = arrangement.lines;
     let edge_color = cx.theme().colors().border;
     let edges = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            for line in &edge_lines {
+            for line in &lines {
                 let points: Vec<_> = line
                     .iter()
                     .map(|&(x, y)| point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
@@ -387,27 +535,60 @@ pub fn render_workflow_graph(
     let graph_id = spec.id.clone();
     let node_elements: Vec<AnyElement> = nodes
         .into_iter()
-        .zip(layout.positions)
-        .map(|(node, position)| {
+        .zip(arrangement.origins)
+        .map(|(node, origin)| {
             let on_click = node
                 .action
                 .as_ref()
                 .and_then(|action| context.action_listener(spec, action))
                 .map(|listener| Box::new(listener) as NodeClickListener);
-            node_element(&graph_id, node, position, on_click, cx)
+            node_element(
+                &graph_id,
+                node,
+                origin,
+                arrangement.node_width,
+                on_click,
+                cx,
+            )
         })
         .collect();
+    let measure = canvas(
+        move |bounds, window, cx| {
+            let width = f32::from(bounds.size.width);
+            if *available.read(cx) != Some(width) {
+                window.defer(cx, move |_, cx| {
+                    available.update(cx, |available, cx| {
+                        *available = Some(width);
+                        cx.notify();
+                    })
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    // Everything in the graph is positioned absolutely, so its contents never change the
+    // measured width.
     div()
-        .id(ElementId::from(format!("{graph_id}/scroll")))
+        .relative()
         .w_full()
-        .overflow_x_scroll()
+        .min_w_0()
+        .child(measure)
         .child(
             div()
-                .relative()
-                .w(px(width.max(0.)))
-                .h(px(height.max(0.)))
-                .child(edges)
-                .children(node_elements),
+                .id(ElementId::from(format!("{graph_id}/scroll")))
+                .w_full()
+                .overflow_x_scroll()
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .min_w(px(MIN_NODE_WIDTH.min(arrangement.width)))
+                        .h(px(arrangement.height))
+                        .child(edges)
+                        .children(node_elements),
+                ),
         )
         .into_any_element()
 }
@@ -597,6 +778,114 @@ mod tests {
         );
         assert!(errors.is_empty());
         assert_eq!(result.expect("valid nodes")[0].label, "Bound");
+    }
+
+    /// A root with seven children, the second of which has three of its own.
+    fn wide_layout() -> WorkflowLayout {
+        let mut nodes = vec![json!({"id": "root", "label": "Root"})];
+        for child in 0..7 {
+            nodes.push(json!({"id": format!("c{child}"), "parentId": "root", "label": "Child"}));
+        }
+        for grandchild in 0..3 {
+            nodes.push(json!({"id": format!("g{grandchild}"), "parentId": "c1", "label": "G"}));
+        }
+        layout_of(Value::Array(nodes)).1
+    }
+
+    fn assert_nothing_overlaps(arrangement: &Arrangement) {
+        let width = arrangement.node_width;
+        for (index, &(left, top)) in arrangement.origins.iter().enumerate() {
+            for &(other_left, other_top) in &arrangement.origins[index + 1..] {
+                assert!(
+                    left + width <= other_left
+                        || other_left + width <= left
+                        || top + NODE_HEIGHT <= other_top
+                        || other_top + NODE_HEIGHT <= top
+                );
+            }
+            for line in &arrangement.lines {
+                for segment in line.windows(2) {
+                    let (start, end) = (segment[0], segment[1]);
+                    let crosses = start.0.min(end.0) < left + width
+                        && start.0.max(end.0) > left
+                        && start.1.min(end.1) < top + NODE_HEIGHT
+                        && start.1.max(end.1) > top;
+                    assert!(!crosses, "{segment:?} crosses the node at {left},{top}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scenario_siblings_that_do_not_fit_wrap_onto_more_rows() {
+        let layout = wide_layout();
+        for available in [1600., 900., 600., 400., 200., 150.] {
+            let arrangement = arrange(&layout, Some(available));
+            assert!(arrangement.width <= available, "{available}");
+            assert_eq!(arrangement.lines.len(), layout.edges.len());
+            assert_nothing_overlaps(&arrangement);
+        }
+        let narrow = arrange(&layout, Some(600.));
+        let mut rows: Vec<f32> = narrow.origins[1..8].iter().map(|origin| origin.1).collect();
+        rows.dedup();
+        assert!(rows.len() > 1, "{rows:?}");
+    }
+
+    #[test]
+    fn scenario_nodes_widen_when_there_is_room() {
+        let (_, layout) = layout_of(json!([
+            {"id": "root", "label": "Root"},
+            {"id": "a", "parentId": "root", "label": "A"},
+            {"id": "b", "parentId": "root", "label": "B"},
+        ]));
+        assert_eq!(arrange(&layout, Some(2000.)).node_width, MAX_NODE_WIDTH);
+        let snug = arrange(&layout, Some(420.));
+        assert!(snug.node_width > NODE_WIDTH && snug.node_width <= 202.);
+        assert!(snug.width <= 420.);
+        // Narrower than one node: the graph keeps a readable width and scrolls.
+        assert_eq!(arrange(&layout, Some(80.)).node_width, MIN_NODE_WIDTH);
+    }
+
+    #[gpui::test]
+    fn scenario_resizing_the_pane_lays_the_graph_out_again(cx: &mut gpui::TestAppContext) {
+        use crate::render_context::test_view::TestView;
+        use crate::surface::ROOT_COMPONENT_ID;
+
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let mut surface = Surface::new("workflow");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": ROOT_COMPONENT_ID,
+                "component": "WorkflowGraph",
+                "nodes": [
+                    {"id": "root", "label": "Root"},
+                    {"id": "a", "parentId": "root", "label": "A"},
+                    {"id": "b", "parentId": "root", "label": "B"},
+                ]
+            }))
+            .expect("valid component"),
+        );
+        let (_, cx) = cx.add_window_view(|_, _| TestView {
+            surface,
+            catalog: Catalog::with_all_components(),
+            roots: vec![ROOT_COMPONENT_ID.to_string()],
+            errors: Vec::new(),
+            rendered: false,
+            width: None,
+            action_handler: None,
+        });
+        for (window_width, one_row) in [(900., true), (250., false), (900., true)] {
+            cx.simulate_resize(gpui::size(px(window_width), px(600.)));
+            cx.run_until_parked();
+            let first = cx.debug_bounds("a2ui-workflow-node-a").expect("laid out");
+            let second = cx.debug_bounds("a2ui-workflow-node-b").expect("laid out");
+            assert_eq!(first.top() == second.top(), one_row, "{window_width}");
+            assert!(second.right() <= px(window_width));
+        }
     }
 
     #[test]
