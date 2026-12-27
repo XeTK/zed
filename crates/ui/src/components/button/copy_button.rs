@@ -40,6 +40,7 @@ pub struct CopyButton {
     disabled: bool,
     tooltip_label: SharedString,
     visible_on_hover: Option<SharedString>,
+    tab_index: Option<isize>,
     custom_on_click: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
 }
 
@@ -53,6 +54,7 @@ impl CopyButton {
             disabled: false,
             tooltip_label: "Copy".into(),
             visible_on_hover: None,
+            tab_index: None,
             custom_on_click: None,
         }
     }
@@ -82,6 +84,11 @@ impl CopyButton {
         self
     }
 
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = Some(tab_index);
+        self
+    }
+
     pub fn custom_on_click(
         mut self,
         custom_on_click: impl Fn(&mut Window, &mut App) + 'static,
@@ -97,6 +104,7 @@ impl RenderOnce for CopyButton {
         let message = self.message;
         let custom_on_click = self.custom_on_click;
         let visible_on_hover = self.visible_on_hover;
+        let tab_index = self.tab_index;
 
         let state: Entity<CopyButtonState> =
             window.use_keyed_state(id.clone(), cx, CopyButtonState::new);
@@ -125,6 +133,8 @@ impl RenderOnce for CopyButton {
                     .active_background(theme.colors().ghost_element_active)
             })
             .disabled(self.disabled)
+            .aria_label(tooltip.clone())
+            .when_some(tab_index, |this, tab_index| this.tab_index(tab_index))
             .tooltip(Tooltip::text(tooltip))
             .on_click(move |_, window, cx| {
                 state.update(cx, |state, _cx| {
