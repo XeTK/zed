@@ -134,16 +134,19 @@ pub fn init(cx: &mut App) {
 
 /// Which thread a finished thread-control call started, claimed or messaged. Reading a thread
 /// drives nothing.
+/// claude-acp names its tools in its own metadata.
+pub(crate) fn tool_name(call: &ToolCall) -> Option<&str> {
+    call.meta
+        .as_ref()
+        .and_then(|meta| meta.get(CLAUDE_CODE_META)?.get(TOOL_NAME)?.as_str())
+        .or(call.tool_name.as_deref())
+}
+
 fn driven_by(call: &ToolCall) -> Option<(ThreadId, Driven)> {
     if !matches!(call.status(), ToolCallStatus::Completed) {
         return None;
     }
-    // claude-acp names its tools in its own metadata.
-    let name = call
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.get(CLAUDE_CODE_META)?.get(TOOL_NAME)?.as_str())
-        .or(call.tool_name.as_deref())?;
+    let name = tool_name(call)?;
     let tool = name.strip_prefix("mcp__")?.rsplit("__").next()?;
     let input = call.raw_input.as_ref()?;
     let result = call.raw_output.as_ref().and_then(result_json);
