@@ -27,7 +27,8 @@
         "Tick \"Resume when my Claude limit resets\" above a Claude thread's message box, before or after the limit is hit. It is off by default and saved for each thread. The command palette has `agent: toggle resume on limit`.",
         "The thread shows when it will resume, with a way to cancel. A minute after the reset, Zed asks the agent to check what was done and carry on. Ticked threads resume one at a time.",
         "Sending a message, cancelling the turn or archiving the thread cancels the resume. Zed never approves permission prompts. A failure with no reset time, such as low credit or a sign-in problem, is left for you. Zed must be running: a time missed while asleep or closed is caught up once."
-      ]
+      ],
+      "pr": 310
     },
     {
       "section": "projects",
