@@ -1,6 +1,7 @@
-//! Messages Zed sends to a thread on its own: for now, carrying on after a
-//! Claude usage limit resets. Times are wall-clock times, so a run that came
-//! due while the computer slept or Zed was closed still happens once.
+//! Messages Zed sends to a thread on its own: carrying on after a Claude usage
+//! limit resets, and messages you scheduled. Times are wall-clock times, so a
+//! run that came due while the computer slept or Zed was closed still happens
+//! once.
 //!
 //! Kept in its own database domain, so upstream migrations stay untouched.
 
@@ -46,20 +47,161 @@ impl Resume {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Repeat {
+    Once,
+    Daily,
+    Weekdays,
+    Weekly,
+}
+
+impl Repeat {
+    pub const ALL: [Self; 4] = [Self::Once, Self::Daily, Self::Weekdays, Self::Weekly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Once => "Once",
+            Self::Daily => "Daily",
+            Self::Weekdays => "Weekdays",
+            Self::Weekly => "Weekly",
+        }
+    }
+
+    fn from_stored(value: i64) -> Self {
+        usize::try_from(value)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .unwrap_or(Self::Once)
+    }
+
+    /// The first time after `after` that this repeats, counting from `first`.
+    /// Steps through calendar days, so the time of day survives daylight saving.
+    fn next(self, first: civil::DateTime, after: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
+        let mut date = after
+            .to_zoned(zone.clone())
+            .date()
+            .yesterday()
+            .ok()?
+            .max(first.date());
+        // A week, plus the day before and the weekend, always holds a match.
+        for _ in 0..10 {
+            let matches = match self {
+                Self::Once => date == first.date(),
+                Self::Daily => true,
+                Self::Weekdays => !matches!(
+                    date.weekday(),
+                    civil::Weekday::Saturday | civil::Weekday::Sunday
+                ),
+                Self::Weekly => date.weekday() == first.date().weekday(),
+            };
+            if matches {
+                let time = date
+                    .to_datetime(first.time())
+                    .to_zoned(zone.clone())
+                    .ok()?
+                    .timestamp();
+                if time > after {
+                    return Some(time);
+                }
+            }
+            date = date.tomorrow().ok()?;
+        }
+        None
+    }
+}
+
+/// A message you asked to have sent to a thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheduled {
+    pub thread_id: ThreadId,
+    pub message: String,
+    /// The first run, as a local date and time.
+    first: civil::DateTime,
+    pub repeat: Repeat,
+    /// `None` for a one-off that has been sent.
+    pub next_at: Option<Timestamp>,
+    /// Runs in a row that failed.
+    attempts: i64,
+    pub paused: bool,
+    pub note: Option<String>,
+}
+
+type ScheduleRow = (
+    ThreadId,
+    ThreadId,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    i64,
+    bool,
+    Option<String>,
+);
+
+/// "09:30" means the next time it is that; "2027-01-05 09:30" means that day.
+pub fn parse_when(text: &str, now: Timestamp, zone: &TimeZone) -> Option<civil::DateTime> {
+    let text = text.trim();
+    let time_of_day = |text: &str| {
+        let (hour, minute) = text.split_once(':')?;
+        civil::Time::new(hour.parse().ok()?, minute.parse().ok()?, 0, 0).ok()
+    };
+    if let Some((date, time)) = text.split_once(' ') {
+        return Some(
+            date.parse::<civil::Date>()
+                .ok()?
+                .to_datetime(time_of_day(time.trim())?),
+        );
+    }
+    let time = time_of_day(text)?;
+    let now = now.to_zoned(zone.clone()).datetime();
+    let today = now.date().to_datetime(time);
+    // The minute being typed in still counts as today.
+    if (time.hour(), time.minute()) >= (now.time().hour(), now.time().minute()) {
+        Some(today)
+    } else {
+        Some(now.date().tomorrow().ok()?.to_datetime(time))
+    }
+}
+
+/// What became of a message Zed tried to send.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Sent,
+    /// Try again once the thread is idle.
+    Busy,
+    /// The thread is archived or deleted.
+    Gone,
+}
+
 struct ScheduledRunsDb(ThreadSafeConnection);
 
 impl Domain for ScheduledRunsDb {
     const NAME: &str = stringify!(ScheduledRunsDb);
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE limit_resumes (
-            thread_id BLOB PRIMARY KEY,
-            enabled INTEGER NOT NULL,
-            reset_at INTEGER,
-            attempts INTEGER NOT NULL,
-            needs_you TEXT
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE limit_resumes (
+                thread_id BLOB PRIMARY KEY,
+                enabled INTEGER NOT NULL,
+                reset_at INTEGER,
+                attempts INTEGER NOT NULL,
+                needs_you TEXT
+            ) STRICT;
+        ),
+        sql!(
+            CREATE TABLE scheduled_messages (
+                id BLOB PRIMARY KEY,
+                thread_id BLOB NOT NULL,
+                message TEXT NOT NULL,
+                first TEXT NOT NULL,
+                repeat INTEGER NOT NULL,
+                next_at INTEGER,
+                attempts INTEGER NOT NULL,
+                paused INTEGER NOT NULL,
+                note TEXT
+            ) STRICT;
+        ),
+    ];
 }
 
 db::static_connection!(ScheduledRunsDb, []);
@@ -80,11 +222,35 @@ impl ScheduledRunsDb {
         })
         .await
     }
+
+    fn list_schedules(&self) -> Result<Vec<ScheduleRow>> {
+        self.select::<ScheduleRow>(
+            "SELECT id, thread_id, message, first, repeat, next_at, attempts, paused, note \
+             FROM scheduled_messages",
+        )?()
+    }
+
+    async fn save_schedule(&self, row: ScheduleRow) -> Result<()> {
+        self.write(move |connection| {
+            connection.exec_bound::<ScheduleRow>(
+                "INSERT OR REPLACE INTO scheduled_messages\
+                 (id, thread_id, message, first, repeat, next_at, attempts, paused, note) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?(row)
+        })
+        .await
+    }
+
+    async fn delete_schedule(&self, id: ThreadId) -> Result<()> {
+        self.write(move |connection| {
+            connection.exec_bound::<ThreadId>("DELETE FROM scheduled_messages WHERE id = ?")?(id)
+        })
+        .await
+    }
 }
 
-/// Sends the resume message. Returns `Ok` also when the thread is in no state
-/// to receive it, which is not worth retrying.
-type Sender = Rc<dyn Fn(ThreadId, &mut AsyncApp) -> Task<Result<()>>>;
+/// Sends a message to a thread. `None` is the resume-after-limit message.
+type Sender = Rc<dyn Fn(ThreadId, Option<String>, &mut AsyncApp) -> Task<Result<Outcome>>>;
 type Clock = Rc<dyn Fn() -> Timestamp>;
 
 struct GlobalScheduledRuns(Entity<ScheduledRuns>);
@@ -93,11 +259,21 @@ impl Global for GlobalScheduledRuns {}
 pub struct ScheduledRuns {
     db: ScheduledRunsDb,
     resumes: HashMap<ThreadId, Resume>,
+    /// Keyed by an id of its own, of the same kind as a thread's.
+    schedules: HashMap<ThreadId, Scheduled>,
+    /// Schedules whose thread was busy, and when to look again.
+    not_before: HashMap<ThreadId, Timestamp>,
+    /// The schedule whose message each thread is answering.
+    running: HashMap<ThreadId, ThreadId>,
+    /// Scheduled messages wait for the last limit seen to lift.
+    blocked_until: Option<Timestamp>,
+    zone: TimeZone,
     now: Clock,
     send: Sender,
     next_send_at: Option<Timestamp>,
-    /// The thread being opened for a resume. Cleared if you step in meanwhile.
-    firing: Option<ThreadId>,
+    /// The thread being opened to send to, and the schedule if it is for one.
+    /// Cleared if you step in meanwhile.
+    firing: Option<(ThreadId, Option<ThreadId>)>,
     _load: Task<()>,
     _ticker: Task<()>,
 }
@@ -110,8 +286,10 @@ pub fn init(cx: &mut App) {
         ScheduledRuns::new(
             open_db(cx),
             Rc::new(Timestamp::now),
-            Rc::new(|thread_id, cx| {
-                cx.spawn(async move |cx| crate::thread_control::resume_thread(thread_id, cx).await)
+            Rc::new(|thread_id, message, cx| {
+                cx.spawn(async move |cx| {
+                    crate::thread_control::send_to_thread(thread_id, message, cx).await
+                })
             }),
             cx,
         )
@@ -141,7 +319,10 @@ impl ScheduledRuns {
         let load = cx.spawn({
             let db = ScheduledRunsDb(db.0.clone());
             async move |this, cx| {
-                let rows = match cx.background_spawn(async move { db.list() }).await {
+                let rows = cx
+                    .background_spawn(async move { anyhow::Ok((db.list()?, db.list_schedules()?)) })
+                    .await;
+                let (rows, schedules) = match rows {
                     Ok(rows) => rows,
                     Err(error) => {
                         log::error!("failed to load scheduled runs: {error:#}");
@@ -156,6 +337,24 @@ impl ScheduledRuns {
                             reset_at,
                             attempts,
                             needs_you,
+                        });
+                    }
+                    for (id, thread_id, message, first, repeat, next_at, attempts, paused, note) in
+                        schedules
+                    {
+                        let Ok(first) = first.parse() else {
+                            log::error!("ignoring a scheduled message with a bad time: {first}");
+                            continue;
+                        };
+                        this.schedules.entry(id).or_insert(Scheduled {
+                            thread_id,
+                            message,
+                            first,
+                            repeat: Repeat::from_stored(repeat),
+                            next_at: next_at.and_then(|next| Timestamp::from_second(next).ok()),
+                            attempts,
+                            paused,
+                            note,
                         });
                     }
                     cx.notify();
@@ -174,6 +373,11 @@ impl ScheduledRuns {
         Self {
             db,
             resumes: HashMap::new(),
+            schedules: HashMap::new(),
+            not_before: HashMap::new(),
+            running: HashMap::new(),
+            blocked_until: None,
+            zone: TimeZone::system(),
             now,
             send,
             next_send_at: None,
@@ -196,9 +400,138 @@ impl ScheduledRuns {
         (self.now)()
     }
 
-    /// Whether a resume being opened for this thread is still wanted.
+    /// Whether a send being opened for this thread is still wanted.
     pub fn is_firing(&self, thread_id: ThreadId) -> bool {
-        self.firing == Some(thread_id)
+        self.firing.is_some_and(|(firing, _)| firing == thread_id)
+    }
+
+    /// The scheduled messages, soonest first.
+    pub fn schedules(&self) -> Vec<(ThreadId, Scheduled)> {
+        let mut schedules: Vec<_> = self
+            .schedules
+            .iter()
+            .map(|(id, scheduled)| (*id, scheduled.clone()))
+            .collect();
+        schedules.sort_by_key(|(_, scheduled)| {
+            (
+                scheduled.next_at.is_none(),
+                scheduled.next_at,
+                scheduled.first,
+            )
+        });
+        schedules
+    }
+
+    pub fn zone(&self) -> &TimeZone {
+        &self.zone
+    }
+
+    pub fn schedule(
+        &mut self,
+        thread_id: ThreadId,
+        message: &str,
+        first: civil::DateTime,
+        repeat: Repeat,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let message = message.trim();
+        anyhow::ensure!(!message.is_empty(), "Write a message to send");
+        let earliest = self.now().checked_sub(SignedDuration::from_secs(60))?;
+        let next_at = repeat
+            .next(first, earliest, &self.zone)
+            .context("That time has passed")?;
+        self.save_schedule(
+            ThreadId::new(),
+            Scheduled {
+                thread_id,
+                message: message.to_string(),
+                first,
+                repeat,
+                next_at: Some(next_at),
+                attempts: 0,
+                paused: false,
+                note: None,
+            },
+            cx,
+        );
+        Ok(())
+    }
+
+    fn save_schedule(&mut self, id: ThreadId, scheduled: Scheduled, cx: &mut Context<Self>) {
+        let row = (
+            id,
+            scheduled.thread_id,
+            scheduled.message.clone(),
+            scheduled.first.to_string(),
+            scheduled.repeat as i64,
+            scheduled.next_at.map(|next| next.as_second()),
+            scheduled.attempts,
+            scheduled.paused,
+            scheduled.note.clone(),
+        );
+        self.schedules.insert(id, scheduled);
+        let db = ScheduledRunsDb(self.db.0.clone());
+        cx.spawn(async move |_, _| db.save_schedule(row).await)
+            .detach_and_log_err(cx);
+        cx.notify();
+    }
+
+    fn change_schedule(
+        &mut self,
+        id: ThreadId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Scheduled),
+    ) {
+        if let Some(mut scheduled) = self.schedules.get(&id).cloned() {
+            change(&mut scheduled);
+            self.save_schedule(id, scheduled, cx);
+        }
+    }
+
+    pub fn set_paused(&mut self, id: ThreadId, paused: bool, cx: &mut Context<Self>) {
+        self.stop_firing_schedule(id);
+        let now = self.now();
+        let zone = self.zone.clone();
+        self.change_schedule(id, cx, |scheduled| {
+            scheduled.paused = paused;
+            if !paused {
+                scheduled.attempts = 0;
+                scheduled.note = None;
+                // Runs missed while paused are not made up.
+                if scheduled.repeat != Repeat::Once {
+                    scheduled.next_at = scheduled.repeat.next(scheduled.first, now, &zone);
+                }
+            }
+        });
+    }
+
+    pub fn delete(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.stop_firing_schedule(id);
+        self.running.retain(|_, running| *running != id);
+        self.not_before.remove(&id);
+        if self.schedules.remove(&id).is_some() {
+            let db = ScheduledRunsDb(self.db.0.clone());
+            cx.spawn(async move |_, _| db.delete_schedule(id).await)
+                .detach_and_log_err(cx);
+            cx.notify();
+        }
+    }
+
+    fn stop_firing_schedule(&mut self, id: ThreadId) {
+        if self.firing.is_some_and(|(_, firing)| firing == Some(id)) {
+            self.firing = None;
+        }
+    }
+
+    pub fn firing(&self) -> Option<(ThreadId, Option<ThreadId>)> {
+        self.firing
+    }
+
+    /// The message that was being opened has been sent.
+    pub fn sent_as(&mut self, firing: Option<(ThreadId, Option<ThreadId>)>) {
+        if let Some((thread_id, Some(id))) = firing {
+            self.running.insert(thread_id, id);
+        }
     }
 
     fn change(
@@ -245,7 +578,7 @@ impl ScheduledRuns {
     }
 
     fn stop_firing(&mut self, thread_id: ThreadId) {
-        if self.firing == Some(thread_id) {
+        if self.is_firing(thread_id) {
             self.firing = None;
         }
     }
@@ -254,6 +587,7 @@ impl ScheduledRuns {
     /// whatever was waiting for this thread is no longer wanted.
     pub fn interrupted(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
         self.stop_firing(thread_id);
+        self.running.remove(&thread_id);
         self.change(thread_id, cx, |resume| {
             resume.reset_at = None;
             resume.needs_you = None;
@@ -261,6 +595,20 @@ impl ScheduledRuns {
     }
 
     pub fn turn_succeeded(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
+        if let Some(id) = self.running.remove(&thread_id) {
+            if self
+                .schedules
+                .get(&id)
+                .is_some_and(|scheduled| scheduled.repeat == Repeat::Once)
+            {
+                self.delete(id, cx);
+            } else {
+                self.change_schedule(id, cx, |scheduled| {
+                    scheduled.attempts = 0;
+                    scheduled.note = None;
+                });
+            }
+        }
         self.change(thread_id, cx, |resume| resume.attempts = 0);
     }
 
@@ -271,9 +619,19 @@ impl ScheduledRuns {
         reset_at: Option<Timestamp>,
         cx: &mut Context<Self>,
     ) {
+        if reset_at.is_some() {
+            self.blocked_until = reset_at;
+        }
+        let scheduled = self.running.remove(&thread_id);
+        if let Some(id) = scheduled {
+            self.schedule_failed(id, reset_at, cx);
+        }
         let reset_at = reset_at.map(|reset_at| reset_at.as_second());
         self.change(thread_id, cx, |resume| {
-            if resume.enabled && resume.attempts >= MAX_ATTEMPTS {
+            // The scheduled message is tried again itself, so nothing else is sent.
+            if scheduled.is_some() {
+                resume.reset_at = None;
+            } else if resume.enabled && resume.attempts >= MAX_ATTEMPTS {
                 resume.reset_at = None;
                 resume.needs_you = Some(format!("Stopped after {MAX_ATTEMPTS} resumes failed"));
             } else {
@@ -297,50 +655,138 @@ impl ScheduledRuns {
         }
     }
 
+    fn schedule_failed(
+        &mut self,
+        id: ThreadId,
+        reset_at: Option<Timestamp>,
+        cx: &mut Context<Self>,
+    ) {
+        let retry_at = reset_at.and_then(|reset| {
+            reset
+                .checked_add(SignedDuration::from_secs(AFTER_RESET_SECONDS))
+                .ok()
+        });
+        self.change_schedule(id, cx, |scheduled| {
+            scheduled.attempts += 1;
+            if scheduled.attempts >= MAX_ATTEMPTS {
+                scheduled.paused = true;
+                scheduled.note = Some(format!("Paused after {MAX_ATTEMPTS} failed runs"));
+                scheduled.next_at = retry_at.or(scheduled.next_at);
+            } else if let Some(retry_at) = retry_at {
+                scheduled.next_at = Some(retry_at);
+                scheduled.note = Some("Waiting for the usage limit to reset".to_string());
+            } else {
+                scheduled.note = Some("The last run failed; open the thread".to_string());
+            }
+        });
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
         if self.firing.is_some() || self.next_send_at.is_some_and(|next| now < next) {
             return;
         }
-        let Some((due_at, thread_id)) = self
+        let blocked = self.blocked_until.is_some_and(|until| {
+            until
+                .checked_add(SignedDuration::from_secs(AFTER_RESET_SECONDS))
+                .is_ok_and(|until| now < until)
+        });
+        let resumes = self
             .resumes
             .iter()
-            .filter_map(|(thread_id, resume)| Some((resume.due_at()?, *thread_id)))
-            .min_by_key(|(due_at, _)| *due_at)
+            .filter_map(|(thread_id, resume)| Some((resume.due_at()?, *thread_id, None)));
+        let schedules = self
+            .schedules
+            .iter()
+            .filter(|(id, scheduled)| {
+                !blocked
+                    && !scheduled.paused
+                    && self.not_before.get(id).is_none_or(|time| now >= *time)
+            })
+            .filter_map(|(id, scheduled)| {
+                Some((scheduled.next_at?, scheduled.thread_id, Some(*id)))
+            });
+        // A resume goes first when both are due at once.
+        let Some((_, thread_id, schedule)) = resumes
+            .chain(schedules)
+            .filter(|(due_at, ..)| *due_at <= now)
+            .min_by_key(|(due_at, _, schedule)| (*due_at, schedule.is_some()))
         else {
             return;
         };
-        if now < due_at {
-            return;
-        }
-        let reset_at = self.resume(thread_id).reset_at;
+
+        let previous_send_at = self.next_send_at;
         self.next_send_at = now.checked_add(SignedDuration::from_secs(GAP_SECONDS)).ok();
-        self.firing = Some(thread_id);
-        // Cleared before sending, so that a crash cannot send it twice.
-        self.change(thread_id, cx, |resume| {
-            resume.reset_at = None;
-            resume.attempts += 1;
-        });
-        let send = (self.send)(thread_id, &mut cx.to_async());
+        self.firing = Some((thread_id, schedule));
+        let reset_at = self.resume(thread_id).reset_at;
+        let scheduled = schedule.and_then(|id| self.schedules.get(&id).cloned());
+        // Moved on before sending, so that a crash cannot send it twice.
+        match schedule {
+            None => self.change(thread_id, cx, |resume| {
+                resume.reset_at = None;
+                resume.attempts += 1;
+            }),
+            Some(id) => {
+                let zone = self.zone.clone();
+                self.change_schedule(id, cx, |scheduled| {
+                    scheduled.next_at = match scheduled.repeat {
+                        Repeat::Once => None,
+                        repeat => repeat.next(scheduled.first, now, &zone),
+                    };
+                });
+            }
+        }
+        let message = scheduled
+            .as_ref()
+            .map(|scheduled| scheduled.message.clone());
+        let send = (self.send)(thread_id, message, &mut cx.to_async());
         cx.spawn(async move |this, cx| {
             let result = send.await;
             this.update(cx, |this, cx| {
-                let still_wanted = this.is_firing(thread_id);
-                this.stop_firing(thread_id);
-                let Err(error) = result else {
-                    return;
-                };
-                log::warn!("could not resume a thread after its limit reset: {error:#}");
+                // Sending clears `firing`, so a send is never undone.
+                let still_wanted = this.firing == Some((thread_id, schedule));
+                if still_wanted {
+                    this.firing = None;
+                }
+                if let Err(error) = &result {
+                    log::warn!("could not send a scheduled message: {error:#}");
+                }
                 if !still_wanted {
                     return;
                 }
-                this.change(thread_id, cx, |resume| {
-                    if resume.attempts >= MAX_ATTEMPTS {
-                        resume.needs_you = Some(format!("Could not resume: {error:#}"));
-                    } else {
-                        resume.reset_at = reset_at;
+                let Some((id, scheduled)) = schedule.zip(scheduled) else {
+                    if let Err(error) = result {
+                        this.change(thread_id, cx, |resume| {
+                            if resume.attempts >= MAX_ATTEMPTS {
+                                resume.needs_you = Some(format!("Could not resume: {error:#}"));
+                            } else {
+                                resume.reset_at = reset_at;
+                            }
+                        });
                     }
-                });
+                    return;
+                };
+                match result {
+                    Ok(Outcome::Sent) => {}
+                    Ok(Outcome::Busy) => {
+                        if let Ok(time) = now.checked_add(SignedDuration::from_secs(GAP_SECONDS)) {
+                            this.not_before.insert(id, time);
+                        }
+                        this.next_send_at = previous_send_at;
+                        this.change_schedule(id, cx, |current| current.next_at = scheduled.next_at);
+                    }
+                    Ok(Outcome::Gone) => this.change_schedule(id, cx, |current| {
+                        current.paused = true;
+                        current.note = Some("The thread is archived or deleted".to_string());
+                        current.next_at = scheduled.next_at;
+                    }),
+                    Err(error) => this.change_schedule(id, cx, |current| {
+                        current.attempts += 1;
+                        current.next_at = scheduled.next_at;
+                        current.note = Some(format!("Could not send: {error:#}"));
+                        current.paused = current.attempts >= MAX_ATTEMPTS;
+                    }),
+                }
             })
         })
         .detach_and_log_err(cx);
@@ -451,7 +897,7 @@ pub fn describe_time(time: Timestamp, now: Timestamp) -> Result<String> {
 #[cfg(test)]
 impl ScheduledRuns {
     pub(crate) fn start_firing(&mut self, thread_id: ThreadId) {
-        self.firing = Some(thread_id);
+        self.firing = Some((thread_id, None));
     }
 }
 
@@ -599,27 +1045,40 @@ mod tests {
         runs: Entity<ScheduledRuns>,
         now: Rc<Cell<Timestamp>>,
         sent: Rc<RefCell<Vec<ThreadId>>>,
+        busy: Rc<Cell<bool>>,
     }
 
     impl Harness {
         fn new(cx: &mut TestAppContext) -> Self {
             let now = Rc::new(Cell::new(at("2026-01-10T18:00:00Z")));
             let sent = Rc::new(RefCell::new(Vec::new()));
+            let busy = Rc::new(Cell::new(false));
             let runs = cx.new(|cx| {
                 let clock = now.clone();
                 let sent = sent.clone();
-                ScheduledRuns::new(
+                let busy = busy.clone();
+                let mut runs = ScheduledRuns::new(
                     open_db(cx),
                     Rc::new(move || clock.get()),
-                    Rc::new(move |thread_id, _| {
+                    Rc::new(move |thread_id, _, _| {
+                        if busy.get() {
+                            return Task::ready(Ok(Outcome::Busy));
+                        }
                         sent.borrow_mut().push(thread_id);
-                        Task::ready(Ok(()))
+                        Task::ready(Ok(Outcome::Sent))
                     }),
                     cx,
-                )
+                );
+                runs.zone = TimeZone::get("Europe/London").expect("a time zone");
+                runs
             });
             cx.run_until_parked();
-            Self { runs, now, sent }
+            Self {
+                runs,
+                now,
+                sent,
+                busy,
+            }
         }
 
         fn pass(&self, seconds: i64, cx: &mut TestAppContext) {
@@ -753,5 +1212,154 @@ mod tests {
             .update(cx, |runs, cx| runs.set_enabled(unticked, true, cx));
         harness.pass(1, cx);
         assert_eq!(harness.sent(), []);
+    }
+
+    fn local(text: &str) -> civil::DateTime {
+        text.parse().expect("a date and time")
+    }
+
+    #[test]
+    fn repeats_keep_their_time_of_day() {
+        let zone = TimeZone::get("Europe/London").expect("a time zone");
+        let next = |repeat: Repeat, after: &str| {
+            repeat
+                .next(local("2026-03-27T09:00"), at(after), &zone)
+                .map(|time| time.to_string())
+        };
+        // Friday 27 March; the clocks go forward on Sunday.
+        assert_eq!(
+            next(Repeat::Daily, "2026-03-28T10:00:00Z").as_deref(),
+            Some("2026-03-29T08:00:00Z")
+        );
+        assert_eq!(
+            next(Repeat::Weekdays, "2026-03-27T10:00:00Z").as_deref(),
+            Some("2026-03-30T08:00:00Z")
+        );
+        assert_eq!(
+            next(Repeat::Weekly, "2026-03-27T10:00:00Z").as_deref(),
+            Some("2026-04-03T08:00:00Z")
+        );
+        assert_eq!(next(Repeat::Once, "2026-03-27T10:00:00Z"), None);
+        // Before the first run, nothing earlier is invented.
+        assert_eq!(
+            next(Repeat::Daily, "2026-03-01T00:00:00Z").as_deref(),
+            Some("2026-03-27T09:00:00Z")
+        );
+    }
+
+    #[test]
+    fn times_are_read_as_today_tomorrow_or_a_date() {
+        let zone = TimeZone::get("Europe/London").expect("a time zone");
+        let when = |text: &str| parse_when(text, at("2026-01-10T18:00:30Z"), &zone);
+        assert_eq!(when("18:00"), Some(local("2026-01-10T18:00")));
+        assert_eq!(when("9:30"), Some(local("2026-01-11T09:30")));
+        assert_eq!(when("2026-02-01 07:05"), Some(local("2026-02-01T07:05")));
+        for bad in ["", "soon", "25:00", "2026-02-30 09:00"] {
+            assert_eq!(when(bad), None, "{bad}");
+        }
+    }
+
+    impl Harness {
+        /// A message due at 19:00, an hour after the harness starts.
+        fn scheduled(&self, repeat: Repeat, cx: &mut TestAppContext) -> (ThreadId, ThreadId) {
+            let thread_id = ThreadId::new();
+            self.runs.update(cx, |runs, cx| {
+                runs.schedule(thread_id, "go", local("2026-01-10T19:00"), repeat, cx)
+                    .expect("a valid schedule");
+            });
+            let id = self.runs.read_with(cx, |runs, _| {
+                runs.schedules()
+                    .into_iter()
+                    .find(|(_, scheduled)| scheduled.thread_id == thread_id)
+                    .expect("it was added")
+                    .0
+            });
+            (id, thread_id)
+        }
+
+        fn next_at(&self, id: ThreadId, cx: &mut TestAppContext) -> Option<Timestamp> {
+            self.runs
+                .read_with(cx, |runs, _| runs.schedules.get(&id)?.next_at)
+        }
+    }
+
+    #[gpui::test]
+    async fn missed_runs_happen_once(cx: &mut TestAppContext) {
+        let before = Harness::new(cx);
+        let (id, thread) = before.scheduled(Repeat::Daily, cx);
+        cx.run_until_parked();
+        before.runs.update(cx, |runs, _| runs.schedules.clear());
+
+        let after = Harness::new(cx);
+        after.pass(5 * 86_400, cx);
+        after.pass(GAP_SECONDS, cx);
+        after.pass(GAP_SECONDS, cx);
+        assert_eq!(after.sent(), [thread]);
+        assert_eq!(after.next_at(id, cx), Some(at("2026-01-15T19:00:00Z")));
+    }
+
+    #[gpui::test]
+    async fn a_busy_thread_is_waited_for_and_can_be_paused_or_deleted(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        let (first, thread) = harness.scheduled(Repeat::Once, cx);
+        let (second, _) = harness.scheduled(Repeat::Once, cx);
+        harness.busy.set(true);
+        harness.pass(3600, cx);
+        harness.pass(GAP_SECONDS, cx);
+        assert_eq!(harness.sent(), []);
+        harness.runs.update(cx, |runs, cx| {
+            runs.set_paused(second, true, cx);
+        });
+        harness.busy.set(false);
+        harness.pass(GAP_SECONDS, cx);
+        harness.pass(GAP_SECONDS, cx);
+        assert_eq!(harness.sent(), [thread]);
+        harness.runs.update(cx, |runs, cx| {
+            runs.delete(first, cx);
+            runs.delete(second, cx);
+        });
+        harness.pass(86_400, cx);
+        assert_eq!(harness.sent(), [thread]);
+    }
+
+    #[gpui::test]
+    async fn a_scheduled_run_waits_out_a_limit_and_gives_up(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        let (id, thread) = harness.scheduled(Repeat::Once, cx);
+        harness
+            .runs
+            .update(cx, |runs, cx| runs.set_enabled(thread, true, cx));
+        harness.pass(3600, cx);
+        for attempt in 1..=10 {
+            // What the thread view does around the send and its failure.
+            let reset = harness
+                .now
+                .get()
+                .checked_add(SignedDuration::from_secs(1000));
+            harness.runs.update(cx, |runs, cx| {
+                runs.running.insert(thread, id);
+                runs.turn_failed(thread, reset.ok(), cx);
+            });
+            if attempt < MAX_ATTEMPTS {
+                let sent = harness.sent().len();
+                harness.pass(900, cx);
+                assert_eq!(harness.sent().len(), sent);
+                harness.pass(200, cx);
+                assert_eq!(harness.sent().len(), sent + 1);
+            } else {
+                break;
+            }
+        }
+        harness.pass(86_400, cx);
+        assert_eq!(harness.sent().len() as i64, MAX_ATTEMPTS);
+        harness.runs.read_with(cx, |runs, _| {
+            assert!(
+                runs.schedules
+                    .get(&id)
+                    .is_some_and(|scheduled| scheduled.paused)
+            );
+            // Only the scheduled message is retried, not a resume as well.
+            assert_eq!(runs.resume(thread).due_at(), None);
+        });
     }
 }

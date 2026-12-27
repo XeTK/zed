@@ -3,7 +3,7 @@ use crate::{
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, open_file_link_target, project_path_for_file_link,
-    scheduled_runs::ScheduledRuns,
+    scheduled_runs::{Outcome, ScheduledRuns},
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
@@ -2566,9 +2566,10 @@ impl ThreadView {
         let agent_telemetry_id = self.thread.read(cx).connection().telemetry_id();
         let is_first_message = self.thread.read(cx).entries().is_empty();
         let thread = self.thread.downgrade();
-        let limit_runs = self.limit_runs(cx);
+        let turn_runs = self.turn_runs(cx);
+        let is_claude = self.limit_runs(cx).is_some();
         let thread_id = self.root_thread_id;
-        if let Some(runs) = &limit_runs {
+        if let Some(runs) = &turn_runs {
             runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
         }
 
@@ -2713,7 +2714,7 @@ impl ThreadView {
                     }
                     return;
                 }
-                if let Some(runs) = &limit_runs {
+                if let Some(runs) = &turn_runs {
                     match &res {
                         Ok(Some(SubmissionResponse::LegacyCompleted(_))) => {
                             runs.update(cx, |runs, cx| runs.turn_succeeded(thread_id, cx));
@@ -2724,7 +2725,8 @@ impl ThreadView {
                                 error,
                                 this.thread.read(cx).usage_meta(),
                                 now,
-                            );
+                            )
+                            .filter(|_| is_claude);
                             runs.update(cx, |runs, cx| runs.turn_failed(thread_id, reset_at, cx));
                         }
                         Ok(_) => {}
@@ -2754,36 +2756,53 @@ impl ThreadView {
         .detach();
     }
 
-    /// The store of waiting resumes, for the threads a Claude limit can stop.
-    fn limit_runs(&self, cx: &App) -> Option<Entity<ScheduledRuns>> {
-        let applies = self.agent_id.as_ref() == agent_servers::CLAUDE_AGENT_ID
-            && self.thread.read(cx).parent_session_id().is_none();
-        ScheduledRuns::try_global(cx).filter(|_| applies)
+    /// The store that hears how this thread's turns go.
+    fn turn_runs(&self, cx: &App) -> Option<Entity<ScheduledRuns>> {
+        let is_root = self.thread.read(cx).parent_session_id().is_none();
+        ScheduledRuns::try_global(cx).filter(|_| is_root)
     }
 
-    /// Carries on after a usage limit, unless something has happened since that
-    /// makes it unwanted. Anything typed but not sent stays in the message box.
-    pub(crate) fn resume_after_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self
-            .limit_runs(cx)
-            .is_some_and(|runs| runs.read(cx).is_firing(self.root_thread_id));
-        if !wanted
+    /// The same, only for the threads a Claude limit can stop.
+    fn limit_runs(&self, cx: &App) -> Option<Entity<ScheduledRuns>> {
+        self.turn_runs(cx)
+            .filter(|_| self.agent_id.as_ref() == agent_servers::CLAUDE_AGENT_ID)
+    }
+
+    /// Sends a waiting resume (`message` is `None`) or a scheduled message, if
+    /// it is still wanted and the thread is free. Anything typed but not sent
+    /// stays in the message box, and no permission prompt is answered.
+    pub(crate) fn send_unattended(
+        &mut self,
+        message: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Outcome {
+        let thread_id = self.root_thread_id;
+        let Some(runs) = self.turn_runs(cx) else {
+            return Outcome::Gone;
+        };
+        if !runs.read(cx).is_firing(thread_id)
             || self.thread.read(cx).status() != ThreadStatus::Idle
             || self.is_loading_contents
             || self.externally_controlled
             || self.has_queued_messages()
         {
-            return;
+            return Outcome::Busy;
         }
-        let contents = vec![acp_v2::ContentBlock::from(
-            crate::scheduled_runs::RESUME_MESSAGE,
-        )];
+        let text = message.unwrap_or_else(|| crate::scheduled_runs::RESUME_MESSAGE.to_string());
+        // Sending counts as stepping in, which clears the firing state.
+        let still_firing = runs.read(cx).firing();
         self.send_content(
-            Task::ready(Ok(Some((contents, Vec::new())))),
+            Task::ready(Ok(Some((
+                vec![acp_v2::ContentBlock::from(text)],
+                Vec::new(),
+            )))),
             false,
             window,
             cx,
         );
+        runs.update(cx, |runs, _| runs.sent_as(still_firing));
+        Outcome::Sent
     }
 
     fn render_limit_resume(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3049,7 +3068,7 @@ impl ThreadView {
     }
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
-        if let Some(runs) = self.limit_runs(cx) {
+        if let Some(runs) = self.turn_runs(cx) {
             let thread_id = self.root_thread_id;
             runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
         }

@@ -13,7 +13,7 @@
 //! ```
 
 pub(crate) mod actions;
-pub(crate) use actions::resume_thread;
+pub(crate) use actions::send_to_thread;
 pub(crate) mod approval;
 pub(crate) mod claims;
 mod handoff;

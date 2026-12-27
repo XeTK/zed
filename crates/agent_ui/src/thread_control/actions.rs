@@ -149,25 +149,27 @@ pub async fn send_message(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     Ok(json!({ "sent": true, "id": params.id }))
 }
 
-/// Sends the message for a thread whose Claude limit has reset, unless it has
-/// been archived or is being driven by another program.
-pub(crate) async fn resume_thread(thread_id: ThreadId, cx: &mut AsyncApp) -> Result<()> {
+/// Sends a waiting resume (`message` is `None`) or a scheduled message, unless
+/// the thread has been archived or is in no state to take it.
+pub(crate) async fn send_to_thread(
+    thread_id: ThreadId,
+    message: Option<String>,
+    cx: &mut AsyncApp,
+) -> Result<Outcome> {
     let metadata = cx.update(|cx| {
         ThreadMetadataStore::try_global(cx)
             .and_then(|store| store.read(cx).entry(thread_id).cloned())
     });
-    let Some(metadata) = metadata else {
-        return Ok(());
+    let Some(metadata) = metadata.filter(|metadata| !metadata.archived && !metadata.is_draft())
+    else {
+        return Ok(Outcome::Gone);
     };
-    if metadata.archived
-        || metadata.is_draft()
-        || cx.update(|cx| claims::holder(thread_id, cx)).is_some()
-    {
-        return Ok(());
+    if cx.update(|cx| claims::holder(thread_id, cx)).is_some() {
+        return Ok(Outcome::Busy);
     }
     let (window, view) = open_thread_view(&metadata, cx).await?;
     window.update(cx, |_, window, cx| {
-        view.update(cx, |view, cx| view.resume_after_limit(window, cx))
+        view.update(cx, |view, cx| view.send_unattended(message, window, cx))
     })
 }
 

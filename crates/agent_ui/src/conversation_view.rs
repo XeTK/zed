@@ -12443,12 +12443,16 @@ pub(crate) mod tests {
         };
         // A resume that is no longer wanted sends nothing.
         let before = entries(cx);
-        view.update_in(cx, |view, window, cx| view.resume_after_limit(window, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.send_unattended(None, window, cx)
+        });
         cx.run_until_parked();
         assert_eq!(entries(cx), before);
 
         runs.update(cx, |runs, _| runs.start_firing(thread_id));
-        view.update_in(cx, |view, window, cx| view.resume_after_limit(window, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.send_unattended(None, window, cx)
+        });
         cx.run_until_parked();
         assert_eq!(entries(cx), before + 1);
         let last = view.read_with(cx, |view, cx| {
