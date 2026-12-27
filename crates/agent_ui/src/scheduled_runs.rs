@@ -25,7 +25,7 @@ const AFTER_RESET_SECONDS: i64 = 60;
 const GAP_SECONDS: i64 = 60;
 const MAX_ATTEMPTS: i64 = 3;
 
-type Row = (ThreadId, bool, Option<i64>, i64, Option<String>);
+type Row = (ThreadId, bool, Option<i64>, i64, Option<String>, i64);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resume {
@@ -36,6 +36,9 @@ pub struct Resume {
     attempts: i64,
     /// Why the thread will not be resumed without you.
     pub needs_you: Option<String>,
+    /// Lower for a thread that stopped earlier. Threads on the same limit share a reset
+    /// time, so this decides which resumes first.
+    queued: i64,
 }
 
 impl Resume {
@@ -51,15 +54,20 @@ struct ScheduledRunsDb(ThreadSafeConnection);
 impl Domain for ScheduledRunsDb {
     const NAME: &str = stringify!(ScheduledRunsDb);
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE limit_resumes (
-            thread_id BLOB PRIMARY KEY,
-            enabled INTEGER NOT NULL,
-            reset_at INTEGER,
-            attempts INTEGER NOT NULL,
-            needs_you TEXT
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE limit_resumes (
+                thread_id BLOB PRIMARY KEY,
+                enabled INTEGER NOT NULL,
+                reset_at INTEGER,
+                attempts INTEGER NOT NULL,
+                needs_you TEXT
+            ) STRICT;
+        ),
+        sql!(
+            ALTER TABLE limit_resumes ADD COLUMN queued INTEGER NOT NULL DEFAULT 0;
+        ),
+    ];
 }
 
 db::static_connection!(ScheduledRunsDb, []);
@@ -67,7 +75,7 @@ db::static_connection!(ScheduledRunsDb, []);
 impl ScheduledRunsDb {
     fn list(&self) -> Result<Vec<Row>> {
         self.select::<Row>(
-            "SELECT thread_id, enabled, reset_at, attempts, needs_you FROM limit_resumes",
+            "SELECT thread_id, enabled, reset_at, attempts, needs_you, queued FROM limit_resumes",
         )?()
     }
 
@@ -75,7 +83,7 @@ impl ScheduledRunsDb {
         self.write(move |connection| {
             connection.exec_bound::<Row>(
                 "INSERT OR REPLACE INTO limit_resumes\
-                 (thread_id, enabled, reset_at, attempts, needs_you) VALUES (?, ?, ?, ?, ?)",
+                 (thread_id, enabled, reset_at, attempts, needs_you, queued) VALUES (?, ?, ?, ?, ?, ?)",
             )?(row)
         })
         .await
@@ -149,13 +157,14 @@ impl ScheduledRuns {
                     }
                 };
                 this.update(cx, |this, cx| {
-                    for (thread_id, enabled, reset_at, attempts, needs_you) in rows {
+                    for (thread_id, enabled, reset_at, attempts, needs_you, queued) in rows {
                         // A change made while loading is newer than the stored row.
                         this.resumes.entry(thread_id).or_insert(Resume {
                             enabled,
                             reset_at,
                             attempts,
                             needs_you,
+                            queued,
                         });
                     }
                     cx.notify();
@@ -219,6 +228,7 @@ impl ScheduledRuns {
             after.reset_at,
             after.attempts,
             after.needs_you.clone(),
+            after.queued,
         );
         self.resumes.insert(thread_id, after);
         let db = ScheduledRunsDb(self.db.0.clone());
@@ -272,7 +282,12 @@ impl ScheduledRuns {
         cx: &mut Context<Self>,
     ) {
         let reset_at = reset_at.map(|reset_at| reset_at.as_second());
+        let last_queued = self.resumes.values().map(|resume| resume.queued).max();
         self.change(thread_id, cx, |resume| {
+            // A thread that is already waiting keeps its place.
+            if resume.reset_at.is_none() && reset_at.is_some() {
+                resume.queued = last_queued.unwrap_or(0) + 1;
+            }
             if resume.enabled && resume.attempts >= MAX_ATTEMPTS {
                 resume.reset_at = None;
                 resume.needs_you = Some(format!("Stopped after {MAX_ATTEMPTS} resumes failed"));
@@ -302,11 +317,11 @@ impl ScheduledRuns {
         if self.firing.is_some() || self.next_send_at.is_some_and(|next| now < next) {
             return;
         }
-        let Some((due_at, thread_id)) = self
+        let Some((due_at, _, thread_id)) = self
             .resumes
             .iter()
-            .filter_map(|(thread_id, resume)| Some((resume.due_at()?, *thread_id)))
-            .min_by_key(|(due_at, _)| *due_at)
+            .filter_map(|(thread_id, resume)| Some((resume.due_at()?, resume.queued, *thread_id)))
+            .min_by_key(|(due_at, queued, _)| (*due_at, *queued))
         else {
             return;
         };
@@ -707,11 +722,23 @@ mod tests {
         harness.pass(600, cx);
         harness.pass(GAP_SECONDS, cx);
         harness.pass(GAP_SECONDS, cx);
-        let sent = harness.sent();
-        assert_eq!(sent.len(), 4);
-        for thread in [first, second, third] {
-            assert!(sent[1..].contains(&thread));
+        // The first thread stopped again, so it goes to the back.
+        assert_eq!(harness.sent(), [first, second, third, first]);
+    }
+
+    #[gpui::test]
+    async fn the_order_threads_stopped_in_survives_a_restart(cx: &mut TestAppContext) {
+        let before = Harness::new(cx);
+        let stopped: Vec<ThreadId> = (0..5).map(|_| before.stopped(3600, cx)).collect();
+        cx.run_until_parked();
+        before.runs.update(cx, |runs, _| runs.resumes.clear());
+
+        let after = Harness::new(cx);
+        after.pass(86_400, cx);
+        for _ in 1..stopped.len() {
+            after.pass(GAP_SECONDS, cx);
         }
+        assert_eq!(after.sent(), stopped);
     }
 
     #[gpui::test]
