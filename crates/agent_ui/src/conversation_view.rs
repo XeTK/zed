@@ -96,11 +96,12 @@ use crate::{
     AuthorizeToolCall, CancelLimitResume, ClearMessageQueue, CycleFavoriteModels,
     CycleModeSelector, CycleThinkingEffort, EditFirstQueuedMessage, ExpandMessageEditor, Follow,
     KeepAll, NewThread, OpenAddContextMenu, OpenAgentDiff, RejectAll, RejectOnce,
-    RemoveFirstQueuedMessage, ResetThreadToDefaults, SaveThreadAsDefaults, ScrollOutputLineDown,
-    ScrollOutputLineUp, ScrollOutputPageDown, ScrollOutputPageUp, ScrollOutputToBottom,
-    ScrollOutputToNextMessage, ScrollOutputToPreviousMessage, ScrollOutputToTop, SendImmediately,
-    SendNextQueuedMessage, ToggleFastMode, ToggleProfileSelector, ToggleResumeOnLimit,
-    ToggleSteerFirstQueuedMessage, ToggleThinkingEffortMenu, ToggleThinkingMode, UndoLastReject,
+    RemoveFirstQueuedMessage, ResetThreadToDefaults, SaveThreadAsDefaults, ScheduleMessage,
+    ScrollOutputLineDown, ScrollOutputLineUp, ScrollOutputPageDown, ScrollOutputPageUp,
+    ScrollOutputToBottom, ScrollOutputToNextMessage, ScrollOutputToPreviousMessage,
+    ScrollOutputToTop, SendImmediately, SendNextQueuedMessage, ToggleFastMode,
+    ToggleProfileSelector, ToggleResumeOnLimit, ToggleSteerFirstQueuedMessage,
+    ToggleThinkingEffortMenu, ToggleThinkingMode, UndoLastReject,
 };
 
 const STOPWATCH_THRESHOLD: Duration = Duration::from_secs(30);
@@ -12443,12 +12444,16 @@ pub(crate) mod tests {
         };
         // A resume that is no longer wanted sends nothing.
         let before = entries(cx);
-        view.update_in(cx, |view, window, cx| view.resume_after_limit(window, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.send_unattended(crate::scheduled_runs::Unattended::Resume, window, cx)
+        });
         cx.run_until_parked();
         assert_eq!(entries(cx), before);
 
         runs.update(cx, |runs, _| runs.start_firing(thread_id));
-        view.update_in(cx, |view, window, cx| view.resume_after_limit(window, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.send_unattended(crate::scheduled_runs::Unattended::Resume, window, cx)
+        });
         cx.run_until_parked();
         assert_eq!(entries(cx), before + 1);
         let last = view.read_with(cx, |view, cx| {

@@ -24,6 +24,7 @@ mod model_selector;
 mod model_selector_popover;
 pub mod overseer;
 mod profile_selector;
+mod schedule_modal;
 mod scheduled_runs;
 mod system_notifications;
 mod terminal_codegen;
@@ -424,6 +425,8 @@ actions!(
         ToggleResumeOnLimit,
         /// Cancels this thread's waiting resume.
         CancelLimitResume,
+        /// Schedules a message to this thread, and lists what is scheduled.
+        ScheduleMessage,
         /// Cycles through available session modes.
         CycleModeSelector,
         /// Expands the message editor to full size.
