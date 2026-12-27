@@ -173,6 +173,13 @@ pub(crate) fn visible_labels(slot: f64, widths: &[f64]) -> Vec<usize> {
     (0..count.min(1)).collect()
 }
 
+/// How the x axis reads each point: as a number, or as the index of a category in `labels`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum XMode {
+    Numeric,
+    Categories,
+}
+
 /// Everything derived from the data. Geometry is in plot units, where each axis runs from 0 to 1
 /// with the top left at (0, 0), so it does not depend on the width the chart is given. Paint maps
 /// it to pixels, using the bounds it is painted into.
@@ -180,6 +187,7 @@ struct ChartGeometry {
     source: Vec<Value>,
     series: Vec<Series>,
     labels: Vec<String>,
+    x_mode: XMode,
     height: f64,
     format: Format,
     options: FrameOptions,
@@ -227,6 +235,11 @@ impl ChartGeometry {
                 (grouped.series, grouped.labels)
             }
         };
+        let x_mode = if labels.is_empty() {
+            XMode::Numeric
+        } else {
+            XMode::Categories
+        };
         for found in &mut series {
             found
                 .points
@@ -270,12 +283,12 @@ impl ChartGeometry {
                 } else {
                     ChartScales::fit(&series, UNIT_PLOT)
                 };
-                if !labels.is_empty() {
+                if x_mode == XMode::Categories {
                     // Half a step at each end centres each point in its label's slot.
                     scales.x.domain = (-0.5, labels.len() as f64 - 0.5);
                 }
                 let positions = positions(&series, &scales);
-                let x_ticks = if labels.is_empty() {
+                let x_ticks = if x_mode == XMode::Numeric {
                     ticks(&scales.x, TICK_COUNT, &format)?
                 } else {
                     category_ticks(&labels, &scales.x)
@@ -292,6 +305,7 @@ impl ChartGeometry {
             source: data.to_vec(),
             series,
             labels,
+            x_mode,
             height,
             format,
             options,
@@ -313,6 +327,7 @@ impl ChartGeometry {
             source: Vec::new(),
             series: Vec::new(),
             labels: Vec::new(),
+            x_mode: XMode::Numeric,
             height,
             format: Format::Number,
             margins: margins_for(&options, &[]),
@@ -361,7 +376,7 @@ impl ChartGeometry {
 
     /// Whether the x axis names categories: vertical bars, and lines or areas with text `x`.
     fn has_x_categories(&self) -> bool {
-        !self.labels.is_empty() && self.options.bar != Some(Orientation::Horizontal)
+        self.x_mode == XMode::Categories && self.options.bar != Some(Orientation::Horizontal)
     }
 
     /// Category labels run along the x axis, or down the y axis of horizontal bars. Widths are estimated from the character count, as for the left margin.
