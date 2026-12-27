@@ -10,6 +10,7 @@ use super::policy::{
 use super::{find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt};
 use crate::agent_panel::CreateThreadOptions;
 use crate::conversation_view::ConversationView;
+use crate::scheduled_runs::Outcome;
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;

@@ -78,7 +78,7 @@ impl ScheduleModal {
         id: ThreadId,
         scheduled: Scheduled,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let runs = self.runs.read(cx);
         let next = match scheduled.next_at {
             _ if scheduled.paused => "Paused".to_string(),
@@ -132,6 +132,7 @@ impl ScheduleModal {
                             })),
                     ),
             )
+            .into_any_element()
     }
 }
 
