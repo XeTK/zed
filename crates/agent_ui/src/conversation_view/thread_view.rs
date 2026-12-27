@@ -3,6 +3,7 @@ use crate::{
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, open_file_link_target, project_path_for_file_link,
+    schedule_modal::ScheduleModal,
     scheduled_runs::{Outcome, ScheduledRuns},
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
@@ -2846,6 +2847,14 @@ impl ThreadView {
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(toggle)
+                .child(
+                    Button::new("schedule-message", "Schedule…")
+                        .label_size(LabelSize::Small)
+                        .tab_index(0isize)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.schedule_message(&ScheduleMessage, window, cx)
+                        })),
+                )
                 .when_some(due, |this, due| {
                     this.child(Label::new(format!("Resumes at {due}")).size(LabelSize::Small))
                         .child(
@@ -2866,6 +2875,25 @@ impl ThreadView {
                 })
                 .into_any_element(),
         )
+    }
+
+    fn schedule_message(
+        &mut self,
+        _: &ScheduleMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runs) = self.turn_runs(cx) else {
+            return;
+        };
+        let thread_id = self.root_thread_id;
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    ScheduleModal::new(runs, thread_id, window, cx)
+                })
+            })
+            .log_err();
     }
 
     fn toggle_resume_on_limit(
@@ -14926,6 +14954,7 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(Self::toggle_resume_on_limit))
             .on_action(cx.listener(Self::cancel_limit_resume))
+            .on_action(cx.listener(Self::schedule_message))
             .on_action(
                 cx.listener(|this, _: &ToggleThinkingEffortMenu, window, cx| {
                     if this.thread.read(cx).status() != ThreadStatus::Idle {

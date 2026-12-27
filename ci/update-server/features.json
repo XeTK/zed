@@ -21,6 +21,16 @@
   "features": [
     {
       "section": "agent",
+      "title": "Scheduled messages",
+      "summary": "Send a message to a thread at a set time: once, daily, on weekdays or weekly.",
+      "details": [
+        "Open the thread and run `agent: schedule message` from the command palette, or press Schedule… above a Claude thread's message box. Give a message and a time such as `09:00` or `2027-01-05 09:00`.",
+        "The same window lists what is scheduled, with the next run, Pause and Delete. A busy thread is waited for, a usage limit is waited out, and a missed time runs once when Zed is back.",
+        "Zed never approves permission prompts for a scheduled message. It must be running for a message to go."
+      ]
+    },
+    {
+      "section": "agent",
       "title": "Resume when your Claude limit resets",
       "summary": "A Claude thread stopped by a usage limit can carry on by itself once the limit resets.",
       "details": [
