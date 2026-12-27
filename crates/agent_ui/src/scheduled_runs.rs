@@ -25,6 +25,9 @@ const TICK: Duration = Duration::from_secs(15);
 const AFTER_RESET_SECONDS: i64 = 60;
 const GAP_SECONDS: i64 = 60;
 const MAX_ATTEMPTS: i64 = 3;
+/// Opening a thread can hang, and nothing else is sent until its send returns,
+/// so a send that takes this long counts as failed.
+const SEND_TIMEOUT: Duration = Duration::from_secs(120);
 
 type Row = (ThreadId, bool, Option<i64>, i64, Option<String>);
 
@@ -746,8 +749,14 @@ impl ScheduledRuns {
             .as_ref()
             .map(|scheduled| scheduled.message.clone());
         let send = (self.send)(thread_id, message, &mut cx.to_async());
+        let timeout = cx.background_executor().timer(SEND_TIMEOUT);
         cx.spawn(async move |this, cx| {
-            let result = send.await;
+            let result = match futures::future::select(send, timeout).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(_) => Err(anyhow::anyhow!(
+                    "the send did not finish within {SEND_TIMEOUT:?}"
+                )),
+            };
             this.update(cx, |this, cx| {
                 // Sending clears `firing`, so a send is never undone.
                 let still_wanted = this.firing == Some((thread_id, schedule));
@@ -1062,6 +1071,8 @@ mod tests {
         now: Rc<Cell<Timestamp>>,
         sent: Rc<RefCell<Vec<ThreadId>>>,
         busy: Rc<Cell<bool>>,
+        /// The next send never returns.
+        hang: Rc<Cell<bool>>,
     }
 
     impl Harness {
@@ -1069,14 +1080,21 @@ mod tests {
             let now = Rc::new(Cell::new(at("2026-01-10T18:00:00Z")));
             let sent = Rc::new(RefCell::new(Vec::new()));
             let busy = Rc::new(Cell::new(false));
+            let hang = Rc::new(Cell::new(false));
             let runs = cx.new(|cx| {
                 let clock = now.clone();
                 let sent = sent.clone();
                 let busy = busy.clone();
+                let hang = hang.clone();
                 let mut runs = ScheduledRuns::new(
                     open_db(cx),
                     Rc::new(move || clock.get()),
-                    Rc::new(move |thread_id, _, _| {
+                    Rc::new(move |thread_id, _, cx| {
+                        if hang.replace(false) {
+                            return cx.spawn(async move |_| {
+                                std::future::pending::<Result<Outcome>>().await
+                            });
+                        }
                         if busy.get() {
                             return Task::ready(Ok(Outcome::Busy));
                         }
@@ -1094,6 +1112,7 @@ mod tests {
                 now,
                 sent,
                 busy,
+                hang,
             }
         }
 
@@ -1336,6 +1355,31 @@ mod tests {
         });
         harness.pass(86_400, cx);
         assert_eq!(harness.sent(), [thread]);
+    }
+
+    #[gpui::test]
+    async fn a_send_that_never_returns_is_given_up_on(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        harness.hang.set(true);
+        let (id, _) = harness.scheduled(Repeat::Once, cx);
+        harness.pass(3600, cx);
+        assert_eq!(harness.sent(), []);
+        // Due while the first send is stuck, so it must not wait on that send for ever.
+        let (_, later) = harness.scheduled(Repeat::Once, cx);
+        for _ in 0..(SEND_TIMEOUT.as_secs() / TICK.as_secs()) + 2 {
+            harness.pass(0, cx);
+        }
+        assert_eq!(harness.sent(), []);
+        harness.runs.read_with(cx, |runs, _| {
+            let scheduled = runs.schedules.get(&id).expect("still scheduled");
+            assert_eq!(scheduled.attempts, 1);
+            assert!(scheduled.note.is_some());
+        });
+        harness.pass(GAP_SECONDS, cx);
+        harness.pass(GAP_SECONDS, cx);
+        let sent = harness.sent();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.contains(&later));
     }
 
     #[gpui::test]
