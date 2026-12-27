@@ -4,7 +4,7 @@
 //!
 //! Kept in its own database domain, so upstream migrations stay untouched.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use db::{
@@ -84,8 +84,8 @@ impl ScheduledRunsDb {
 
 /// Sends the resume message. Returns `Ok` also when the thread is in no state
 /// to receive it, which is not worth retrying.
-type Sender = Arc<dyn Fn(ThreadId, &mut AsyncApp) -> Task<Result<()>>>;
-type Clock = Arc<dyn Fn() -> Timestamp>;
+type Sender = Rc<dyn Fn(ThreadId, &mut AsyncApp) -> Task<Result<()>>>;
+type Clock = Rc<dyn Fn() -> Timestamp>;
 
 struct GlobalScheduledRuns(Entity<ScheduledRuns>);
 impl Global for GlobalScheduledRuns {}
@@ -109,8 +109,8 @@ pub fn init(cx: &mut App) {
     let runs = cx.new(|cx| {
         ScheduledRuns::new(
             open_db(cx),
-            Arc::new(Timestamp::now),
-            Arc::new(|thread_id, cx| {
+            Rc::new(Timestamp::now),
+            Rc::new(|thread_id, cx| {
                 cx.spawn(async move |cx| crate::thread_control::resume_thread(thread_id, cx).await)
             }),
             cx,
@@ -450,10 +450,6 @@ pub fn describe_time(time: Timestamp, now: Timestamp) -> Result<String> {
 
 #[cfg(test)]
 impl ScheduledRuns {
-    pub(crate) fn set_clock(&mut self, now: Timestamp) {
-        self.now = Arc::new(move || now);
-    }
-
     pub(crate) fn start_firing(&mut self, thread_id: ThreadId) {
         self.firing = Some(thread_id);
     }
@@ -464,7 +460,6 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
 
     fn at(text: &str) -> Timestamp {
         text.parse().expect("a timestamp")
@@ -615,8 +610,8 @@ mod tests {
                 let sent = sent.clone();
                 ScheduledRuns::new(
                     open_db(cx),
-                    Arc::new(move || clock.get()),
-                    Arc::new(move |thread_id, _| {
+                    Rc::new(move || clock.get()),
+                    Rc::new(move |thread_id, _| {
                         sent.borrow_mut().push(thread_id);
                         Task::ready(Ok(()))
                     }),
