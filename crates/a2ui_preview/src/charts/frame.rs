@@ -378,7 +378,8 @@ impl ChartGeometry {
         self.x_mode == XMode::Categories && self.options.bar != Some(Orientation::Horizontal)
     }
 
-    /// Category labels run along the x axis, or down the y axis of horizontal bars. Widths are estimated from the character count, as for the left margin.
+    /// Category labels run along the x axis, or down the y axis of horizontal bars. Widths are
+    /// estimated from the character count, as for the left margin.
     fn update_shown_labels(&self, plot: PlotArea, view: EntityId, cx: &mut App) {
         let (slot, widths): (f64, Vec<f64>) = if self.has_x_categories() {
             (
