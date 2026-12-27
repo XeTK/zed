@@ -360,8 +360,7 @@ impl Arranger {
                 x = 0.;
                 row_height = 0.;
             }
-            let (subtree_width, subtree_height) =
-                self.place_subtree(index, left + x, y, available);
+            let (subtree_width, subtree_height) = self.place_subtree(index, left + x, y, available);
             if y == top {
                 first_row += 1;
             }
