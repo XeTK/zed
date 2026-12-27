@@ -881,6 +881,23 @@ $choice = ["a"]"#;
     }
 
     #[gpui::test]
+    async fn scenario_a_program_taking_over_a_tab_does_not_get_what_was_entered(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);
+        show_form(QUESTION, SESSION, &mut setup.cx).await;
+        press(2, &mut setup); // B) Wait
+        let other = "fedcba9876543210fedc";
+        let taken = show_form(QUESTION, other, &mut setup.cx).await;
+
+        press(4, &mut setup);
+
+        let sent = answer(&taken, other, &mut setup.cx).await.unwrap();
+        assert_eq!(sent["answer"]["values"]["choice"], json!(["a"]), "{sent}");
+    }
+
+    #[gpui::test]
     async fn scenario_a_report_without_a_button_has_no_form(cx: &mut TestAppContext) {
         let mut setup = setup(cx).await;
         set_thread_control(ThreadControlMode::ReadWrite, None, &[], &mut setup.cx);

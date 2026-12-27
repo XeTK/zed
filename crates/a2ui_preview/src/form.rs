@@ -256,12 +256,9 @@ const INPUTS: [&str; 7] = [
 
 pub fn has_button(store: &SurfaceStore) -> bool {
     store.surfaces().any(|surface| {
-        surface
-            .components
-            .values()
-            .any(|component| {
-                component.component == "Button" && !runs_a_function(component.prop("action"))
-            })
+        surface.components.values().any(|component| {
+            component.component == "Button" && !runs_a_function(component.prop("action"))
+        })
     })
 }
 
@@ -973,6 +970,17 @@ mod tests {
         assert!(date_time_error("26/12/2026", "YYYY-MM-DD", None, None).is_some());
         assert!(date_time_error("09:00", "HH:MM", Some("10:00"), None).is_some());
         assert!(date_time_error("2027-01-01", "YYYY-MM-DD", None, Some("2026-12-31")).is_some());
+    }
+
+    #[test]
+    fn scenario_a_button_that_runs_a_function_cannot_send() {
+        for action in ["@Set($n, 1)", "@OpenUrl(\"https://example.com\")"] {
+            let report = format!("root = Column([go])\ngo = Button(\"Go\", {action})\n$n = 0");
+            assert!(!has_button(&store(&report)), "{action}");
+        }
+        assert!(has_button(&store(
+            "root = Column([go])\ngo = Button(\"Go\", @ToAssistant(\"Yes\"))"
+        )));
     }
 
     #[test]

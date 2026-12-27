@@ -676,6 +676,8 @@ mod tests {
         collect_refs(&library["schema"], &mut refs);
         assert!(!refs.is_empty());
         for reference in refs {
+            // A marker `openui_lang` reads as an action slot, not a definition: `$defs` holds
+            // components only.
             if reference == "#/$defs/ActionExpression" {
                 continue;
             }
