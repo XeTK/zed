@@ -26,7 +26,9 @@ use crate::conversation_view::ConversationView;
 use crate::thread_lineage::ThreadLineage;
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
 use acp_thread::claude_usage::{ClaudeUsage, UsageWindow};
-use acp_thread::{AcpThread, AgentThreadEntry, MentionUri, SessionCost, ThreadStatus, ToolCallStatus};
+use acp_thread::{
+    AcpThread, AgentThreadEntry, MentionUri, SessionCost, ThreadStatus, ToolCallStatus,
+};
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
@@ -1513,7 +1515,10 @@ mod tests {
                 cx,
             )
         });
-        let titles: Vec<&str> = rows.iter().filter_map(|row| row["title"].as_str()).collect();
+        let titles: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row["title"].as_str())
+            .collect();
         assert_eq!(titles, ["dear", "cheap"]);
     }
 
