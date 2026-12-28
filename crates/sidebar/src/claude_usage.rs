@@ -159,7 +159,7 @@ mod tests {
     use chrono::TimeDelta;
 
     #[test]
-    fn test_usage_is_spelled_out_in_words_and_numbers() {
+    fn scenario_the_sidebar_popover_draws_a_bar_under_each_limit() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time");
         let window = |utilization, minutes| {
             Some(UsageWindow {

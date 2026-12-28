@@ -12,8 +12,3 @@ Feature: Claude plan usage over thread control
     Given an agent reported its 5-hour limit and thread control is limited to "/work"
     When get_usage is asked and threads inside and outside "/work" have a cost
     Then the limit is returned and only the threads inside are listed, dearest first
-
-  Scenario: The sidebar popover draws a bar under each limit
-    Given an agent reported that 85% of the 5-hour limit is used
-    When the "Claude usage" popover is opened
-    Then the line reads "85% (High)" and the bar under it is in the warning colour
