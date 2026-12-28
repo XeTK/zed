@@ -3,7 +3,7 @@
 use acp_thread::claude_usage::{ClaudeUsage, UsageWindow};
 use chrono::{DateTime, Local, Utc};
 use gpui::Task;
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
+use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, ProgressBar, prelude::*};
 
 /// The share of a limit from which it is called out, in words and in colour.
 const HIGH_PERCENT: u32 = 80;
@@ -51,17 +51,43 @@ fn age_text(updated_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
-fn details(usage: &ClaudeUsage, now: DateTime<Utc>) -> Vec<String> {
+/// Each line of the popover, with the percentage for its bar if it is a limit.
+fn details(usage: &ClaudeUsage, now: DateTime<Utc>) -> Vec<(String, Option<u32>)> {
     windows(usage)
         .map(|(name, window)| {
-            format!(
+            let text = format!(
                 "{name}: {} used, {}",
                 percent_text(window),
                 reset_text(window.resets_at, now)
-            )
+            );
+            (text, Some(window.used_percent()))
         })
-        .chain([age_text(usage.updated_at, now)])
+        .chain([(age_text(usage.updated_at, now), None)])
         .collect()
+}
+
+fn detail_row(index: usize, text: String, percent: Option<u32>, cx: &App) -> AnyElement {
+    let bar = percent.map(|percent| {
+        let color = if percent >= HIGH_PERCENT {
+            cx.theme().status().warning
+        } else {
+            cx.theme().status().info
+        };
+        ProgressBar::new(("claude-usage-bar", index), percent as f32, 100., cx)
+            .bg_color(cx.theme().colors().element_background)
+            .fg_color(color)
+            .over_color(color)
+    });
+    v_flex()
+        .id(("claude-usage-row", index))
+        // The bar adds nothing to speak: the text already says the value.
+        .role(gpui::accesskit::Role::Label)
+        .aria_label(text.clone())
+        .min_w_64()
+        .gap_1()
+        .child(Label::new(text))
+        .children(bar)
+        .into_any_element()
 }
 
 /// Redraws as each window resets, so that an idle sidebar does not keep showing it.
@@ -107,9 +133,14 @@ pub(crate) fn render_claude_usage(
                         let now = Utc::now();
                         let usage = ClaudeUsage::current(now, cx)?;
                         Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                            details(&usage, now)
-                                .into_iter()
-                                .fold(menu.header("Claude usage"), ContextMenu::label)
+                            details(&usage, now).into_iter().enumerate().fold(
+                                menu.header("Claude usage"),
+                                |menu, (index, (text, percent))| {
+                                    menu.custom_row(move |_, cx| {
+                                        detail_row(index, text.clone(), percent, cx)
+                                    })
+                                },
+                            )
                         }))
                     })
                     .trigger(
@@ -128,7 +159,7 @@ mod tests {
     use chrono::TimeDelta;
 
     #[test]
-    fn test_usage_is_spelled_out_in_words_and_numbers() {
+    fn scenario_the_sidebar_popover_draws_a_bar_under_each_limit() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time");
         let window = |utilization, minutes| {
             Some(UsageWindow {
@@ -149,9 +180,12 @@ mod tests {
         assert_eq!(
             details(&usage, now),
             [
-                "5-hour: 85% (High) used, resets in 2 h 10 m".to_string(),
-                format!("Week: 25% used, resets {weekly_reset}"),
-                "Updated 3 min ago".to_string(),
+                (
+                    "5-hour: 85% (High) used, resets in 2 h 10 m".to_string(),
+                    Some(85)
+                ),
+                (format!("Week: 25% used, resets {weekly_reset}"), Some(25)),
+                ("Updated 3 min ago".to_string(), None),
             ]
         );
 

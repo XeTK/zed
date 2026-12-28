@@ -113,6 +113,7 @@ pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis
 pub(crate) mod elicitation;
 mod message_queue;
 mod subagent_card;
+mod thread_permissions;
 mod thread_search_bar;
 mod thread_view;
 pub use message_queue::*;
@@ -12787,6 +12788,85 @@ pub(crate) mod tests {
         let resume = runs.read_with(cx, |runs, _| runs.resume(thread_id));
         assert!(resume.enabled);
         assert_eq!(resume.due_at(), None);
+    }
+
+    /// Clicks a toolbar control, then draws until its menu has taken focus.
+    fn open_toolbar_menu(selector: &'static str, cx: &mut VisualTestContext) {
+        let trigger = cx.debug_bounds(selector).expect("the toolbar control");
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        // `PopoverMenu` focuses its menu two frames after opening it.
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn scenario_a_waiting_resume_is_visible_without_opening_the_menu(
+        cx: &mut TestAppContext,
+    ) {
+        let (_conversation_view, _runs, _connection, cx) = stopped_on_a_limit(cx).await;
+        assert!(cx.debug_bounds("limit-resume-status").is_some());
+    }
+
+    #[gpui::test]
+    async fn scenario_resume_and_schedule_are_one_menu_in_the_toolbar(cx: &mut TestAppContext) {
+        let (conversation_view, runs, _connection, cx) = stopped_on_a_limit(cx).await;
+        let view = active_thread(&conversation_view, cx);
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
+        runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("limit-resume-status").is_none());
+
+        open_toolbar_menu("limit-resume-menu", cx);
+        cx.dispatch_action(menu::SelectFirst);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert!(!runs.read_with(cx, |runs, _| runs.resume(thread_id).enabled));
+
+        open_toolbar_menu("limit-resume-menu", cx);
+        cx.dispatch_action(menu::SelectLast);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        let workspace = view.read_with(cx, |view, _| view.workspace.clone());
+        workspace
+            .read_with(cx, |workspace, cx| {
+                assert!(
+                    workspace
+                        .active_modal::<crate::schedule_modal::ScheduleModal>(cx)
+                        .is_some()
+                );
+            })
+            .expect("workspace");
+    }
+
+    #[gpui::test]
+    async fn scenario_thread_permissions_are_changed_from_the_toolbar(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.create_dir(paths::config_dir())
+            .await
+            .expect("config dir");
+        fs.insert_file(paths::settings_file(), b"{}".to_vec()).await;
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        cx.run_until_parked();
+
+        // The last entry is "Archive: Allow", reached with the keyboard alone.
+        open_toolbar_menu("thread-permissions-menu", cx);
+        cx.dispatch_action(menu::SelectLast);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+
+        let written = fs.load(paths::settings_file()).await.expect("settings");
+        assert!(
+            written.contains(r#""archive_thread": "allow""#),
+            "{written}"
+        );
+        assert!(!written.contains("create_thread"), "{written}");
     }
 
     pub(crate) fn init_test(cx: &mut TestAppContext) {

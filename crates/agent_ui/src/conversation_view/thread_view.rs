@@ -61,6 +61,7 @@ use super::elicitation::{
 use super::subagent_card::{
     AcpSubagentCard, SubagentCardId, SubagentCardState, SubagentStatus, acp_subagent_card,
 };
+use super::thread_permissions::render_thread_permissions_menu;
 use super::*;
 
 /// The short label and the full tooltip text for the time a message was sent,
@@ -2853,39 +2854,20 @@ impl ThreadView {
         Outcome::Sent
     }
 
-    fn render_limit_resume(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        const LABEL: &str = "Resume when my Claude limit resets";
+    /// What must be seen without opening the menu: a waiting resume, and why one needs you.
+    fn render_limit_resume_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let runs = self.limit_runs(cx)?;
-        let thread_id = self.root_thread_id;
-        let resume = runs.read(cx).resume(thread_id);
-        let enabled = resume.enabled;
+        let resume = runs.read(cx).resume(self.root_thread_id);
         let due = resume.due_at().and_then(|due| {
             crate::scheduled_runs::describe_time(due, runs.read(cx).now()).log_err()
         });
-        let toggle = h_flex()
-            .id("resume-on-limit")
-            .role(gpui::accesskit::Role::CheckBox)
-            .aria_label(LABEL)
-            .aria_toggled(if enabled {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
-            })
-            .tab_index(0isize)
-            .rounded_sm()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(cx.theme().colors().border_focused))
-            .cursor_pointer()
-            .gap_1()
-            .pr_1()
-            .child(Checkbox::new("resume-on-limit-box", enabled.into()).visualization_only(true))
-            .child(Label::new(LABEL).size(LabelSize::Small).color(Color::Muted))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_resume_on_limit(&ToggleResumeOnLimit, window, cx)
-            }));
+        let needs_you = resume.needs_you.filter(|_| resume.enabled);
+        if due.is_none() && needs_you.is_none() {
+            return None;
+        }
         Some(
             h_flex()
+                .debug_selector(|| "limit-resume-status".into())
                 .w_full()
                 .flex_wrap()
                 .gap_2()
@@ -2893,15 +2875,6 @@ impl ThreadView {
                 .py_1()
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
-                .child(toggle)
-                .child(
-                    Button::new("schedule-message", "Schedule…")
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.schedule_message(&ScheduleMessage, window, cx)
-                        })),
-                )
                 .when_some(due, |this, due| {
                     this.child(Label::new(format!("Resumes at {due}")).size(LabelSize::Small))
                         .child(
@@ -2913,13 +2886,85 @@ impl ThreadView {
                                 })),
                         )
                 })
-                .when_some(resume.needs_you.filter(|_| enabled), |this, needs_you| {
+                .when_some(needs_you, |this, needs_you| {
                     this.child(
                         Label::new(needs_you)
                             .size(LabelSize::Small)
                             .color(Color::Warning),
                     )
                 })
+                .into_any_element(),
+        )
+    }
+
+    /// The toolbar menu holding the resume tick and "Schedule…".
+    fn render_limit_resume_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let runs = self.limit_runs(cx)?;
+        let enabled = runs.read(cx).resume(self.root_thread_id).enabled;
+        let (label, state) = if enabled {
+            ("Resume: on", "on")
+        } else {
+            ("Resume: off", "off")
+        };
+        let view = cx.weak_entity();
+        let focus_handle = self.message_editor.focus_handle(cx);
+        let trigger = Button::new("limit-resume-menu-trigger", label)
+            .label_size(LabelSize::Small)
+            .color(Color::Muted)
+            .style(ButtonStyle::OutlinedCustom(gpui::transparent_black()))
+            .tab_index(0isize)
+            .aria_label(format!(
+                "Resume when my Claude limit resets: {state}. Resume and schedule options"
+            ));
+        Some(
+            div()
+                .debug_selector(|| "limit-resume-menu".into())
+                .child(
+                    PopoverMenu::new("limit-resume-menu")
+                        .trigger_with_tooltip(trigger, Tooltip::text("Resume and Schedule"))
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .offset(gpui::point(px(0.), px(-2.)))
+                        .menu(move |window, cx| {
+                            let toggle_view = view.clone();
+                            let schedule_view = view.clone();
+                            let focus_handle = focus_handle.clone();
+                            Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                                menu.context(focus_handle)
+                                    .toggleable_entry(
+                                        "Resume when my Claude limit resets",
+                                        enabled,
+                                        IconPosition::Start,
+                                        Some(Box::new(ToggleResumeOnLimit)),
+                                        move |window, cx| {
+                                            toggle_view
+                                                .update(cx, |this, cx| {
+                                                    this.toggle_resume_on_limit(
+                                                        &ToggleResumeOnLimit,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .log_err();
+                                        },
+                                    )
+                                    .entry(
+                                        "Schedule…",
+                                        Some(Box::new(ScheduleMessage)),
+                                        move |window, cx| {
+                                            schedule_view
+                                                .update(cx, |this, cx| {
+                                                    this.schedule_message(
+                                                        &ScheduleMessage,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .log_err();
+                                        },
+                                    )
+                            }))
+                        }),
+                )
                 .into_any_element(),
         )
     }
@@ -6249,7 +6294,9 @@ impl ThreadView {
                                         None => this
                                             .children(self.render_fast_mode_control(cx))
                                             .children(self.render_thinking_control(cx)),
-                                    }),
+                                    })
+                                    .children(self.render_limit_resume_menu(cx))
+                                    .child(render_thread_permissions_menu(cx)),
                             )
                             .child(
                                 h_flex()
@@ -15325,7 +15372,7 @@ impl Render for ThreadView {
             .children(self.render_token_limit_callout(cx))
             .children(self.render_request_elicitations(cx))
             .children(self.render_external_control_banner(cx))
-            .children(self.render_limit_resume(cx))
+            .children(self.render_limit_resume_status(cx))
             .child(self.render_message_editor(window, cx))
     }
 }
