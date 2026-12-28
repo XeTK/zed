@@ -800,6 +800,7 @@ const MAX_NAMED_TITLE_CHARS: usize = 80;
 
 /// A title as one short, plain line, so that it cannot pose as other lines of
 /// the question or reorder what is around it.
+// Separators become spaces so words stay apart; hidden characters are dropped so they cannot split or disguise one.
 fn title_for_list(title: &str) -> String {
     let plain: String = title
         .chars()
