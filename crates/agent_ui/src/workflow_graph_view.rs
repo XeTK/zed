@@ -450,6 +450,7 @@ fn graph_node(node: &Value) -> Value {
         });
     }
     let sublabel = sublabel(node, is_subagent);
+    let thread_id = (!is_subagent).then(|| &node["id"]);
     json!({
         "id": node["id"],
         "parentId": node["parent_thread_id"],
@@ -458,6 +459,7 @@ fn graph_node(node: &Value) -> Value {
             Some(relation) => format!("{relation} \u{b7} {sublabel}"),
             None => sublabel,
         },
+        "threadId": thread_id,
         "status": graph_status(node["status"].as_str().unwrap_or_default()),
         "action": { "name": "open_thread", "context": { "thread_id": thread_to_open } },
     })

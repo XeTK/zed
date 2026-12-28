@@ -26,6 +26,7 @@ use workspace::Workspace;
 pub use a2ui_preview_settings::A2uiPreviewSettings;
 pub use auto_open::open_preview_for_path;
 pub use catalog::{Catalog, RenderFn};
+pub use components::workflow_graph::message_sent;
 pub use data_model::DataModel;
 pub use error::{ErrorCode, ProtocolError};
 pub use protocol::{ComponentSpec, Envelope, ServerMessage, parse_envelope, parse_jsonl};

@@ -167,8 +167,8 @@ c("HtmlView", "With url, a link card; otherwise the HTML shown as code, cut to 4
 c("Map", "A card linking to OpenStreetMap at center, or the first marker; no map is drawn",
   p("center", obj({"lat": N, "lng": N}, ["lat", "lng"])),
   p("markers", arr(obj({"label": S, "lat": N, "lng": N}, ["lat", "lng"]))), p("selected", S))
-c("WorkflowGraph", "A tree of agent threads; parentId names the parent node's id, and other status words mean idle",
-  p("nodes", arr(obj({"id": S, "label": S, "parentId": S, "sublabel": S,
+c("WorkflowGraph", "A tree of agent threads; parentId names the parent node's id, and other status words mean idle. Set threadId to the id list_threads returns for the node's thread, so its line pulses when that thread is sent a message",
+  p("nodes", arr(obj({"id": S, "label": S, "parentId": S, "sublabel": S, "threadId": S,
                       "status": enum("running", "needs_approval", "done", "failed", "idle")},
                      ["id", "label"])), True))
 

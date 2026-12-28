@@ -61,3 +61,26 @@ Feature: WorkflowGraph
     Given a pane with an action handler showing a node whose action is "open_thread"
     When the node is clicked
     Then the handler receives "open_thread" with the node's context
+
+  Scenario: A long label takes a second line and grows its row
+    Given a node whose label is wider than any node
+    Then its label takes two lines and every box at its depth is taller
+
+  Scenario: A message lights every line down to its thread
+    Given a node with a "threadId" two levels down
+    When that thread is sent a message
+    Then both lines from the top to its box are lit
+    And a root or an unknown id lights nothing
+
+  Scenario: A lit line goes dark after four seconds
+    Given a lit line
+    Then it is still lit after three seconds and dark after four
+
+  Scenario: Messages close together light both lines
+    Given two threads sent messages two seconds apart
+    Then both lines are lit until the first expires
+
+  Scenario: A second message keeps the line lit
+    Given a lit line, with and without reduced motion
+    When the thread is sent another message
+    Then the line stays lit for four seconds more
