@@ -73,8 +73,13 @@ util.workspace = true
 uuid.workspace = true
 zed_actions.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = ["NSWorkspace"] }
+objc2-foundation.workspace = true
+
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }
+ctor.workspace = true
 db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
