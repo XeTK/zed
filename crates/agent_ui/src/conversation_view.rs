@@ -12702,6 +12702,32 @@ pub(crate) mod tests {
         StubAgentConnection,
         &mut VisualTestContext,
     ) {
+        stopped_on_a_limit_with_queued(cx, Vec::new()).await
+    }
+
+    fn hit_the_limit(
+        response: futures::channel::oneshot::Sender<anyhow::Result<acp_v1::PromptResponse>>,
+        cx: &mut VisualTestContext,
+    ) {
+        let mut error = agent_client_protocol::v2::schema::Error::internal_error();
+        error.message = "You've hit your limit \u{b7} resets 11pm (Europe/London)".into();
+        let sent = response.send(Err(error
+            .data(serde_json::json!({ "errorKind": "rate_limit" }))
+            .into()));
+        assert!(sent.is_ok(), "the turn was waiting");
+        cx.run_until_parked();
+    }
+
+    /// A ticked thread whose turn hit the limit after `queued` was queued behind it.
+    async fn stopped_on_a_limit_with_queued(
+        cx: &mut TestAppContext,
+        queued: Vec<acp_v2::ContentBlock>,
+    ) -> (
+        Entity<ConversationView>,
+        Entity<crate::scheduled_runs::ScheduledRuns>,
+        StubAgentConnection,
+        &mut VisualTestContext,
+    ) {
         init_test(cx);
         cx.update(crate::scheduled_runs::init);
         let connection = StubAgentConnection::new();
@@ -12718,19 +12744,151 @@ pub(crate) mod tests {
         });
         runs.update(cx, |runs, cx| runs.set_enabled(thread_id, true, cx));
 
-        connection.set_next_prompt_action(|_, _| {
-            let mut error = agent_client_protocol::v2::schema::Error::internal_error();
-            error.message = "You've hit your limit \u{b7} resets 11pm (Europe/London)".into();
-            Err(error
-                .data(serde_json::json!({ "errorKind": "rate_limit" }))
-                .into())
-        });
+        let response = connection.defer_next_prompt_response();
         message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
             editor.set_text("Hello", window, cx);
         });
         view.update_in(cx, |view, window, cx| view.send(window, cx));
         cx.run_until_parked();
+        for block in queued {
+            view.update_in(cx, |view, window, cx| {
+                view.add_to_queue(vec![block], Vec::new(), window, cx)
+            });
+        }
+        hit_the_limit(response, cx);
         (conversation_view, runs, connection, cx)
+    }
+
+    fn fire_resume(
+        view: &Entity<ThreadView>,
+        runs: &Entity<crate::scheduled_runs::ScheduledRuns>,
+        cx: &mut VisualTestContext,
+    ) {
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
+        runs.update(cx, |runs, _| runs.start_firing(thread_id));
+        view.update_in(cx, |view, window, cx| {
+            view.send_unattended(crate::scheduled_runs::Unattended::Resume, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn user_messages(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    AgentThreadEntry::UserMessage(message) => Some(message.content.to_markdown(cx)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn queue_length(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| view.message_queue.len())
+    }
+
+    #[gpui::test]
+    async fn scenario_a_queued_message_is_sent_as_the_resume(cx: &mut TestAppContext) {
+        let (conversation_view, runs, _connection, cx) =
+            stopped_on_a_limit_with_queued(cx, vec!["first".to_string().into()]).await;
+        let view = active_thread(&conversation_view, cx);
+        assert_eq!(user_messages(&view, cx), ["Hello"]);
+        let editor = message_editor(&conversation_view, cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("half written", window, cx);
+        });
+        let focused = cx.update(|window, cx| window.focused(cx));
+
+        fire_resume(&view, &runs, cx);
+
+        assert_eq!(user_messages(&view, cx), ["Hello", "first"]);
+        assert_eq!(queue_length(&view, cx), 0);
+        assert!(cx.update(|window, cx| window.focused(cx)) == focused);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "half written"));
+    }
+
+    #[gpui::test]
+    async fn scenario_queued_messages_go_in_order(cx: &mut TestAppContext) {
+        let queued = vec!["first".to_string().into(), "second".to_string().into()];
+        let (conversation_view, runs, connection, cx) =
+            stopped_on_a_limit_with_queued(cx, queued).await;
+        let view = active_thread(&conversation_view, cx);
+
+        fire_resume(&view, &runs, cx);
+        assert_eq!(user_messages(&view, cx), ["Hello", "first"]);
+        let session_id = view.read_with(cx, |view, cx| view.thread.read(cx).session_id().clone());
+        connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+        cx.run_until_parked();
+
+        assert_eq!(user_messages(&view, cx), ["Hello", "first", "second"]);
+        assert_eq!(queue_length(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_queued_message_that_hits_the_limit_again_is_not_sent_twice(
+        cx: &mut TestAppContext,
+    ) {
+        let queued = vec!["first".to_string().into(), "second".to_string().into()];
+        let (conversation_view, runs, connection, cx) =
+            stopped_on_a_limit_with_queued(cx, queued).await;
+        let view = active_thread(&conversation_view, cx);
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
+
+        let response = connection.defer_next_prompt_response();
+        fire_resume(&view, &runs, cx);
+        hit_the_limit(response, cx);
+
+        assert_eq!(user_messages(&view, cx), ["Hello", "first"]);
+        assert_eq!(queue_length(&view, cx), 1);
+        assert!(runs.read_with(cx, |runs, _| runs.resume(thread_id).due_at().is_some()));
+        fire_resume(&view, &runs, cx);
+        assert_eq!(user_messages(&view, cx), ["Hello", "first", "second"]);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_queued_message_that_cannot_be_sent_asks_for_you(cx: &mut TestAppContext) {
+        let unsupported = acp_v2::ContentBlock::Other(acp_v2::OtherContentBlock::new(
+            "_future",
+            Default::default(),
+        ));
+        let (conversation_view, runs, _connection, cx) =
+            stopped_on_a_limit_with_queued(cx, vec![unsupported]).await;
+        let view = active_thread(&conversation_view, cx);
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
+
+        fire_resume(&view, &runs, cx);
+
+        assert_eq!(user_messages(&view, cx), ["Hello"]);
+        assert_eq!(queue_length(&view, cx), 1);
+        let resume = runs.read_with(cx, |runs, _| runs.resume(thread_id));
+        assert!(resume.needs_you.is_some());
+        assert_eq!(resume.due_at(), None);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_queued_message_being_edited_is_waited_for(cx: &mut TestAppContext) {
+        let (conversation_view, runs, _connection, cx) =
+            stopped_on_a_limit_with_queued(cx, vec!["first".to_string().into()]).await;
+        let view = active_thread(&conversation_view, cx);
+        view.update_in(cx, |view, window, cx| {
+            let editor = &view.message_queue.first().expect("queued message").editor;
+            editor.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+
+        fire_resume(&view, &runs, cx);
+        assert_eq!(user_messages(&view, cx), ["Hello"]);
+        assert_eq!(queue_length(&view, cx), 1);
+
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        fire_resume(&view, &runs, cx);
+        assert_eq!(user_messages(&view, cx), ["Hello", "first"]);
     }
 
     #[gpui::test]
