@@ -87,6 +87,16 @@ Feature: Basic charts
     When the chart is parsed
     Then the chart is an area that is stacked and its line is straight
 
+  Scenario: Line and area charts space text x values evenly
+    Given a line chart and an area chart whose x values are days of the week
+    When they are laid out
+    Then the days are evenly spaced in first-seen order, each labelled on the axis
+
+  Scenario: A line chart thins out text labels that do not fit
+    Given a line chart with seven day names in a narrow pane
+    When it is painted
+    Then the first label is shown and some of the others are left out
+
   Scenario: A chart whose data is not a list is reported
     Given a line chart whose data is text
     When the chart is parsed

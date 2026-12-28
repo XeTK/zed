@@ -53,7 +53,7 @@ const PROMPT_RULES: &[&str] = &[
     "A `children` argument takes a list of components and a `child` argument one: Column([Title(\"Report\"), chart]). Write a component inline, or in its own statement and use its name. Names can be used before their statement, so write root first and the details after it.",
     "Values are written as in JSON, except that object keys need no quotes: \"text\", 12.5, true, null, [1, 2] and {label: \"Runs\", value: 120}.",
     "A \"percent\" format, in a chart or a table column, takes a fraction between 0 and 1, not a whole number: write 0.41 to show 41%.",
-    "To ask the person something, show a form with show_a2ui_preview: inputs, then a Button with @ToAssistant. Read the answer with wait_for_form_answer and the form_id that show_a2ui_preview returns. Bind an input to a $variable to name its value in the answer and to preselect one.",
+    "To ask the person something, show a form with show_a2ui_preview: inputs, then a Button with @ToAssistant. In a Zed agent thread, end your turn and the answer arrives as a message; otherwise read it with wait_for_form_answer and the form_id that show_a2ui_preview returns. Bind an input to a $variable to name its value in the answer and to preselect one.",
     "Save the report as a file ending in .oui, or pass the text to show_a2ui_preview. A markdown code fence around it is allowed.",
 ];
 
@@ -86,7 +86,7 @@ pub fn looks_like_openui(text: &str) -> bool {
 /// Flattens the evaluated tree into components that refer to each other by ID, as A2UI
 /// expects: every slot (`child`, `children`, `content`, a tab's `child`) holds IDs.
 pub fn lower(evaluation: &Evaluation) -> (Surface, Vec<ProtocolError>) {
-    let mut errors: Vec<ProtocolError> = evaluation.errors.iter().map(lower_error).collect();
+    let mut errors = lower_errors(&evaluation.errors);
     let mut lowering = Lowering::default();
     lowering.used_ids.insert(ROOT_COMPONENT_ID.to_string());
     match &evaluation.root {
@@ -237,6 +237,106 @@ impl Lowering {
 
 fn state_key(name: &str) -> &str {
     name.strip_prefix('$').unwrap_or(name)
+}
+
+/// One line for each component's prop errors of one kind: a single wrong shape is otherwise
+/// reported once per column and row.
+fn lower_errors(errors: &[OpenUiError]) -> Vec<ProtocolError> {
+    let is_prop_error = |error: &OpenUiError| {
+        matches!(
+            error.code,
+            OpenUiCode::TypeMismatch | OpenUiCode::MissingRequired | OpenUiCode::NullRequired
+        ) && error.component.is_some()
+            && error.path.is_some()
+    };
+    let same_kind = |left: &OpenUiError, right: &OpenUiError| {
+        left.code == right.code
+            && left.component == right.component
+            && left.statement_id == right.statement_id
+    };
+    let mut groups: Vec<Vec<&OpenUiError>> = Vec::new();
+    for error in errors {
+        let group = groups.iter_mut().find(|group| {
+            is_prop_error(error)
+                && group
+                    .first()
+                    .is_some_and(|first| is_prop_error(first) && same_kind(first, error))
+        });
+        match group {
+            Some(group) => group.push(error),
+            None => groups.push(vec![error]),
+        }
+    }
+    groups
+        .iter()
+        .filter_map(|group| lower_group(group))
+        .collect()
+}
+
+fn lower_group(group: &[&OpenUiError]) -> Option<ProtocolError> {
+    let first = *group.first()?;
+    let mut fields: Vec<&str> = Vec::new();
+    for error in group {
+        let field = error
+            .path
+            .as_deref()
+            .and_then(|path| path.split('/').nth(1));
+        if let Some(field) = field
+            && !fields.contains(&field)
+        {
+            fields.push(field);
+        }
+    }
+    let shapes: Vec<String> = fields
+        .iter()
+        .filter_map(|field| expected_shape(first.component.as_deref()?, field))
+        .collect();
+    let mut error = first.clone();
+    if !shapes.is_empty() {
+        error.hint = Some(format!("expects {}", shapes.join(", ")));
+    }
+    if group.len() > 1 {
+        error.path = None;
+        error.message = format!("{} errors in {}", group.len(), fields.join(", "));
+    }
+    Some(lower_error(&error))
+}
+
+/// `columns: {key, label?, format?, align?}[]`, from the library's schema for that prop.
+fn expected_shape(component: &str, field: &str) -> Option<String> {
+    fn shape(schema: &Json) -> String {
+        if let Some(items) = schema.get("items") {
+            return format!("{}[]", shape(items));
+        }
+        if let Some(properties) = schema.get("properties").and_then(Json::as_object) {
+            let required = schema.get("required").and_then(Json::as_array);
+            let names: Vec<String> = properties
+                .keys()
+                .map(|name| {
+                    let is_required =
+                        required.is_some_and(|required| required.iter().any(|entry| entry == name));
+                    format!("{name}{}", if is_required { "" } else { "?" })
+                })
+                .collect();
+            return format!("{{{}}}", names.join(", "));
+        }
+        if let Some(values) = schema.get("enum").and_then(Json::as_array) {
+            let values: Vec<String> = values.iter().map(Json::to_string).collect();
+            return values.join(" | ");
+        }
+        match schema.get("type").and_then(Json::as_str) {
+            Some(kind) => kind.to_string(),
+            None => "component".to_string(),
+        }
+    }
+    let library = LIBRARY.as_ref().ok()?;
+    let param = library
+        .components
+        .get(component)?
+        .props
+        .iter()
+        .find(|param| param.name == field)?;
+    Some(format!("{field}: {}", shape(&param.schema)))
 }
 
 fn lower_error(error: &OpenUiError) -> ProtocolError {
@@ -431,13 +531,15 @@ mod tests {
         assert_eq!(root.prop("gap"), None);
         assert_eq!(root.prop("justify"), None);
         assert_eq!(root.prop("align"), Some(&json!("start")));
-        assert_eq!(errors.len(), 3, "{errors:?}");
+        let [error] = errors.as_slice() else {
+            panic!("one line for the three values: {errors:?}");
+        };
+        assert_eq!(error.code, ErrorCode::IntegrityError);
         assert!(
-            errors
-                .iter()
-                .all(|error| error.code == ErrorCode::IntegrityError
-                    && error.message.starts_with("type-mismatch in root at /")),
-            "{errors:?}"
+            error.message.starts_with(
+                "type-mismatch in root: 3 errors in direction, gap, justify (expects "
+            ),
+            "{error:?}"
         );
 
         let (surface, errors) = parse_report("root = Stack()");
@@ -605,6 +707,41 @@ mod tests {
     }
 
     #[test]
+    fn a_table_written_in_shorthand_parses_without_errors() {
+        let (surface, errors) = parse_report(
+            "root = Column([DataTable([\"Thing\", {key: \"w\", label: \"What\"}], [[\"Fix\", Tag(\"x\")], [\"PR\"], {Thing: \"VM\", w: \"Open\"}], null, false, 10)])",
+        );
+        assert_eq!(unknown_component_errors(&errors), 1, "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let table = surface
+            .components
+            .values()
+            .find(|component| component.component == "DataTable")
+            .expect("a table");
+        assert_eq!(
+            table.prop("columns"),
+            Some(&json!(["Thing", {"key": "w", "label": "What"}]))
+        );
+        assert_eq!(
+            table.prop("rows"),
+            Some(&json!([["Fix", null], ["PR"], {"Thing": "VM", "w": "Open"}]))
+        );
+    }
+
+    #[test]
+    fn repeated_prop_errors_of_one_component_are_one_line_with_the_expected_shape() {
+        let (_, errors) = parse_report(
+            "root = Column([need])\nneed = DataTable([[1], [2]], [\"a\", \"b\", \"c\", \"d\"])",
+        );
+        let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["type-mismatch in need: 6 errors in columns, rows \
+              (expects columns: {key, label?, format?, align?}[], rows: object[])"]
+        );
+    }
+
+    #[test]
     fn text_without_a_root_has_no_root_component() {
         let (surface, _) = parse_report("");
         assert!(!surface.has_root());
@@ -676,6 +813,8 @@ mod tests {
         collect_refs(&library["schema"], &mut refs);
         assert!(!refs.is_empty());
         for reference in refs {
+            // A marker `openui_lang` reads as an action slot, not a definition: `$defs` holds
+            // components only.
             if reference == "#/$defs/ActionExpression" {
                 continue;
             }

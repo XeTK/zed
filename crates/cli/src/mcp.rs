@@ -215,6 +215,12 @@ fn all_tools() -> Vec<Value> {
             "annotations": read_only,
         }),
         json!({
+            "name": "get_usage",
+            "description": "Claude plan usage: the 5-hour and weekly limits as used_percent with resets_at, and the estimated cost of each thread open in Zed at API list prices. limits is null until a Claude thread has had a reply since Zed started, or when Claude Code does not report them.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        }),
+        json!({
             "name": "get_workflow",
             "description": "The multi-agent workflow a Zed agent thread belongs to: every thread started from the same root with create_thread, plus spawn_agent subagents of threads open in Zed, each with its parent_thread_id, model (for threads open in Zed, when the agent lets Zed pick one) and status (idle, running, waiting_for_confirmation, done or failed).",
             "inputSchema": {
@@ -362,7 +368,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "show_a2ui_preview",
-            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. A report with a Button is a form the person can answer: the result then has a form_id to pass to wait_for_form_answer. Showing identical text keeps the form_id and what the person has entered; changed text is a new form with a new form_id. Returns opened, whether an existing tab was reused, the title, and form_id for a form.",
+            "description": "Show a report in Zed from its text, as the active tab of the editor pane, when the report should not be written into the project. Nothing is saved: the tab is gone when Zed closes. Calling it again with the same title replaces that tab's text. A report with a Button is a form the person can answer: the result then has a form_id. In an agent thread inside Zed you may end your turn and the answer arrives as a new message; otherwise pass the form_id to wait_for_form_answer. Showing identical text keeps the form_id and what the person has entered; changed text is a new form with a new form_id. Returns opened, whether an existing tab was reused, the title, and form_id for a form.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -375,7 +381,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "wait_for_form_answer",
-            "description": "Wait for the person to answer a form you showed with show_a2ui_preview. status is answered (with answer: the button pressed, its message and context, and the value of every input), waiting (call again to keep waiting), replaced (you showed changed text in that tab) or closed (they closed the tab). Only the connection that showed a form can read it.",
+            "description": "Wait for the person to answer a form you showed with show_a2ui_preview. status is answered (with answer: the button pressed, its message and context, and the value of every input), waiting (call again to keep waiting), delivered (it was already sent to your thread as a message), replaced (you showed changed text in that tab) or closed (they closed the tab). Only the connection that showed a form can read it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -523,11 +529,12 @@ mod tests {
             .collect()
     }
 
-    const READ_TOOLS: [&str; 7] = [
+    const READ_TOOLS: [&str; 8] = [
         "list_projects",
         "list_threads",
         "get_thread",
         "get_handoff",
+        "get_usage",
         "get_workflow",
         "list_prompts",
         "get_openui_prompt",
@@ -558,6 +565,7 @@ mod tests {
                 "list_threads",
                 "get_thread",
                 "get_handoff",
+                "get_usage",
                 "get_workflow",
                 "list_prompts",
                 "get_openui_prompt",
@@ -579,6 +587,7 @@ mod tests {
                 "list_threads",
                 "get_thread",
                 "get_handoff",
+                "get_usage",
                 "get_workflow",
                 "list_prompts",
                 "get_openui_prompt",
@@ -619,7 +628,7 @@ mod tests {
     #[test]
     fn test_tools_have_schemas_and_say_whether_they_change_anything() {
         let all = all_tools();
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 19);
         for tool in &all {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             let reads = READ_TOOLS.contains(&tool["name"].as_str().unwrap());

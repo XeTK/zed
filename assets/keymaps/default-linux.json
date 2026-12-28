@@ -381,7 +381,7 @@
     },
   },
   {
-    "context": "Elicitation || (Elicitation > Editor)",
+    "context": "Elicitation || (Elicitation > Editor) || ScheduleModal || (ScheduleModal > Editor)",
     "use_key_equivalents": true,
     "bindings": {
       "enter": "menu::Confirm",

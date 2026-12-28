@@ -25,6 +25,20 @@ Feature: WorkflowGraph
     Then "a" is drawn as a root with "b" under it
     And the preview reports the cycle
 
+  Scenario: Siblings that do not fit wrap onto more rows
+    Given a root with more children than fit across the pane
+    Then the children sit on several rows
+    And no node overlaps another and no line runs through a node
+
+  Scenario: Nodes widen when there is room
+    Given a small graph in a wide pane
+    Then its nodes are wider than usual, up to a maximum
+
+  Scenario: Resizing the pane lays the graph out again
+    Given a graph whose children fit on one row
+    When the pane is made narrow and then wide again
+    Then the children wrap and then return to one row
+
   Scenario: Unknown statuses look idle
     Given nodes with the statuses running, needs_approval, done, failed, paused and none
     Then the last two are idle

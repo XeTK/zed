@@ -125,11 +125,11 @@ c("Accordion", "Collapsible items, closed at first; each shows text or a child c
   p("items", arr(obj({"title": S, "text": S, "child": ALL}, ["title"])), True), p("multiple", B))
 c("Section", "A titled, collapsible group of children, open at first",
   p("title", S, True), p("children", arr(ALL)), p("description", S), p("eyebrow", S))
-c("DataTable", "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10",
-  p("columns", arr(obj({"key": S, "label": S,
-                        "format": enum("text", "number", "currency", "percent", "compact", "badge", "date"),
-                        "align": enum("left", "center", "right")}, ["key"])), True),
-  p("rows", arr(RECORD), True), p("title", S), p("searchable", B), p("pageSize", N))
+c("DataTable", "A table. Each column's key names a field of the row objects; label defaults to the key. A badge column colours 'passed', 'pass', 'ok', 'success' or 'done' green, 'failed', 'fail', 'error' or 'err' red, and 'flaky', 'warn', 'warning' or 'pending' amber; other values get no colour. pageSize defaults to 10. Shorthand: a column may be a plain string (its key and label) and a row an array of cells in column order",
+  p("columns", arr({**obj({"key": S, "label": S,
+                           "format": enum("text", "number", "currency", "percent", "compact", "badge", "date"),
+                           "align": enum("left", "center", "right")}, ["key"]), "x-shorthand": "string"}), True),
+  p("rows", arr({**RECORD, "x-shorthand": "array"}), True), p("title", S), p("searchable", B), p("pageSize", N))
 for chart, extra, description in [
     ("LineChart", [p("curve", B)], "A line per series; curve draws smooth lines"),
     ("AreaChart", [p("stacked", B)], "Filled areas per series; stacked piles them up"),

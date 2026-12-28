@@ -1,4 +1,5 @@
 pub mod auth_methods;
+pub mod claude_usage;
 pub mod commands;
 pub mod compaction;
 pub mod config_options;
@@ -4432,6 +4433,11 @@ impl AcpThread {
         self.entries().is_empty()
     }
 
+    /// Metadata the agent attached to its latest usage report.
+    pub fn usage_meta(&self) -> Option<&acp_v2::Meta> {
+        self.usage_meta.as_ref()
+    }
+
     pub fn draft_prompt(&self) -> Option<&[acp_v2::ContentBlock]> {
         self.draft_prompt.as_deref()
     }
@@ -5404,6 +5410,9 @@ impl AcpThread {
                 config_options::from_v1(config_options).map_err(acp_v1::Error::from)?,
             )),
             acp_v1::SessionUpdate::UsageUpdate(update) => {
+                if let Some(meta) = &update.meta {
+                    claude_usage::record(meta, cx);
+                }
                 // v1 metadata describes this report, not a patch to the previous one.
                 self.usage_meta = update.meta;
                 self.update_usage(
@@ -6607,6 +6616,9 @@ impl AcpThread {
     }
 
     pub fn update_usage(&mut self, update: acp_v2::UsageUpdate, cx: &mut Context<Self>) {
+        if let MaybeUndefined::Value(meta) = &update.meta {
+            claude_usage::record(meta, cx);
+        }
         MetadataUpdate::V2(update.meta).apply(&mut self.usage_meta);
         let usage = self.token_usage.get_or_insert_with(Default::default);
         usage.max_tokens = update.size;
@@ -6615,6 +6627,16 @@ impl AcpThread {
             MaybeUndefined::Undefined => {}
             MaybeUndefined::Null => self.cost = None,
             MaybeUndefined::Value(cost) => {
+                // A reloaded thread has no baseline, but the agent reports what the whole
+                // session has spent, so its first report belongs to no single message. A new
+                // thread whose first turn reported nothing also goes unlabelled once, by choice.
+                let missing_baseline = self.cost.is_none()
+                    && self
+                        .entries
+                        .iter()
+                        .filter(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)))
+                        .nth(1)
+                        .is_some();
                 let previous_amount = self
                     .cost
                     .as_ref()
@@ -6622,10 +6644,12 @@ impl AcpThread {
                     .map_or(0.0, |previous| previous.amount);
                 let delta = cost.amount - previous_amount;
                 if delta > 0.0
-                    && let Some(AgentThreadEntry::AssistantMessage(message)) =
-                        self.entries.iter_mut().rev().find(|entry| {
-                            matches!(entry, AgentThreadEntry::AssistantMessage(_))
-                        })
+                    && !missing_baseline
+                    && let Some(AgentThreadEntry::AssistantMessage(message)) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find(|entry| matches!(entry, AgentThreadEntry::AssistantMessage(_)))
                 {
                     let accumulated = message.cost.as_ref().map_or(0.0, |cost| cost.amount);
                     message.cost = Some(SessionCost {
@@ -23846,6 +23870,67 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn claude_plan_limits_are_read_from_usage_metadata(cx: &mut TestAppContext) {
+        use crate::claude_usage::ClaudeUsage;
+
+        init_test(cx);
+        let thread = new_test_thread(cx).await;
+        let now = Utc::now();
+        let later = now.timestamp() + 3600;
+        let limits = json!({"status": "allowed", "unifiedWindows": {
+            "five_hour": {"utilization": 0.494, "resetsAt": later},
+            "seven_day": {"utilization": 0.25, "resetsAt": later + 3600},
+        }});
+        let v1_update = |meta: serde_json::Value| -> acp_v1::SessionUpdate {
+            serde_json::from_value(json!({
+                "sessionUpdate": "usage_update", "used": 4, "size": 10, "_meta": meta,
+            }))
+            .expect("usage update")
+        };
+        let percentages = |cx: &App| {
+            ClaudeUsage::current(now, cx).map(|usage| {
+                (
+                    usage.five_hour.map(|window| window.used_percent()),
+                    usage.seven_day.map(|window| window.used_percent()),
+                )
+            })
+        };
+
+        thread.update(cx, |thread, cx| {
+            // `claude-acp` speaks v1.
+            thread
+                .handle_session_update(v1_update(json!({"_claude/rateLimit": limits})), cx)
+                .expect("usage update");
+            assert_eq!(percentages(cx), Some((Some(49), Some(25))));
+            assert_eq!(
+                ClaudeUsage::current(now + chrono::Duration::seconds(3600), cx)
+                    .map(|usage| usage.five_hour),
+                Some(None),
+                "a window that has reset is not shown"
+            );
+
+            // An update without a rate-limit event says nothing about the limits.
+            thread
+                .handle_session_update(v1_update(json!({"_claude/model": "a"})), cx)
+                .expect("usage update");
+            assert_eq!(percentages(cx), Some((Some(49), Some(25))));
+
+            // An event without the undocumented field drops the old numbers.
+            thread
+                .handle_session_update(
+                    v1_update(json!({"_claude/rateLimit": {"status": "allowed"}})),
+                    cx,
+                )
+                .expect("usage update");
+            assert_eq!(percentages(cx), None);
+
+            let update = json!({"used": 4, "size": 10, "_meta": {"_claude/rateLimit": limits}});
+            thread.update_usage(serde_json::from_value(update).expect("usage update"), cx);
+            assert_eq!(percentages(cx), Some((Some(49), Some(25))));
+        });
+    }
+
+    #[gpui::test]
     async fn usage_metadata_patches_only_its_own_record(cx: &mut TestAppContext) {
         init_test(cx);
         let thread = new_test_thread(cx).await;
@@ -23913,6 +23998,69 @@ mod tests {
             let cost = thread.cost().expect("cost should be set");
             assert!((cost.amount - 0.42).abs() < f64::EPSILON);
             assert_eq!(cost.currency.as_ref(), "USD");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_first_cost_of_a_reloaded_thread_is_not_put_on_one_message(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let thread = new_test_thread(cx).await;
+        let turn = |thread: &mut AcpThread, total: f64, cx: &mut Context<AcpThread>| {
+            thread.push_user_content_block(None, "question".into(), cx);
+            thread.push_assistant_content_block("answer".into(), false, cx);
+            thread
+                .handle_session_update(
+                    acp_v1::SessionUpdate::UsageUpdate(
+                        acp_v1::UsageUpdate::new(5000, 10000).cost(acp_v1::Cost::new(total, "USD")),
+                    ),
+                    cx,
+                )
+                .expect("usage update");
+        };
+        let message_costs = |thread: &AcpThread| {
+            thread
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    AgentThreadEntry::AssistantMessage(message) => {
+                        Some(message.cost.as_ref().map(|cost| cost.amount))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        thread.update(cx, |thread, cx| {
+            // Loading a saved thread replays its messages without any cost.
+            thread.push_user_content_block(None, "earlier question".into(), cx);
+            thread.push_assistant_content_block("earlier answer".into(), false, cx);
+
+            // Claude Code restores what the session had already spent.
+            turn(thread, 5.25, cx);
+            assert_eq!(thread.cost().map(|cost| cost.amount), Some(5.25));
+            assert_eq!(message_costs(thread), [None, None]);
+
+            turn(thread, 5.75, cx);
+            assert_eq!(message_costs(thread), [None, None, Some(0.5)]);
+
+            // Clearing the cost loses the baseline, as reloading does.
+            thread.update_usage(
+                acp_v2::UsageUpdate::new(5000, 10000).cost(MaybeUndefined::Null),
+                cx,
+            );
+            turn(thread, 6.0, cx);
+            assert_eq!(message_costs(thread), [None, None, Some(0.5), None]);
+        });
+
+        let thread = new_test_thread(cx).await;
+        thread.update(cx, |thread, cx| {
+            thread.push_user_content_block(None, "question".into(), cx);
+            thread.push_assistant_content_block("answer".into(), false, cx);
+
+            turn(thread, 1.0, cx);
+            assert_eq!(message_costs(thread), [None, None]);
         });
     }
 

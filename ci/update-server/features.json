@@ -20,6 +20,38 @@
   ],
   "features": [
     {
+      "section": "agent",
+      "title": "Scheduled messages",
+      "pr": 320,
+      "summary": "Send a message to a thread at a set time: once, daily, on weekdays or weekly.",
+      "details": [
+        "Open the thread and run `agent: schedule message` from the command palette, or press Schedule… above a Claude thread's message box. Give a message and a time such as `09:00` or `2027-01-05 09:00`.",
+        "The same window lists what is scheduled, with the next run, Pause and Delete. A busy thread is waited for, a usage limit is waited out, and a missed time runs once when Zed is back.",
+        "Zed never approves permission prompts for a scheduled message. It must be running for a message to go."
+      ]
+    },
+    {
+      "section": "agent",
+      "title": "Sending a form wakes the agent",
+      "summary": "Press the button on a form an agent showed you, and the answer reaches that agent even after its turn has ended.",
+      "details": [
+        "The answer arrives in the agent's thread as a message marked as a form answer, which starts its turn. A busy thread gets it when the turn ends.",
+        "The thread must be open in the agent panel. This has been built for Claude threads; other agents may still need to read the answer themselves."
+      ],
+      "pr": 317
+    },
+    {
+      "section": "agent",
+      "title": "Resume when your Claude limit resets",
+      "summary": "A Claude thread stopped by a usage limit can carry on by itself once the limit resets.",
+      "details": [
+        "Tick \"Resume when my Claude limit resets\" above a Claude thread's message box, before or after the limit is hit. It is off by default and saved for each thread. The command palette has `agent: toggle resume on limit`.",
+        "The thread shows when it will resume, with a way to cancel. A minute after the reset, Zed asks the agent to check what was done and carry on. Ticked threads resume one at a time, in the order they stopped.",
+        "Sending a message, cancelling the turn or archiving the thread cancels the resume. Zed never approves permission prompts. A failure with no reset time, such as low credit or a sign-in problem, is left for you. Zed must be running: a time missed while asleep or closed is caught up once."
+      ],
+      "pr": 310
+    },
+    {
       "section": "projects",
       "title": "Window accent color per project",
       "summary": "Tint a project's title bar so windows are easy to tell apart.",
@@ -254,6 +286,15 @@
         "Thread menu in the panel, or the command palette: **Show Workflow Graph** opens the active thread's workflow in the A2UI preview pane. Each node shows a thread, its agent and model, and its status (running, needs approval, done, failed or idle), and the graph refreshes while the tab is open. Click a node to open that thread.",
         "**Show Agents Overview** opens one tab with every workflow used in the last 24 hours, one graph per project.",
         "With thread control on, `get_workflow` returns the same tree over MCP, and `list_threads` gives each thread's `parent_thread_id`. No setting."
+      ]
+    },
+    {
+      "section": "agent",
+      "title": "Claude plan usage in the threads sidebar",
+      "summary": "See how much of your 5-hour and weekly Claude limits is used.",
+      "details": [
+        "After a Claude thread replies, a line at the foot of the threads sidebar shows the 5-hour and weekly percentages. Click it for reset times. With the sidebar focused, you can also run `agents sidebar: toggle claude usage`.",
+        "With thread control on, other programs can read the same numbers, and the cost of open threads, with the `get_usage` tool."
       ]
     }
   ]
