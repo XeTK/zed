@@ -307,11 +307,12 @@ pub(crate) async fn handle_request(
         "get_workflow" => cx.update(|cx| get_workflow(params, cx)),
         "get_permissions" => cx.update(|cx| Ok(Policy::current(cx).describe())),
         "list_prompts" => prompts::list_prompts(params, cx).await,
-        "claim_thread" | "create_thread" | "set_model" => wait_for_answer(method, params, cx).await,
+        "claim_thread" | "create_thread" | "set_model" | "archive_thread" => {
+            wait_for_answer(method, params, cx).await
+        }
         "release_thread" => actions::release_thread(params, cx).await,
         "send_message" => actions::send_message(params, cx).await,
         "cancel_turn" => actions::cancel_turn(params, cx).await,
-        "archive_thread" => actions::archive_thread(params, cx).await,
         "rename_thread" => actions::rename_thread(params, cx).await,
         "open_a2ui_preview" => preview::open_a2ui_preview(params, cx).await,
         "show_a2ui_preview" => preview::show_a2ui_preview(params, cx).await,
@@ -363,6 +364,7 @@ async fn wait_for_answer(method: &str, params: Value, cx: &mut AsyncApp) -> Resu
                         "claim_thread" => actions::claim_thread(params, cx).await,
                         "set_model" => actions::set_model(params, cx).await,
                         "create_thread" => actions::create_thread(params, cx).await,
+                        "archive_thread" => actions::archive_thread(params, cx).await,
                         other => Err(anyhow!("{other:?} does not wait for an answer")),
                     };
                     result.map_err(|error| format!("{error:#}"))

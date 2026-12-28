@@ -24,7 +24,12 @@ use remote::{ConnectionState, RemoteConnectionOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::Settings as _;
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use workspace::{MultiWorkspace, OpenMode, Workspace};
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
@@ -776,7 +781,8 @@ pub async fn cancel_turn(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
 
 #[derive(Deserialize)]
 struct ArchiveThreadParams {
-    id: String,
+    id: Option<String>,
+    ids: Option<Vec<String>>,
     /// `false` restores the thread.
     #[serde(default = "archive_by_default")]
     archived: bool,
@@ -786,36 +792,111 @@ fn archive_by_default() -> bool {
     true
 }
 
+const MAX_ARCHIVE_GROUP: usize = 100;
+const MAX_NAMED_THREADS: usize = 20;
+
+fn thread_to_archive(id: &str, params: &Value, cx: &mut AsyncApp) -> Result<ThreadMetadata> {
+    let metadata = cx.update(|cx| find_thread_metadata(id, cx))?;
+    ensure_not_driven_by_another(&metadata, params, cx)?;
+    Ok(metadata)
+}
+
+/// What the person is asked before a group is archived or restored.
+fn describe_group(verb: &str, titles: &[String]) -> String {
+    let noun = if titles.len() == 1 {
+        "thread"
+    } else {
+        "threads"
+    };
+    let mut summary = format!("{verb} {} {noun}:", titles.len());
+    for title in titles.iter().take(MAX_NAMED_THREADS) {
+        summary.push_str(&format!("\n• {title}"));
+    }
+    if let Some(more) = titles.len().checked_sub(MAX_NAMED_THREADS + 1) {
+        summary.push_str(&format!("\nand {} more", more + 1));
+    }
+    summary
+}
+
 pub async fn archive_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
     let params: ArchiveThreadParams = parse(raw.clone(), "archive_thread")?;
-    let metadata = cx.update(|cx| find_thread_metadata(&params.id, cx))?;
-    ensure_not_driven_by_another(&metadata, &raw, cx)?;
+    let (single, mut ids) = match (params.id, params.ids) {
+        (Some(id), None) => (true, vec![id]),
+        (None, Some(ids)) => (false, ids),
+        (Some(_), Some(_)) => bail!("give `id` or `ids`, not both"),
+        (None, None) => bail!("give `id` or `ids`"),
+    };
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    if ids.is_empty() {
+        bail!("`ids` must not be empty");
+    }
+    if ids.len() > MAX_ARCHIVE_GROUP {
+        bail!("at most {MAX_ARCHIVE_GROUP} threads at a time");
+    }
 
-    authorize(
-        Capability::ArchiveThread,
-        format!(
-            "{} the thread \"{}\"",
-            if params.archived {
-                "Archive"
-            } else {
-                "Restore"
-            },
-            metadata.display_title()
-        ),
-        cx,
-    )
-    .await?;
+    let mut checked: Vec<_> = ids
+        .into_iter()
+        .map(|id| {
+            let thread = thread_to_archive(&id, &raw, cx);
+            (id, thread)
+        })
+        .collect();
+    let titles: Vec<String> = checked
+        .iter()
+        .filter_map(|(_, thread)| thread.as_ref().ok())
+        .map(|metadata| metadata.display_title().to_string())
+        .collect();
+    let verb = if params.archived {
+        "Archive"
+    } else {
+        "Restore"
+    };
+    // With no thread that may change there is nothing to ask about.
+    if let Some(title) = titles.first() {
+        let summary = if single {
+            format!("{verb} the thread \"{title}\"")
+        } else {
+            describe_group(verb, &titles)
+        };
+        authorize(Capability::ArchiveThread, summary, cx).await?;
+    }
 
+    // Another agent may have taken a thread over while you were deciding.
+    for (id, thread) in &mut checked {
+        if thread.is_ok() {
+            *thread = thread_to_archive(id, &raw, cx);
+        }
+    }
     cx.update(|cx| {
         ThreadMetadataStore::global(cx).update(cx, |store, cx| {
-            if params.archived {
-                store.archive(metadata.thread_id, None, cx);
-            } else {
-                store.unarchive(metadata.thread_id, cx);
+            for metadata in checked
+                .iter()
+                .filter_map(|(_, thread)| thread.as_ref().ok())
+            {
+                if params.archived {
+                    store.archive(metadata.thread_id, None, cx);
+                } else {
+                    store.unarchive(metadata.thread_id, cx);
+                }
             }
         });
     });
-    Ok(json!({ "id": params.id, "archived": params.archived }))
+
+    if single {
+        let (id, thread) = checked.pop().context("no thread was given")?;
+        thread?;
+        return Ok(json!({ "id": id, "archived": params.archived }));
+    }
+    let failed = checked.iter().filter(|(_, thread)| thread.is_err()).count();
+    let results: Vec<Value> = checked
+        .into_iter()
+        .map(|(id, thread)| match thread {
+            Ok(_) => json!({ "id": id, "done": true }),
+            Err(error) => json!({ "id": id, "done": false, "error": format!("{error:#}") }),
+        })
+        .collect();
+    Ok(json!({ "archived": params.archived, "failed": failed, "results": results }))
 }
 
 #[derive(Deserialize)]
