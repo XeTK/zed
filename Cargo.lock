@@ -3,6 +3,35 @@
 version = 4
 
 [[package]]
+name = "a2ui_preview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "language",
+ "log",
+ "menu",
+ "multi_buffer",
+ "openui_lang",
+ "project",
+ "regex",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "ui_input",
+ "util",
+ "uuid",
+ "workspace",
+ "worktree",
+]
+
+[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -461,6 +490,7 @@ dependencies = [
 name = "agent_ui"
 version = "0.1.0"
 dependencies = [
+ "a2ui_preview",
  "acp_thread",
  "action_log",
  "agent",
@@ -503,6 +533,7 @@ dependencies = [
  "image",
  "indoc",
  "itertools 0.14.0",
+ "jiff 0.2.15",
  "jsonschema",
  "language",
  "language_model",
@@ -510,9 +541,11 @@ dependencies = [
  "log",
  "lru 0.16.4",
  "lsp",
+ "managed_resources",
  "markdown",
  "menu",
  "multi_buffer",
+ "net",
  "notifications",
  "ordered-float 5.5.0",
  "parking_lot",
@@ -524,9 +557,11 @@ dependencies = [
  "project",
  "prompt_store",
  "proto",
+ "regex",
  "release_channel",
  "remote",
  "remote_connection",
+ "remote_server",
  "rope",
  "sandbox",
  "schemars 1.0.4",
@@ -548,6 +583,7 @@ dependencies = [
  "time",
  "time_format",
  "ui",
+ "ui_input",
  "unicode-script",
  "unicode-segmentation",
  "url",
@@ -1414,6 +1450,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "update_feed",
  "util",
  "which",
  "workspace",
@@ -3080,6 +3117,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "util",
+ "uuid",
  "walkdir",
  "windows 0.62.2",
  "windows_resources",
@@ -12955,6 +12993,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openui_lang"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "optfield"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17382,6 +17427,7 @@ dependencies = [
  "log",
  "menu",
  "notifications",
+ "paths",
  "platform_title_bar",
  "pretty_assertions",
  "project",
@@ -20150,6 +20196,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "update_feed"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "hex",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22668,6 +22729,8 @@ dependencies = [
  "managed_resources",
  "markdown",
  "menu",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "paths",
  "postage",
@@ -23217,6 +23280,7 @@ dependencies = [
 name = "zed"
 version = "1.36.0"
 dependencies = [
+ "a2ui_preview",
  "acp_thread",
  "acp_tools",
  "action_log",

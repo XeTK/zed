@@ -632,7 +632,6 @@ impl MessageEditor {
 
             editor
         });
-        let local_commands: SharedLocalCommands = Arc::new(RwLock::new(Vec::new()));
         let completion_provider = Rc::new(PromptCompletionProvider::new(
             cx.weak_entity(),
             session_capabilities.clone(),
@@ -5870,12 +5869,12 @@ mod tests {
         for entry in [
             ClipboardEntry::Image(raw_image),
             ClipboardEntry::Image(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
+                gpui::ImageFormat::PNG,
                 std::fs::read(&image_path).expect("read png"),
             )),
             ClipboardEntry::ExternalPaths(ExternalPaths(vec![image_path.clone()].into())),
         ] {
-            paste_image_context(&message_editor, vec![entry], false, &mut cx);
+            paste_image_context(&message_editor, vec![entry], &mut cx);
         }
         std::fs::remove_file(&image_path).expect("remove temp png");
 

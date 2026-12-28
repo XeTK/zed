@@ -88,7 +88,8 @@ impl PlatformTitleBar {
         // The window accent color is entity-local (unlike the theme, which is
         // global), so a plain re-render on settings change is enough to pick
         // up changes to it - `title_bar_color` recomputes fresh each render.
-        cx.observe_global::<SettingsStore>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<SettingsStore>(|_, cx| cx.notify())
+            .detach();
 
         Self {
             id: id.into(),

@@ -8097,8 +8097,12 @@ mod tests {
                 Some("https://example.com/link"),
             ),
         ] {
-            let (markdown, cx) =
-                open_markdown_image_test_window_with_entity(source, loaded_image_source(), cx);
+            let (markdown, cx) = open_markdown_image_test_window_with_entity(
+                source,
+                loaded_image_source(),
+                |element| element,
+                cx,
+            );
             cx.simulate_mouse_down(
                 point(px(8.), px(8.)),
                 MouseButton::Right,
@@ -9588,12 +9592,13 @@ mod tests {
         configure: impl Fn(MarkdownElement) -> MarkdownElement + 'static,
         cx: &'a mut TestAppContext,
     ) -> &'a mut gpui::VisualTestContext {
-        open_markdown_image_test_window_with_entity(source, image_source, cx).1
+        open_markdown_image_test_window_with_entity(source, image_source, configure, cx).1
     }
 
     fn open_markdown_image_test_window_with_entity<'a>(
         source: &str,
         image_source: ImageSource,
+        configure: impl Fn(MarkdownElement) -> MarkdownElement + 'static,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Markdown>, &'a mut gpui::VisualTestContext) {
         struct ImageTestView<F> {

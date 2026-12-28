@@ -246,7 +246,10 @@ pub(crate) fn file_link_menu_entries(
         actions.push(("Open in Browser", FileLinkAction::OpenInBrowser));
         actions.push(("Open in Editor", FileLinkAction::OpenInEditor));
     }
-    if paths.iter().any(|path| mention_set::is_image_path(path, cx)) {
+    if paths
+        .iter()
+        .any(|path| mention_set::is_image_path(path, cx))
+    {
         actions.push((
             reveal_in_file_manager_label(false),
             FileLinkAction::RevealInFileManager,

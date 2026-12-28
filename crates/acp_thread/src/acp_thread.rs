@@ -6702,37 +6702,37 @@ impl AcpThread {
         }
         MetadataUpdate::V2(update.meta).apply(&mut self.usage_meta);
         if let MaybeUndefined::Value(cost) = &update.cost {
-        // A reloaded thread has no baseline, but the agent reports what the whole
-        // session has spent, so its first report belongs to no single message. A new
-        // thread whose first turn reported nothing also goes unlabelled once, by choice.
-        let missing_baseline = self.cost.is_none()
-            && self
-                .entries
-                .iter()
-                .filter(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)))
-                .nth(1)
-                .is_some();
-        let previous_amount = self
-            .cost
-            .as_ref()
-            .filter(|previous| previous.currency.as_ref() == cost.currency.as_str())
-            .map_or(0.0, |previous| previous.amount);
-        let delta = cost.amount - previous_amount;
-        if delta > 0.0
-            && !missing_baseline
-            && let Some(AgentThreadEntry::AssistantMessage(message)) = self
-                .entries
-                .iter_mut()
-                .rev()
-                .find(|entry| matches!(entry, AgentThreadEntry::AssistantMessage(_)))
-        {
-            let accumulated = message.cost.as_ref().map_or(0.0, |cost| cost.amount);
-            message.cost = Some(SessionCost {
-                amount: accumulated + delta,
-                currency: cost.currency.clone().into(),
-                meta: None,
-            });
-        }
+            // A reloaded thread has no baseline, but the agent reports what the whole
+            // session has spent, so its first report belongs to no single message. A new
+            // thread whose first turn reported nothing also goes unlabelled once, by choice.
+            let missing_baseline = self.cost.is_none()
+                && self
+                    .entries
+                    .iter()
+                    .filter(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)))
+                    .nth(1)
+                    .is_some();
+            let previous_amount = self
+                .cost
+                .as_ref()
+                .filter(|previous| previous.currency.as_ref() == cost.currency.as_str())
+                .map_or(0.0, |previous| previous.amount);
+            let delta = cost.amount - previous_amount;
+            if delta > 0.0
+                && !missing_baseline
+                && let Some(AgentThreadEntry::AssistantMessage(message)) = self
+                    .entries
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| matches!(entry, AgentThreadEntry::AssistantMessage(_)))
+            {
+                let accumulated = message.cost.as_ref().map_or(0.0, |cost| cost.amount);
+                message.cost = Some(SessionCost {
+                    amount: accumulated + delta,
+                    currency: cost.currency.clone().into(),
+                    meta: None,
+                });
+            }
         }
         if self.token_usage.is_some() || update.used.is_value() || update.size.is_value() {
             let usage = self.token_usage.get_or_insert_default();
@@ -24361,7 +24361,10 @@ mod tests {
 
             // Clearing the cost loses the baseline, as reloading does.
             thread.update_usage(
-                acp_v2::UsageUpdate::new(5000, 10000).cost(MaybeUndefined::Null),
+                acp_v2::UsageUpdate::new()
+                    .used(5000)
+                    .size(10000)
+                    .cost(MaybeUndefined::Null),
                 cx,
             );
             turn(thread, 6.0, cx);
