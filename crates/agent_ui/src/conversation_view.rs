@@ -12848,11 +12848,8 @@ pub(crate) mod tests {
             .expect("config dir");
         fs.insert_file(paths::settings_file(), b"{}".to_vec()).await;
         cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
-        let (conversation_view, cx) = setup_conversation_view(
-            StubAgentServer::new(StubAgentConnection::new()),
-            cx,
-        )
-        .await;
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
         cx.run_until_parked();
 
@@ -12863,7 +12860,10 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let written = fs.load(paths::settings_file()).await.expect("settings");
-        assert!(written.contains(r#""archive_thread": "allow""#), "{written}");
+        assert!(
+            written.contains(r#""archive_thread": "allow""#),
+            "{written}"
+        );
         assert!(!written.contains("create_thread"), "{written}");
     }
 
