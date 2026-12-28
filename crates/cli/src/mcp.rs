@@ -330,14 +330,19 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "archive_thread",
-            "description": "Archive a Zed thread, or restore it with archived set to false.",
+            "description": "Archive Zed threads, or restore them with archived set to false. Give `id` for one thread or `ids` for several, not both. Several are asked about once, and the result says for each whether it was done. If the result's status is waiting_for_approval, call archive_thread again with the same arguments.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "A thread id from list_threads." },
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 100,
+                        "description": "Thread ids from list_threads, to do several at once.",
+                    },
                     "archived": { "type": "boolean", "description": "false to restore. Default true." },
                 },
-                "required": ["id"],
             },
             "annotations": changes_a_thread,
         }),
@@ -642,6 +647,12 @@ mod tests {
             all.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"]["required"].clone()
         };
         assert_eq!(required("get_thread"), json!(["id"]));
+        let archive = all
+            .iter()
+            .find(|tool| tool["name"] == "archive_thread")
+            .unwrap();
+        assert_eq!(archive["inputSchema"]["properties"]["ids"]["maxItems"], 100);
+        assert_eq!(required("archive_thread"), Value::Null, "id or ids");
         assert_eq!(required("send_message"), json!(["id", "text"]));
         assert_eq!(required("get_handoff"), json!(["id"]));
         assert_eq!(required("claim_thread"), json!(["id"]));

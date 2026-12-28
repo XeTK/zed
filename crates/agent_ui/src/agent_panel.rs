@@ -14520,6 +14520,235 @@ mod tests {
         assert!(is_archived(&thread_id, &mut cx));
     }
 
+    /// More saved threads with the given titles, none of them open.
+    fn save_threads(titles: &[String], cx: &mut VisualTestContext) -> Vec<String> {
+        let ids = cx.update(|_, cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                let template = store.entries().next().expect("a saved thread").clone();
+                titles
+                    .iter()
+                    .map(|title| {
+                        let thread_id = ThreadId::new();
+                        store.save(
+                            crate::thread_metadata_store::ThreadMetadata {
+                                thread_id,
+                                session_id: Some(acp_v2::SessionId::new(format!(
+                                    "control-{title}"
+                                ))),
+                                title: Some(title.clone().into()),
+                                ..template.clone()
+                            },
+                            cx,
+                        );
+                        thread_id.to_key_string()
+                    })
+                    .collect()
+            })
+        });
+        cx.run_until_parked();
+        ids
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_archives_and_restores_a_group(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx, first) = setup_panel_with_thread(cx).await;
+        let second = save_threads(&["Second".to_string()], &mut cx).remove(0);
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let group = json!({ "ids": [first, "nonsense", second, first] });
+
+        let task = start_control_call("archive_thread", group.clone(), &mut cx);
+        cx.run_until_parked();
+        let (_, question) = cx.pending_prompt().expect("one question");
+        assert!(question.starts_with("Archive 2 threads:"), "{question}");
+        assert!(question.contains("Control test"), "{question}");
+        assert!(question.contains("Second"), "{question}");
+        cx.simulate_prompt_answer("Deny");
+        let error = task.await.unwrap_err();
+        assert!(error.to_string().contains("you denied"), "{error}");
+        assert!(!is_archived(&first, &mut cx) && !is_archived(&second, &mut cx));
+
+        let task = start_control_call("archive_thread", group, &mut cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Allow");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "one question for the whole group");
+        assert_eq!(
+            task.await.unwrap(),
+            json!({ "archived": true, "failed": 1, "results": [
+                { "id": first, "done": true },
+                { "id": "nonsense", "done": false, "error": "no thread with id nonsense" },
+                { "id": second, "done": true },
+            ] })
+        );
+        assert!(is_archived(&first, &mut cx) && is_archived(&second, &mut cx));
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        let restored = control_call(
+            "archive_thread",
+            json!({ "ids": [first, second], "archived": false }),
+            &mut cx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored["failed"], 0, "{restored}");
+        assert!(!is_archived(&first, &mut cx) && !is_archived(&second, &mut cx));
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_group_leaves_another_agents_thread(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx, first) = setup_panel_with_thread(cx).await;
+        cx.update(|_, cx| crate::thread_control::claims::init(cx));
+        let others = save_threads(&["Driven".to_string(), "Taken".to_string()], &mut cx);
+        let claim = |id: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let thread_id = ThreadMetadataStore::global(cx)
+                    .read(cx)
+                    .entries()
+                    .find(|metadata| metadata.thread_id.to_key_string() == id)
+                    .expect("saved")
+                    .thread_id;
+                crate::thread_control::claims::claim(
+                    thread_id,
+                    "another agent",
+                    std::time::Duration::from_secs(600),
+                    cx,
+                )
+                .expect("claimed");
+            })
+        };
+        claim(&others[0], &mut cx);
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+
+        let task = start_control_call(
+            "archive_thread",
+            json!({ "ids": [first, others[0], others[1]] }),
+            &mut cx,
+        );
+        cx.run_until_parked();
+        let (_, question) = cx.pending_prompt().expect("one question");
+        assert!(!question.contains("Driven"), "{question}");
+        // Claimed while the question was up.
+        claim(&others[1], &mut cx);
+        cx.simulate_prompt_answer("Allow");
+        let result = task.await.unwrap();
+        assert_eq!(result["failed"], 2, "{result}");
+        for refused in [1, 2] {
+            let error = result["results"][refused]["error"].as_str().unwrap_or("");
+            assert!(error.contains("being driven by another agent"), "{result}");
+        }
+        assert!(is_archived(&first, &mut cx));
+        assert!(!is_archived(&others[0], &mut cx) && !is_archived(&others[1], &mut cx));
+
+        // Nothing left that may change, so there is nothing to ask.
+        let result = control_call("archive_thread", json!({ "ids": [others[0]] }), &mut cx)
+            .await
+            .unwrap();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(result["failed"], 1, "{result}");
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_group_arguments_and_long_lists(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx, first) = setup_panel_with_thread(cx).await;
+        let titles: Vec<String> = (0..24)
+            .map(|number| format!("Thread {number:02}"))
+            .collect();
+        let mut ids = save_threads(&titles, &mut cx);
+        ids.insert(0, first.clone());
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+
+        let too_many: Vec<String> = (0..101).map(|number| number.to_string()).collect();
+        for (params, expected) in [
+            (json!({ "id": first, "ids": [first] }), "not both"),
+            (json!({}), "`id` or `ids`"),
+            (json!({ "ids": [] }), "empty"),
+            (json!({ "ids": too_many }), "at most 100"),
+        ] {
+            let error = control_call("archive_thread", params, &mut cx)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+
+        let task = start_control_call("archive_thread", json!({ "ids": ids }), &mut cx);
+        cx.run_until_parked();
+        let (_, question) = cx.pending_prompt().expect("one question");
+        assert!(question.starts_with("Archive 25 threads:"), "{question}");
+        assert!(question.ends_with("and 5 more"), "{question}");
+        assert_eq!(
+            question
+                .lines()
+                .filter(|line| line.starts_with('•'))
+                .count(),
+            20
+        );
+        cx.simulate_prompt_answer("Deny");
+        task.await.unwrap_err();
+
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Deny,
+            &[],
+            &mut cx,
+        );
+        let error = control_call("archive_thread", json!({ "ids": ids }), &mut cx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error}");
+        assert!(!is_archived(&first, &mut cx));
+    }
+
+    #[gpui::test]
+    async fn test_thread_control_archive_says_it_is_waiting_for_you(cx: &mut TestAppContext) {
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (_panel, mut cx, thread_id) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Ask,
+            &[],
+            &mut cx,
+        );
+        let archive = json!({ "id": thread_id });
+
+        let task = start_control_call("archive_thread", archive.clone(), &mut cx);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(46));
+        let waiting = task.await.unwrap();
+        assert_eq!(waiting["status"], "waiting_for_approval", "{waiting}");
+
+        let again = start_control_call("archive_thread", archive, &mut cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Allow");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "asked only once");
+        assert_eq!(again.await.unwrap()["archived"], true);
+        assert!(is_archived(&thread_id, &mut cx));
+    }
+
     #[gpui::test]
     async fn test_thread_control_projects_hide_other_threads(cx: &mut TestAppContext) {
         use settings::{ThreadControlMode, ThreadControlPermission};
