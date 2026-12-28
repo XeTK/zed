@@ -27,7 +27,11 @@ impl Operation {
         }
     }
 
-    fn set(self, permissions: &mut ThreadControlPermissionsContent, value: ThreadControlPermission) {
+    fn set(
+        self,
+        permissions: &mut ThreadControlPermissionsContent,
+        value: ThreadControlPermission,
+    ) {
         match self {
             Self::Create => permissions.create_thread = Some(value),
             Self::Archive => permissions.archive_thread = Some(value),
