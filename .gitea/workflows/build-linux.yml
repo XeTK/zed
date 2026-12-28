@@ -1,0 +1,166 @@
+# Builds the fork for x86_64 Linux with the project's own scripts (script/linux
+# for the system packages, script/bundle-linux for the build and the archive)
+# and keeps the result as a workflow artifact. It publishes nothing: no
+# release, no update feed, no secrets.
+#
+# It runs only when started by hand or when a pull request changes this file,
+# because a release build of Zed is heavy.
+#
+# Where it runs: `nixos-heavy-big`, the heavy lane on green's NixOS runner VM
+# (xetk-infra/nixos-runners). NixOS binaries point at /nix/store and would not
+# run on an ordinary distribution, so the build happens in an Ubuntu 20.04
+# container with clang 18, as upstream builds its Linux releases (script/linux
+# only installs clang 18 there), and script/linux (apt) works unchanged. The job container cannot be an Ubuntu image itself:
+# podman here refuses to copy the runner's files into an image where /var/run is
+# a symlink. So the job starts the Ubuntu container through the runner's podman
+# socket, copies the source in with `docker cp` and the bundle out. No bind
+# mounts: the job's paths do not exist on the host.
+#
+# Memory and disk are the limits. The defaults below are the light settings:
+# fewer parallel compiles, no link-time optimisation, no debug info. The job
+# prints the build container's peak memory, so the settings can be tuned from real
+# numbers. Release-quality settings are `light: false`.
+name: build-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Parallel compile jobs (lower uses less memory)"
+        default: "6"
+      light:
+        description: "Light settings: no LTO, no debug info (true or false)"
+        default: "true"
+      memory:
+        description: "Memory limit for the build container"
+        default: "12g"
+      allow_small:
+        description: "Allow the build on a runner with under 14000000 kB, about 13.4 GiB (true or false)"
+        default: "false"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".gitea/workflows/build-linux.yml"
+
+# One at a time: two Zed builds at once would not fit in the runner's memory.
+# A newer push to a pull request replaces the build of the older one.
+concurrency:
+  group: build-linux
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    # Green's heavy lane only (xetk-infra/nixos-runners #81 adds the label; until
+    # it is live a job asking for it just waits). The memory check below stays.
+    runs-on: nixos-heavy-big
+    # A fork's code must not reach the self-hosted runner's container socket.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 240
+    steps:
+      - name: Stay off the small runner unless asked
+        # Second guard behind the label: a Zed build does not fit the small
+        # runner. (`runner.name` is empty in Gitea, so go by the memory the job
+        # can see.)
+        env:
+          ALLOW_SMALL: ${{ github.event.inputs.allow_small || 'false' }}
+        run: |
+          # The job image has no awk or grep, so use bash alone.
+          read -r _ memory_kb _ < <(head -n 1 /proc/meminfo)
+          echo "memory visible to the job: $((memory_kb / 1024)) MiB"
+          if [ "${memory_kb}" -lt 14000000 ] && [ "${ALLOW_SMALL}" != "true" ]; then
+            echo "This runner has under 14000000 kB of memory, too little for a Zed build." >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Build in an Ubuntu 20.04 container
+        env:
+          CARGO_BUILD_JOBS: ${{ github.event.inputs.jobs || '6' }}
+          LIGHT: ${{ github.event.inputs.light || 'true' }}
+          MEMORY: ${{ github.event.inputs.memory || '12g' }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "${scratch}"' EXIT
+
+          cat > "${scratch}/inside.sh" <<'INSIDE'
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          # Printed however the build ends, to tell an out-of-memory kill apart.
+          trap 'echo "container peak memory, bytes: $(cat /sys/fs/cgroup/memory.peak)"; cat /sys/fs/cgroup/memory.events' EXIT
+          apt-get update
+          # script/linux calls lsb_release, which the bare image does not have.
+          apt-get install -y --no-install-recommends ca-certificates curl git lsb-release time
+          cd /src
+          git config --global --add safe.directory /src
+          ./script/linux
+          . "${HOME}/.cargo/env"
+          rustup toolchain install
+          cargo --version
+          ./script/download-wasi-sdk
+          # Ubuntu 20.04 has CMake 3.16; wasmtime-c-api needs 3.18 (file(CONFIGURE)).
+          curl -fsSL -o /tmp/cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
+          echo "5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf  /tmp/cmake.tar.gz" | sha256sum -c -
+          mkdir /opt/cmake
+          tar -xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
+          export PATH="/opt/cmake/bin:${PATH}"
+          cmake --version
+          export CC=clang-18 CXX=clang++-18 LLD=/usr/bin/ld.lld-18
+          if [ "${LIGHT}" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_DEBUG=0
+          fi
+          export CARGO_INCREMENTAL=0
+          free -m
+          nproc
+          df -h /src
+          /usr/bin/time -v ./script/bundle-linux --skip-sentry
+          df -h /src
+          INSIDE
+
+          cat > "${scratch}/outside.sh" <<'OUTSIDE'
+          set -uo pipefail
+          name="zed-linux-build-${RUN_ID}"
+          trap 'docker rm -f "${name}" >/dev/null 2>&1 || true' EXIT
+          # The sleep outlasts the job timeout, then removes a container whose
+          # job was killed before the trap could.
+          docker run -d --rm --name "${name}" --memory "${MEMORY}" --memory-swap "${MEMORY}" \
+            docker.io/library/ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214 \
+            sleep 14400 || exit 1
+          docker exec "${name}" mkdir -p /src || exit 1
+          tar -c --exclude=./target -f - . | docker exec -i "${name}" tar -x -C /src || exit 1
+          status=0
+          docker exec -i -e CARGO_BUILD_JOBS -e LIGHT "${name}" bash -s < "${SCRATCH}/inside.sh" || status=$?
+          [ "${status}" -eq 0 ] || exit "${status}"
+          mkdir -p out
+          docker cp "${name}:/src/target/release/zed-linux-x86_64.tar.gz" out/ || exit 1
+          docker cp "${name}:/src/target/zed-remote-server-linux-x86_64.gz" out/ || exit 1
+          ls -lh out
+          exit "${status}"
+          OUTSIDE
+
+          SCRATCH="${scratch}" nix shell nixpkgs#docker-client --command bash "${scratch}/outside.sh"
+
+      - name: Keep the bundle
+        # v4 of this action refuses to run against anything but github.com.
+        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
+        with:
+          name: zed-linux-x86_64
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
