@@ -8,6 +8,7 @@ use super::policy::{
     Approval, Capability, Policy, authorize, authorize_in_modal, ensure_not_denied,
 };
 use super::{find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt};
+use crate::DEFAULT_THREAD_TITLE;
 use crate::agent_panel::CreateThreadOptions;
 use crate::conversation_view::ConversationView;
 use crate::scheduled_runs::{Outcome, Unattended};
@@ -799,8 +800,8 @@ const MAX_NAMED_THREADS: usize = 20;
 const MAX_NAMED_TITLE_CHARS: usize = 80;
 
 /// A title as one short, plain line, so that it cannot pose as other lines of
-/// the question or reorder what is around it.
-// Separators become spaces so words stay apart; hidden characters are dropped so they cannot split or disguise one.
+/// the question or reorder what is around it. Separators become spaces so words
+/// stay apart; hidden characters are dropped so they cannot split or disguise one.
 fn title_for_list(title: &str) -> String {
     let plain: String = title
         .chars()
@@ -814,6 +815,9 @@ fn title_for_list(title: &str) -> String {
         .filter(|&character| !is_bidi_control(character) && !is_invisible(character))
         .collect();
     let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        return DEFAULT_THREAD_TITLE.to_string();
+    }
     truncate_and_trailoff(&words, MAX_NAMED_TITLE_CHARS)
 }
 
