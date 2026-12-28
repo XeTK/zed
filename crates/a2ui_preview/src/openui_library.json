@@ -4053,7 +4053,7 @@
       },
       "WorkflowGraph": {
         "type": "object",
-        "description": "A tree of agent threads; parentId names the parent node's id, and other status words mean idle",
+        "description": "A tree of agent threads; parentId names the parent node's id, and other status words mean idle. Set threadId to the id list_threads returns for the node's thread, so its line pulses when that thread is sent a message",
         "properties": {
           "nodes": {
             "type": "array",
@@ -4070,6 +4070,9 @@
                   "type": "string"
                 },
                 "sublabel": {
+                  "type": "string"
+                },
+                "threadId": {
                   "type": "string"
                 },
                 "status": {
@@ -4326,8 +4329,8 @@
       "description": "A card linking to OpenStreetMap at center, or the first marker; no map is drawn"
     },
     "WorkflowGraph": {
-      "signature": "WorkflowGraph(nodes: {id: string, label: string, parentId?: string, sublabel?: string, status?: \"running\" | \"needs_approval\" | \"done\" | \"failed\" | \"idle\"}[])",
-      "description": "A tree of agent threads; parentId names the parent node's id, and other status words mean idle"
+      "signature": "WorkflowGraph(nodes: {id: string, label: string, parentId?: string, sublabel?: string, threadId?: string, status?: \"running\" | \"needs_approval\" | \"done\" | \"failed\" | \"idle\"}[])",
+      "description": "A tree of agent threads; parentId names the parent node's id, and other status words mean idle. Set threadId to the id list_threads returns for the node's thread, so its line pulses when that thread is sent a message"
     }
   }
 }

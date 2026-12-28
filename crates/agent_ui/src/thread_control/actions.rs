@@ -150,6 +150,7 @@ pub async fn send_message(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
             })
         })
         .map_err(|_| anyhow!("the window closed"))??;
+    cx.update(|cx| a2ui_preview::message_sent(&metadata.thread_id.to_key_string(), cx));
     // Each message keeps a claim alive.
     if holds_claim(&metadata, &raw, cx) {
         let client = client_of(&raw);
@@ -579,6 +580,7 @@ pub async fn create_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
             )
         })
     })??;
+    cx.update(|cx| a2ui_preview::message_sent(&thread_id.to_key_string(), cx));
     Ok(json!({ "created": true, "id": thread_id.to_key_string() }))
 }
 
@@ -678,6 +680,7 @@ async fn create_thread_on_model(
 
     match sent {
         Ok(model) => {
+            cx.update(|cx| a2ui_preview::message_sent(&thread_id.to_key_string(), cx));
             Ok(json!({ "created": true, "id": thread_id.to_key_string(), "model": model }))
         }
         Err(error) => {

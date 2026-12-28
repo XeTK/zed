@@ -40,8 +40,9 @@ are described here.
   7. `UNSUPPORTED_MESSAGE` (`callRendererFunction`)
   8. `INTEGRITY_ERROR` (`deleteSurface` for a surface that does not exist)
 - `workflow.a2ui.jsonl`: one surface, `workflow`, with a `WorkflowGraph` bound to `/nodes`: a
-  root with three children and one grandchild, one node in each status, and one node with an
-  `action`. It renders with no errors.
+  root with three children and one grandchild, one node in each status, one node with an
+  `action`, a label long enough to wrap, and a `threadId` on each node (made up, so nothing
+  pulses until they are replaced with ids from `list_threads`). It renders with no errors.
 - `stack-root.oui`: an OpenUI report whose root is a `Stack`, as in the official OpenUI library:
   a title, a row of stats, a row of a card and a bar chart, and a wrapping row of badges. It
   renders with no errors.

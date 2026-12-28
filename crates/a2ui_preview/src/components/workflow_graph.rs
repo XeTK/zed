@@ -1,15 +1,15 @@
 //! `WorkflowGraph`, a fork extension that is not in any A2UI catalog: a tree of agent threads
 //! drawn as boxes, one row per depth, with a line from each parent to its children.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, ElementId, Window, canvas, div, point,
-    pulsating_between, px,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, ElementId, Global, Hsla, TextRun, Window,
+    canvas, div, point, pulsating_between, px,
 };
 use serde_json::Value;
-use ui::{Tooltip, prelude::*};
+use ui::{TextSize, Tooltip, prelude::*};
 
 use super::layout::invalid;
 use super::report::{item_object, item_required, literal_text};
@@ -29,6 +29,61 @@ const GUTTER: f32 = 12.;
 const NODE_HEIGHT: f32 = 48.;
 const COLUMN_GAP: f32 = 16.;
 const ROW_GAP: f32 = 32.;
+const LINE_WIDTH: f32 = 2.;
+const ACTIVE_LINE_WIDTH: f32 = 4.;
+const PULSE_DURATION: Duration = Duration::from_secs(4);
+
+/// When each thread was last sent a message. Never holds what was sent.
+#[derive(Default)]
+struct MessagePulses(HashMap<String, Instant>);
+
+impl Global for MessagePulses {}
+
+/// Lights up the lines that lead to this thread's box, in every graph that has one.
+pub fn message_sent(thread_id: &str, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let pulses = &mut cx.default_global::<MessagePulses>().0;
+    pulses.retain(|_, sent| now.duration_since(*sent) < PULSE_DURATION);
+    pulses.insert(thread_id.to_string(), now);
+    // Redraws without replacing any surface, so what was typed into a form stays.
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(PULSE_DURATION).await;
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
+}
+
+/// The nodes whose line from their parent is lit: each thread sent a message less than
+/// `PULSE_DURATION` ago, and everything above it.
+fn lit_nodes(
+    nodes: &[WorkflowNode],
+    edges: &[(usize, usize)],
+    sent: &HashMap<String, Instant>,
+    now: Instant,
+) -> HashSet<usize> {
+    let parents: HashMap<usize, usize> = edges
+        .iter()
+        .map(|&(parent, child)| (child, parent))
+        .collect();
+    let mut lit = HashSet::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let is_recent = node
+            .thread_id
+            .as_ref()
+            .and_then(|thread_id| sent.get(thread_id))
+            .is_some_and(|&sent| now.duration_since(sent) < PULSE_DURATION);
+        if !is_recent {
+            continue;
+        }
+        let mut child = index;
+        while let Some(&parent) = parents.get(&child) {
+            lit.insert(child);
+            child = parent;
+        }
+    }
+    lit
+}
 
 pub fn register(catalog: &mut Catalog) {
     catalog.register("WorkflowGraph", render_workflow_graph);
@@ -75,12 +130,14 @@ pub struct WorkflowNode {
     pub label: String,
     pub sublabel: Option<String>,
     pub status: WorkflowStatus,
+    /// The thread this box stands for, so that a message sent to it lights the line.
+    pub thread_id: Option<String>,
     /// Clicking the node sends this to the pane's action handler, when it has one.
     pub action: Option<Value>,
 }
 
-/// Reads `nodes`, a list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status` and
-/// `action`. Like every list prop, the whole list can be bound to the data model.
+/// Reads `nodes`, a list of objects with `id`*, `label`*, `parentId`, `sublabel`, `status`,
+/// `threadId` and `action`. Like every list prop, the whole list can be bound to the data model.
 pub fn parse_workflow_graph_props(
     spec: &ComponentSpec,
     context: &mut RenderContext,
@@ -109,6 +166,7 @@ pub fn parse_workflow_graph_props(
                 status: literal_text(object, "status")
                     .map(|status| WorkflowStatus::from_name(&status))
                     .unwrap_or_default(),
+                thread_id: literal_text(object, "threadId"),
                 action: object
                     .get("action")
                     .filter(|action| !action.is_null())
@@ -268,28 +326,64 @@ struct Arrangement {
     /// The top left of each node, in the order of the nodes.
     origins: Vec<(f32, f32)>,
     node_width: f32,
-    /// The points of each line from a parent to a child.
-    lines: Vec<Vec<(f32, f32)>>,
+    /// The height of each node, in the order of the nodes.
+    heights: Vec<f32>,
+    /// The child of each line from a parent, and the line's points.
+    lines: Vec<(usize, Vec<(f32, f32)>)>,
     width: f32,
     height: f32,
 }
 
+/// What decides how many lines each node's label takes.
+struct Labels {
+    /// The width of each label on one line.
+    widths: Vec<f32>,
+    /// What a node's width spends on things other than its label.
+    chrome: f32,
+    line_height: f32,
+}
+
+impl Labels {
+    fn lines(&self, index: usize, node_width: f32) -> usize {
+        let fits = self
+            .widths
+            .get(index)
+            .is_none_or(|&width| width <= node_width - self.chrome);
+        if fits { 1 } else { 2 }
+    }
+
+    /// One height for each depth, so that the boxes in a row match.
+    fn heights(&self, layout: &WorkflowLayout, node_width: f32) -> Vec<f32> {
+        let mut rows = vec![NODE_HEIGHT; layout.rows];
+        for (index, position) in layout.positions.iter().enumerate() {
+            if self.lines(index, node_width) > 1 {
+                rows[position.depth] = NODE_HEIGHT + self.line_height;
+            }
+        }
+        layout
+            .positions
+            .iter()
+            .map(|position| rows[position.depth])
+            .collect()
+    }
+}
+
 /// Arranges the graph in `available` pixels, or unwrapped before the pane has been measured.
 /// Nodes are as wide as they can be without making the graph taller.
-fn arrange(layout: &WorkflowLayout, available: Option<f32>) -> Arrangement {
+fn arrange(layout: &WorkflowLayout, labels: &Labels, available: Option<f32>) -> Arrangement {
     let Some(available) = available else {
-        return arrange_at(layout, f32::INFINITY, NODE_WIDTH);
+        return arrange_at(layout, labels, f32::INFINITY, NODE_WIDTH);
     };
     let mut narrowest = NODE_WIDTH.min(available).max(MIN_NODE_WIDTH);
-    let mut shortest = arrange_at(layout, available, narrowest);
+    let mut shortest = arrange_at(layout, labels, available, narrowest);
     // The gutters take room too, so a very narrow pane needs narrower nodes still.
     while shortest.width > available && narrowest > MIN_NODE_WIDTH {
         narrowest = (narrowest - WIDTH_STEP).max(MIN_NODE_WIDTH);
-        shortest = arrange_at(layout, available, narrowest);
+        shortest = arrange_at(layout, labels, available, narrowest);
     }
     let mut width = MAX_NODE_WIDTH;
     while width > narrowest {
-        let candidate = arrange_at(layout, available, width);
+        let candidate = arrange_at(layout, labels, available, width);
         if candidate.height <= shortest.height && candidate.width <= available {
             return candidate;
         }
@@ -298,7 +392,12 @@ fn arrange(layout: &WorkflowLayout, available: Option<f32>) -> Arrangement {
     shortest
 }
 
-fn arrange_at(layout: &WorkflowLayout, available: f32, node_width: f32) -> Arrangement {
+fn arrange_at(
+    layout: &WorkflowLayout,
+    labels: &Labels,
+    available: f32,
+    node_width: f32,
+) -> Arrangement {
     let count = layout.positions.len();
     let mut children = vec![Vec::new(); count];
     let mut is_child = vec![false; count];
@@ -318,6 +417,7 @@ fn arrange_at(layout: &WorkflowLayout, available: f32, node_width: f32) -> Arran
         arrangement: Arrangement {
             origins: vec![(0., 0.); count],
             node_width,
+            heights: labels.heights(layout, node_width),
             ..Arrangement::default()
         },
     };
@@ -375,16 +475,17 @@ impl Arranger {
     /// line leaves that box, and lines inside it run only through gaps and the gutter.
     fn place_subtree(&mut self, index: usize, left: f32, top: f32, available: f32) -> (f32, f32) {
         let node_width = self.node_width;
+        let node_height = self.arrangement.heights[index];
         let children = self.children[index].clone();
         if children.is_empty() {
             self.arrangement.origins[index] = (left, top);
             self.arrangement.width = self.arrangement.width.max(left + node_width);
-            self.arrangement.height = self.arrangement.height.max(top + NODE_HEIGHT);
-            return (node_width, NODE_HEIGHT);
+            self.arrangement.height = self.arrangement.height.max(top + node_height);
+            return (node_width, node_height);
         }
         let wraps = self.row_width(&children) > available;
         let gutter = if wraps { GUTTER } else { 0. };
-        let children_top = top + NODE_HEIGHT + ROW_GAP;
+        let children_top = top + node_height + ROW_GAP;
         let (block_width, block_height, first_row) =
             self.place_row(&children, left + gutter, children_top, available - gutter);
         let centre_of = |child: Option<&usize>| {
@@ -396,7 +497,7 @@ impl Arranger {
             + centre_of(children.get(first_row.saturating_sub(1))))
             / 2.;
         self.arrangement.origins[index] = (parent_x - node_width / 2., top);
-        let parent_bottom = top + NODE_HEIGHT;
+        let parent_bottom = top + node_height;
         let bus = parent_bottom + ROW_GAP / 2.;
         for &child in &children {
             let (child_left, child_top) = self.arrangement.origins[child];
@@ -410,10 +511,10 @@ impl Arranger {
                 line.push((child_x, bus));
             }
             line.push((child_x, child_top));
-            self.arrangement.lines.push(line);
+            self.arrangement.lines.push((child, line));
         }
         let width = (block_width + gutter).max(node_width);
-        let height = NODE_HEIGHT + ROW_GAP + block_height;
+        let height = node_height + ROW_GAP + block_height;
         self.arrangement.width = self.arrangement.width.max(left + width);
         self.arrangement.height = self.arrangement.height.max(top + height);
         (width, height)
@@ -426,7 +527,8 @@ fn node_element(
     graph_id: &str,
     node: WorkflowNode,
     (left, top): (f32, f32),
-    width: f32,
+    (width, height): (f32, f32),
+    label_lines: usize,
     on_click: Option<NodeClickListener>,
     cx: &App,
 ) -> AnyElement {
@@ -456,7 +558,7 @@ fn node_element(
         .left(px(left))
         .top(px(top))
         .w(px(width))
-        .h(px(NODE_HEIGHT))
+        .h(px(height))
         .px_2()
         .flex()
         .flex_col()
@@ -473,12 +575,12 @@ fn node_element(
                 .on_click(on_click)
         })
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(dot)
-                .child(Label::new(node.label).truncate()),
+            div().flex().items_center().gap_1().child(dot).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(node.label).line_clamp(label_lines)),
+            ),
         )
         .when_some(node.sublabel, |element, sublabel| {
             element.child(
@@ -489,6 +591,79 @@ fn node_element(
             )
         })
         .into_any_element()
+}
+
+fn line_canvas(lines: Vec<Vec<(f32, f32)>>, width: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            for line in &lines {
+                let points: Vec<_> = line
+                    .iter()
+                    .map(|&(x, y)| point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
+                    .collect();
+                paint_polyline(window, &points, px(width), color);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Drawn over the ordinary lines, which keeps them visible at the bottom of the fade.
+fn pulse_overlay(graph_id: &str, lines: Vec<Vec<(f32, f32)>>, cx: &App) -> AnyElement {
+    let overlay = div()
+        .debug_selector(|| "a2ui-workflow-pulse".to_string())
+        .absolute()
+        .size_full()
+        .child(line_canvas(
+            lines,
+            ACTIVE_LINE_WIDTH,
+            cx.theme().colors().text_accent,
+        ));
+    // An animation that is reduced away rests at the start of the fade, which is dim.
+    if cx.reduce_motion() {
+        return overlay.into_any_element();
+    }
+    overlay
+        .with_animation(
+            ElementId::from(format!("{graph_id}/message-pulse")),
+            Animation::new(Duration::from_secs(2))
+                .repeat()
+                .with_easing(pulsating_between(0.4, 1.0)),
+            |overlay, delta| overlay.opacity(delta),
+        )
+        .into_any_element()
+}
+
+fn label_metrics(nodes: &[WorkflowNode], window: &Window, cx: &App) -> Labels {
+    let rem_size = window.rem_size();
+    let font_size = TextSize::Default.rems(cx).to_pixels(rem_size);
+    let font = window.text_style().font();
+    let widths = nodes
+        .iter()
+        .map(|node| {
+            let text = node.label.replace('\n', " ");
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window
+                .text_system()
+                .layout_line(text, font_size, &[run], None);
+            f32::from(line.width)
+        })
+        .collect();
+    Labels {
+        widths,
+        // Padding and the gap after the dot, then the dot and the border.
+        chrome: f32::from(rem_size) * 1.25 + 8. + 2.,
+        line_height: (f32::from(font_size) * 1.618).round(),
+    }
 }
 
 /// Rows of siblings wrap to fit the pane. It scrolls sideways only when the pane cannot hold
@@ -514,28 +689,34 @@ pub fn render_workflow_graph(
     for warning in layout.warnings.drain(..) {
         context.report(warning);
     }
-    let arrangement = arrange(&layout, *available.read(cx));
-    let lines = arrangement.lines;
-    let edge_color = cx.theme().colors().border;
-    let edges = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            for line in &lines {
-                let points: Vec<_> = line
-                    .iter()
-                    .map(|&(x, y)| point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
-                    .collect();
-                paint_polyline(window, &points, px(1.), edge_color);
-            }
-        },
-    )
-    .absolute()
-    .size_full();
+    let labels = label_metrics(&nodes, window, cx);
+    let arrangement = arrange(&layout, &labels, *available.read(cx));
+    let now = cx.background_executor().now();
+    let lit = cx
+        .try_global::<MessagePulses>()
+        .map_or_else(HashSet::new, |pulses| {
+            lit_nodes(&nodes, &layout.edges, &pulses.0, now)
+        });
+    let lit_lines: Vec<_> = arrangement
+        .lines
+        .iter()
+        .filter(|(child, _)| lit.contains(child))
+        .map(|(_, line)| line.clone())
+        .collect();
+    let lines = arrangement
+        .lines
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect();
+    // The border colour is under 2:1 against the page; muted text is over 6:1.
+    let edges = line_canvas(lines, LINE_WIDTH, cx.theme().colors().text_muted);
     let graph_id = spec.id.clone();
+    let pulse = (!lit_lines.is_empty()).then(|| pulse_overlay(&graph_id, lit_lines, cx));
     let node_elements: Vec<AnyElement> = nodes
         .into_iter()
-        .zip(arrangement.origins)
-        .map(|(node, origin)| {
+        .enumerate()
+        .zip(arrangement.origins.into_iter().zip(arrangement.heights))
+        .map(|((index, node), (origin, height))| {
             let on_click = node
                 .action
                 .as_ref()
@@ -545,7 +726,8 @@ pub fn render_workflow_graph(
                 &graph_id,
                 node,
                 origin,
-                arrangement.node_width,
+                (arrangement.node_width, height),
+                labels.lines(index, arrangement.node_width),
                 on_click,
                 cx,
             )
@@ -586,6 +768,7 @@ pub fn render_workflow_graph(
                         .min_w(px(MIN_NODE_WIDTH.min(arrangement.width)))
                         .h(px(arrangement.height))
                         .child(edges)
+                        .children(pulse)
                         .children(node_elements),
                 ),
         )
@@ -791,6 +974,14 @@ mod tests {
         layout_of(Value::Array(nodes)).1
     }
 
+    fn short_labels() -> Labels {
+        Labels {
+            widths: Vec::new(),
+            chrome: 30.,
+            line_height: 20.,
+        }
+    }
+
     fn assert_nothing_overlaps(arrangement: &Arrangement) {
         let width = arrangement.node_width;
         for (index, &(left, top)) in arrangement.origins.iter().enumerate() {
@@ -798,16 +989,16 @@ mod tests {
                 assert!(
                     left + width <= other_left
                         || other_left + width <= left
-                        || top + NODE_HEIGHT <= other_top
-                        || other_top + NODE_HEIGHT <= top
+                        || top + arrangement.heights[index] <= other_top
+                        || other_top + arrangement.heights[index] <= top
                 );
             }
-            for line in &arrangement.lines {
+            for (_, line) in &arrangement.lines {
                 for segment in line.windows(2) {
                     let (start, end) = (segment[0], segment[1]);
                     let crosses = start.0.min(end.0) < left + width
                         && start.0.max(end.0) > left
-                        && start.1.min(end.1) < top + NODE_HEIGHT
+                        && start.1.min(end.1) < top + arrangement.heights[index]
                         && start.1.max(end.1) > top;
                     assert!(!crosses, "{segment:?} crosses the node at {left},{top}");
                 }
@@ -819,12 +1010,12 @@ mod tests {
     fn scenario_siblings_that_do_not_fit_wrap_onto_more_rows() {
         let layout = wide_layout();
         for available in [1600., 900., 600., 400., 200., 150.] {
-            let arrangement = arrange(&layout, Some(available));
+            let arrangement = arrange(&layout, &short_labels(), Some(available));
             assert!(arrangement.width <= available, "{available}");
             assert_eq!(arrangement.lines.len(), layout.edges.len());
             assert_nothing_overlaps(&arrangement);
         }
-        let narrow = arrange(&layout, Some(600.));
+        let narrow = arrange(&layout, &short_labels(), Some(600.));
         let mut rows: Vec<f32> = narrow.origins[1..8].iter().map(|origin| origin.1).collect();
         rows.dedup();
         assert!(rows.len() > 1, "{rows:?}");
@@ -837,12 +1028,18 @@ mod tests {
             {"id": "a", "parentId": "root", "label": "A"},
             {"id": "b", "parentId": "root", "label": "B"},
         ]));
-        assert_eq!(arrange(&layout, Some(2000.)).node_width, MAX_NODE_WIDTH);
-        let snug = arrange(&layout, Some(420.));
+        assert_eq!(
+            arrange(&layout, &short_labels(), Some(2000.)).node_width,
+            MAX_NODE_WIDTH
+        );
+        let snug = arrange(&layout, &short_labels(), Some(420.));
         assert!(snug.node_width > NODE_WIDTH && snug.node_width <= 202.);
         assert!(snug.width <= 420.);
         // Narrower than one node: the graph keeps a readable width and scrolls.
-        assert_eq!(arrange(&layout, Some(80.)).node_width, MIN_NODE_WIDTH);
+        assert_eq!(
+            arrange(&layout, &short_labels(), Some(80.)).node_width,
+            MIN_NODE_WIDTH
+        );
     }
 
     #[gpui::test]
@@ -884,6 +1081,120 @@ mod tests {
             let second = cx.debug_bounds("a2ui-workflow-node-b").expect("laid out");
             assert_eq!(first.top() == second.top(), one_row, "{window_width}");
             assert!(second.right() <= px(window_width));
+        }
+    }
+
+    #[test]
+    fn scenario_a_long_label_takes_a_second_line_and_grows_its_row() {
+        let (_, layout) = layout_of(json!([
+            {"id": "root", "label": "Root"},
+            {"id": "long", "parentId": "root", "label": "Long"},
+            {"id": "short", "parentId": "root", "label": "Short"},
+            {"id": "below", "parentId": "long", "label": "Below"},
+        ]));
+        let labels = Labels {
+            widths: vec![30., 400., 30., 30.],
+            ..short_labels()
+        };
+        assert_eq!(labels.lines(1, MAX_NODE_WIDTH), 2);
+        assert_eq!(labels.lines(2, MAX_NODE_WIDTH), 1);
+        let arrangement = arrange(&layout, &labels, Some(900.));
+        let tall = NODE_HEIGHT + 20.;
+        assert_eq!(
+            arrangement.heights,
+            vec![NODE_HEIGHT, tall, tall, NODE_HEIGHT]
+        );
+        assert_eq!(arrangement.origins[3].1, NODE_HEIGHT + tall + ROW_GAP * 2.);
+        assert_nothing_overlaps(&arrangement);
+    }
+
+    fn lit_after(sent: &[(&str, u64)], now: u64) -> Vec<usize> {
+        let (nodes, layout) = layout_of(json!([
+            {"id": "root", "label": "Root", "threadId": "r"},
+            {"id": "a", "parentId": "root", "label": "A"},
+            {"id": "b", "parentId": "a", "label": "B", "threadId": "tb"},
+            {"id": "c", "parentId": "root", "label": "C", "threadId": "tc"},
+        ]));
+        let start = Instant::now();
+        let sent = sent
+            .iter()
+            .map(|&(id, at)| (id.to_string(), start + Duration::from_secs(at)))
+            .collect();
+        let mut lit: Vec<usize> = lit_nodes(
+            &nodes,
+            &layout.edges,
+            &sent,
+            start + Duration::from_secs(now),
+        )
+        .into_iter()
+        .collect();
+        lit.sort();
+        lit
+    }
+
+    #[test]
+    fn scenario_a_message_lights_every_line_down_to_its_thread() {
+        assert_eq!(lit_after(&[("tb", 0)], 1), vec![1, 2]);
+        assert_eq!(lit_after(&[("r", 0)], 1), Vec::<usize>::new());
+        assert_eq!(lit_after(&[("unknown", 0)], 1), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn scenario_a_lit_line_goes_dark_after_four_seconds() {
+        assert_eq!(lit_after(&[("tc", 0)], 3), vec![3]);
+        assert_eq!(lit_after(&[("tc", 0)], 4), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn scenario_messages_close_together_light_both_lines() {
+        assert_eq!(lit_after(&[("tb", 0), ("tc", 2)], 3), vec![1, 2, 3]);
+        assert_eq!(lit_after(&[("tb", 0), ("tc", 2)], 5), vec![3]);
+    }
+
+    #[gpui::test]
+    fn scenario_a_second_message_keeps_the_line_lit(cx: &mut gpui::TestAppContext) {
+        use crate::render_context::test_view::TestView;
+        use crate::surface::ROOT_COMPONENT_ID;
+
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let mut surface = Surface::new("workflow");
+        surface.upsert_component(
+            ComponentSpec::from_value(json!({
+                "id": ROOT_COMPONENT_ID,
+                "component": "WorkflowGraph",
+                "nodes": [
+                    {"id": "root", "label": "Root"},
+                    {"id": "a", "parentId": "root", "label": "A", "threadId": "t"},
+                ]
+            }))
+            .expect("valid component"),
+        );
+        let (_, cx) = cx.add_window_view(|_, _| TestView {
+            surface,
+            catalog: Catalog::with_all_components(),
+            roots: vec![ROOT_COMPONENT_ID.to_string()],
+            errors: Vec::new(),
+            rendered: false,
+            width: None,
+            action_handler: None,
+        });
+        cx.run_until_parked();
+        for reduce_motion in [false, true] {
+            cx.update(|_, cx| cx.set_reduce_motion(reduce_motion));
+            assert!(cx.debug_bounds("a2ui-workflow-pulse").is_none());
+            for _ in 0..2 {
+                cx.update(|_, cx| message_sent("t", cx));
+                cx.executor().advance_clock(Duration::from_secs(3));
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("a2ui-workflow-pulse").is_some());
+            }
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("a2ui-workflow-pulse").is_none());
         }
     }
 
