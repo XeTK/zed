@@ -12,6 +12,7 @@ use crate::agent_panel::CreateThreadOptions;
 use crate::conversation_view::ConversationView;
 use crate::scheduled_runs::{Outcome, Unattended};
 use crate::thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore};
+use crate::unicode_confusables::{is_bidi_control, is_invisible};
 use crate::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
 use acp_thread::ThreadStatus;
 use agent_client_protocol::v2::schema as acp_v2;
@@ -30,6 +31,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use util::truncate_and_trailoff;
 use workspace::{MultiWorkspace, OpenMode, Workspace};
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
@@ -794,6 +796,25 @@ fn archive_by_default() -> bool {
 
 const MAX_ARCHIVE_GROUP: usize = 100;
 const MAX_NAMED_THREADS: usize = 20;
+const MAX_NAMED_TITLE_CHARS: usize = 80;
+
+/// A title as one short, plain line, so that it cannot pose as other lines of
+/// the question or reorder what is around it.
+fn title_for_list(title: &str) -> String {
+    let plain: String = title
+        .chars()
+        .map(|character| {
+            if character.is_whitespace() || character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .filter(|&character| !is_bidi_control(character) && !is_invisible(character))
+        .collect();
+    let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_and_trailoff(&words, MAX_NAMED_TITLE_CHARS)
+}
 
 fn thread_to_archive(id: &str, params: &Value, cx: &mut AsyncApp) -> Result<ThreadMetadata> {
     let metadata = cx.update(|cx| find_thread_metadata(id, cx))?;
@@ -810,10 +831,11 @@ fn describe_group(verb: &str, titles: &[String]) -> String {
     };
     let mut summary = format!("{verb} {} {noun}:", titles.len());
     for title in titles.iter().take(MAX_NAMED_THREADS) {
-        summary.push_str(&format!("\n• {title}"));
+        summary.push_str(&format!("\n• {}", title_for_list(title)));
     }
-    if let Some(more) = titles.len().checked_sub(MAX_NAMED_THREADS + 1) {
-        summary.push_str(&format!("\nand {} more", more + 1));
+    let unnamed = titles.len().saturating_sub(MAX_NAMED_THREADS);
+    if unnamed > 0 {
+        summary.push_str(&format!("\nand {unnamed} more"));
     }
     summary
 }

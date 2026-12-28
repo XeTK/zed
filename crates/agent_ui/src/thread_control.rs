@@ -61,7 +61,7 @@ const MAX_ENTRY_CHARS: usize = 20_000;
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 /// How long a request that may need your answer waits before telling the caller
 /// to call again. Shorter than the bridge's 60-second read timeout.
-const WAIT_FOR_ANSWER: std::time::Duration = std::time::Duration::from_secs(45);
+pub(crate) const WAIT_FOR_ANSWER: std::time::Duration = std::time::Duration::from_secs(45);
 /// How long an answer nobody called back for is kept.
 const KEEP_UNCOLLECTED_ANSWER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
