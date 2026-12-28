@@ -113,6 +113,7 @@ pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis
 pub(crate) mod elicitation;
 mod message_queue;
 mod subagent_card;
+mod thread_permissions;
 mod thread_search_bar;
 mod thread_view;
 pub use message_queue::*;
@@ -12787,6 +12788,28 @@ pub(crate) mod tests {
         let resume = runs.read_with(cx, |runs, _| runs.resume(thread_id));
         assert!(resume.enabled);
         assert_eq!(resume.due_at(), None);
+    }
+
+    #[gpui::test]
+    async fn resume_and_schedule_live_in_a_toolbar_menu(cx: &mut TestAppContext) {
+        let (conversation_view, runs, _connection, cx) = stopped_on_a_limit(cx).await;
+        let view = active_thread(&conversation_view, cx);
+        let thread_id = view.read_with(cx, |view, _| view.root_thread_id);
+        assert!(cx.debug_bounds("limit-resume-status").is_some());
+
+        runs.update(cx, |runs, cx| runs.interrupted(thread_id, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("limit-resume-status").is_none());
+
+        let trigger = cx
+            .debug_bounds("limit-resume-menu")
+            .expect("the toolbar control");
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.dispatch_action(menu::SelectFirst);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert!(!runs.read_with(cx, |runs, _| runs.resume(thread_id).enabled));
     }
 
     pub(crate) fn init_test(cx: &mut TestAppContext) {
