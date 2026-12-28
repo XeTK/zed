@@ -338,7 +338,6 @@ fn all_tools() -> Vec<Value> {
                     "ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "maxItems": 100,
                         "description": "Thread ids from list_threads, to do several at once.",
                     },
                     "archived": { "type": "boolean", "description": "false to restore. Default true." },
@@ -651,7 +650,7 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == "archive_thread")
             .unwrap();
-        assert_eq!(archive["inputSchema"]["properties"]["ids"]["maxItems"], 100);
+        assert_eq!(archive["inputSchema"]["properties"]["ids"]["type"], "array");
         assert_eq!(required("archive_thread"), Value::Null, "id or ids");
         assert_eq!(required("send_message"), json!(["id", "text"]));
         assert_eq!(required("get_handoff"), json!(["id"]));

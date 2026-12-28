@@ -99,7 +99,7 @@ fn classify(character: char) -> SuspiciousKind {
     }
 }
 
-fn is_bidi_control(character: char) -> bool {
+pub(crate) fn is_bidi_control(character: char) -> bool {
     matches!(character,
         '\u{061C}' // ARABIC LETTER MARK
         | '\u{200E}' // LEFT-TO-RIGHT MARK
@@ -109,7 +109,7 @@ fn is_bidi_control(character: char) -> bool {
     )
 }
 
-fn is_invisible(character: char) -> bool {
+pub(crate) fn is_invisible(character: char) -> bool {
     matches!(character,
         '\u{00AD}' // SOFT HYPHEN
         | '\u{180E}' // MONGOLIAN VOWEL SEPARATOR
