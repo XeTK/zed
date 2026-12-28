@@ -639,7 +639,7 @@ fn pulse_overlay(graph_id: &str, lines: Vec<Vec<(f32, f32)>>, cx: &App) -> AnyEl
 fn label_metrics(nodes: &[WorkflowNode], window: &Window, cx: &App) -> Labels {
     let rem_size = window.rem_size();
     let font_size = TextSize::Default.rems(cx).to_pixels(rem_size);
-    let font = theme::theme_settings(cx).ui_font(cx).clone();
+    let font = window.text_style().font();
     let widths = nodes
         .iter()
         .map(|node| {
