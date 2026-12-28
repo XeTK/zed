@@ -76,10 +76,7 @@ jobs:
         # runtime (collab editorconfig test).
         #
         # --retries 2 covers tests that fail intermittently; nextest reports
-        # retried tests as FLAKY instead of hiding them. It does not help
-        # load-sensitive timing tests, since the retries run in the same busy
-        # moment: gpui's foreground_work_excludes_setup_before_trace_scope_starts
-        # failed all three attempts, so it runs alone via .config/nextest.toml.
+        # retried tests as FLAKY instead of hiding them.
         #
         # SHELL is pinned because terminal tests start $SHELL interactively and
         # wait for it to exit on EOF. test_terminal_eof timed out on this runner

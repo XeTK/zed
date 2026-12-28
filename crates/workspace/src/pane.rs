@@ -3336,7 +3336,7 @@ impl Pane {
                                 None
                             } else {
                                 system_open_path.and_then(|path| {
-                                    let app = cx.default_app_for_path(&path);
+                                    let app = default_app_for_path(&path);
                                     Some((open_in_default_app_label(app.as_deref())?, path))
                                 })
                             };
@@ -4075,6 +4075,14 @@ impl Pane {
                         .read(cx)
                         .path_for_entry(project_entry_id, cx)
                     {
+                        let is_directory = workspace
+                            .project()
+                            .read(cx)
+                            .entry_for_path(&project_path, cx)
+                            .is_some_and(|entry| entry.is_dir());
+                        if is_directory {
+                            return;
+                        }
                         let load_path_task = workspace.load_path(project_path.clone(), window, cx);
                         cx.spawn_in(window, async move |workspace, mut cx| {
                             if let Some((project_entry_id, build_item)) = load_path_task
@@ -5120,6 +5128,23 @@ impl Render for DraggedTab {
             .render(window, cx)
             .font(ui_font)
     }
+}
+
+/// The application that opening `path` with the system would use. Only macOS can tell.
+// Lives here because GPUI is an upstream dependency the fork cannot patch.
+#[cfg(target_os = "macos")]
+fn default_app_for_path(path: &Path) -> Option<PathBuf> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+    let app_url = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+    Some(PathBuf::from(app_url.path()?.to_string()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn default_app_for_path(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// The label for opening a file in its default app, or `None` if that app is Zed.
@@ -10005,6 +10030,52 @@ mod tests {
                 harness.apply(operation).await;
                 harness.check_invariants(&oracle.current);
             }
+        }
+
+        #[gpui::test]
+        async fn test_dropping_worktree_root_onto_pane_opens_nothing(cx: &mut TestAppContext) {
+            let mut harness = PaneHarness::new(cx).await;
+
+            let root_entry_id = harness.workspace.read_with(&harness.cx, |workspace, cx| {
+                workspace
+                    .project()
+                    .read(cx)
+                    .worktrees(cx)
+                    .next()
+                    .unwrap()
+                    .read(cx)
+                    .root_entry()
+                    .unwrap()
+                    .id
+            });
+
+            let initial_item_count = harness
+                .pane
+                .read_with(&harness.cx, |pane, _| pane.items_len());
+            let initial_notifications = harness.workspace.read_with(&harness.cx, |workspace, _| {
+                workspace.notification_ids().len()
+            });
+
+            harness
+                .pane
+                .clone()
+                .update_in(&mut harness.cx, |pane, window, cx| {
+                    pane.handle_project_entry_drop(&root_entry_id, None, window, cx);
+                });
+            harness.cx.run_until_parked();
+
+            assert_eq!(
+                harness
+                    .pane
+                    .read_with(&harness.cx, |pane, _| pane.items_len()),
+                initial_item_count
+            );
+            assert_eq!(
+                harness.workspace.read_with(&harness.cx, |workspace, _| {
+                    workspace.notification_ids().len()
+                }),
+                initial_notifications
+            );
         }
     }
 }
