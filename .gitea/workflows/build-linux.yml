@@ -113,6 +113,13 @@ jobs:
           rustup toolchain install
           cargo --version
           ./script/download-wasi-sdk
+          # Ubuntu 20.04 has CMake 3.16; wasmtime-c-api needs 3.18 (file(CONFIGURE)).
+          curl -fsSL -o /tmp/cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
+          echo "5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf  /tmp/cmake.tar.gz" | sha256sum -c -
+          mkdir /opt/cmake
+          tar -xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
+          export PATH="/opt/cmake/bin:${PATH}"
+          cmake --version
           export CC=clang-18 CXX=clang++-18 LLD=/usr/bin/ld.lld-18
           if [ "${LIGHT}" = "true" ]; then
             export CARGO_PROFILE_RELEASE_LTO=off
