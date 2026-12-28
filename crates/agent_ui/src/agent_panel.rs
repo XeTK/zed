@@ -14866,6 +14866,7 @@ mod tests {
                 "Real\n• Forged\r\nand 9 more".to_string(),
                 "abc\u{202E}def\u{0000}g\u{200B}h\u{2028}i".to_string(),
                 "x".repeat(200),
+                "\u{200B}\u{202E} \n".to_string(),
             ],
             &mut cx,
         );
@@ -14883,8 +14884,9 @@ mod tests {
         assert_eq!(
             question,
             format!(
-                "Archive 4 threads:\n• Control test\n• Real • Forged and 9 more\n• abcdef gh i\n• {}…",
-                "x".repeat(80)
+                "Archive 5 threads:\n• Control test\n• Real • Forged and 9 more\n• abcdef gh i\n• {}…\n• {}",
+                "x".repeat(80),
+                crate::DEFAULT_THREAD_TITLE
             )
         );
         cx.simulate_prompt_answer("Deny");
