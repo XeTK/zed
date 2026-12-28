@@ -12794,8 +12794,10 @@ pub(crate) mod tests {
     fn open_toolbar_menu(selector: &'static str, cx: &mut VisualTestContext) {
         let trigger = cx.debug_bounds(selector).expect("the toolbar control");
         cx.simulate_click(trigger.center(), gpui::Modifiers::default());
-        for _ in 0..3 {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+        // `PopoverMenu` focuses its menu two frames after opening it.
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
         }
         cx.run_until_parked();
     }
