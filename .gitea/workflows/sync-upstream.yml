@@ -4,7 +4,7 @@ name: Sync upstream
 # ONE pull request into `main` (ci/upstream-sync/sync_upstream.py has the full policy).
 #
 # This workflow NEVER merges. A maintainer merges the PR. On merge conflicts it pushes nothing and
-# opens/updates a single "Upstream sync blocked" issue instead.
+# opens/updates a single "Upstream sync blocked" issue instead, and the job fails.
 #
 # Runs daily because conflicts grow with the gap between syncs.
 #

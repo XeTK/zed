@@ -15,7 +15,7 @@ What it does, each run:
          update the single sync PR. If a previous "sync blocked" issue is
          open, close it.
        * Conflicts    -> push NOTHING. Open (or update) one tracking issue that
-         lists the conflicting files, so a human notices. The existing PR, if
+         lists the conflicting files, and exit 1 so the job shows as failed. The existing PR, if
          any, is left as it was.
   3. Idempotent: if the branch already holds exactly what this run would
      produce, nothing is pushed and no API write is made.
@@ -149,7 +149,11 @@ def main():
                 api("PATCH", f"/repos/{REPO}/issues/{issue['number']}", {"body": body})
         elif write("open 'sync blocked' issue"):
             api("POST", f"/repos/{REPO}/issues", {"title": ISSUE_TITLE, "body": body})
-        return 0  # a conflict is reported, not a CI failure
+        # A green run here once hid a stuck sync for weeks.
+        say(f"FAILED: the sync is blocked by merge conflicts in {len(files)} file(s); "
+            f"{BASE} is {behind} upstream commit(s) behind. Merge upstream by hand "
+            f"(see the '{ISSUE_TITLE}' issue).")
+        return 1
 
     tree = out("rev-parse", "HEAD^{tree}")
     new_tip = out("rev-parse", "HEAD")

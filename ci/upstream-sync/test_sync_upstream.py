@@ -104,13 +104,13 @@ class SyncTest(unittest.TestCase):
     def tearDown(self):
         self.srv.shutdown()
 
-    def run_sync(self, dry=False):
+    def run_sync(self, dry=False, code=0):
         env = dict(os.environ, GITEA_API_URL=f"http://127.0.0.1:{self.srv.server_port}",
                    GITEA_REPO="x/y", GITEA_TOKEN="t", UPSTREAM_URL=self.up_bare,
                    DRY_RUN="1" if dry else "")
         r = subprocess.run([sys.executable, SCRIPT], cwd=self.fork, env=env,
                            capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r.stdout
 
     def writes(self):
@@ -167,8 +167,9 @@ class SyncTest(unittest.TestCase):
         sh(self.fork, "git", "push", "-q", "origin", "HEAD:main")
         commit(self.up, "shared.txt", "upstream\n", "upstream edit")
         sh(self.up, "git", "push", "-q", "origin", "HEAD:main")
-        self.run_sync()
-        self.run_sync()  # second run must not duplicate the issue
+        out = self.run_sync(code=1)
+        self.assertIn("FAILED: the sync is blocked by merge conflicts in 1 file(s)", out)
+        self.run_sync(code=1)  # second run must not duplicate the issue
         self.assertFalse(self.fork_has("refs/heads/sync/upstream-main"))
         self.assertEqual(MockGitea.state["pulls"], [])
         self.assertEqual(len(MockGitea.state["issues"]), 1)
