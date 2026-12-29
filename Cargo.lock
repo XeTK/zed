@@ -5093,6 +5093,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dirs"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
 name = "dirs-sys"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5376,7 +5385,7 @@ dependencies = [
  "collections",
  "db",
  "debug_adapter_extension",
- "dirs",
+ "dirs 7.0.0",
  "edit_prediction",
  "edit_prediction_context",
  "edit_prediction_metrics",
@@ -9637,7 +9646,7 @@ dependencies = [
  "aws-lc-rs",
  "bytes 1.12.1",
  "data-encoding",
- "dirs",
+ "dirs 6.0.0",
  "jupyter-protocol",
  "serde",
  "serde_json",
@@ -13286,7 +13295,7 @@ dependencies = [
 name = "paths"
 version = "0.1.0"
 dependencies = [
- "dirs",
+ "dirs 7.0.0",
  "ignore",
  "util",
 ]
@@ -17376,7 +17385,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b1fdf65dd6331831494dd616b30351c38e96e45921a27745cf98490458b90bb"
 dependencies = [
- "dirs",
+ "dirs 6.0.0",
 ]
 
 [[package]]
@@ -18843,7 +18852,7 @@ dependencies = [
  "breadcrumbs",
  "collections",
  "db",
- "dirs",
+ "dirs 7.0.0",
  "editor",
  "futures 0.3.34",
  "gpui",
@@ -20294,7 +20303,7 @@ dependencies = [
  "async_zip",
  "collections",
  "command-fds",
- "dirs",
+ "dirs 7.0.0",
  "dunce",
  "futures 0.3.34",
  "futures-lite 2.6.1",
@@ -22715,7 +22724,7 @@ dependencies = [
  "component",
  "ctor",
  "db",
- "dirs",
+ "dirs 7.0.0",
  "fs",
  "futures 0.3.34",
  "futures-lite 2.6.1",
@@ -23465,7 +23474,7 @@ dependencies = [
  "core-foundation 0.10.0",
  "core-graphics",
  "core-text",
- "dirs",
+ "dirs 6.0.0",
  "dwrote",
  "float-ord",
  "freetype-sys",
