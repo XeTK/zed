@@ -11,6 +11,7 @@
 name: test-mac
 
 on:
+  merge_group:
   push:
     branches: ["main"]
   pull_request:
