@@ -2081,6 +2081,17 @@ impl ConversationView {
         self.thread_id
     }
 
+    pub(crate) fn load_error(&self) -> Option<&LoadError> {
+        match &self.server_state {
+            ServerState::LoadError { error } => Some(error),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
     pub fn is_loading(&self) -> bool {
         matches!(self.server_state, ServerState::Loading { .. })
     }
