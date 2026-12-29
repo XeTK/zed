@@ -291,7 +291,7 @@ fn all_tools() -> Vec<Value> {
         }),
         json!({
             "name": "create_thread",
-            "description": "Start a new Zed agent thread in a project that is open in Zed, with a first message. The agent starts working on it, so Zed may ask the user to approve it. If the result's status is waiting_for_approval, the person has not answered yet: call create_thread again with the same arguments to keep waiting. That does not start a second thread.",
+            "description": "Start a new Zed agent thread in a project that is open in Zed, with a first message. The agent starts working on it, so Zed may ask the user to approve it. If the result's status is waiting_for_approval, the person has not answered yet: call create_thread again with the same arguments to keep waiting. That does not start a second thread. If it is starting, the thread exists but its agent is not ready: do not call create_thread again, look it up with get_thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
