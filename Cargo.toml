@@ -854,7 +854,7 @@ urlencoding = "2.1.2"
 usvg = { version = "0.51", default-features = false, features = ["svgz"] }
 uuid = { version = "1.1", features = ["serde"] }
 vte = { version = "0.15.0", features = ["ansi"] }
-walkdir = "2.5"
+walkdir = "3.0"
 wasm-encoder = "0.254"
 wasmparser = "0.254"
 wasmtime = { version = "48.0.7", default-features = false, features = [
