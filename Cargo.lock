@@ -3521,7 +3521,7 @@ dependencies = [
  "futures 0.3.34",
  "indoc",
  "itertools 0.14.0",
- "jsonwebtoken",
+ "jsonwebtoken 10.3.0",
  "octocrab",
  "regex",
  "rustls",
@@ -9627,6 +9627,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "getrandom 0.4.1",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "jupyter-protocol"
 version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10479,7 +10495,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "jsonwebtoken",
+ "jsonwebtoken 12.0.0",
  "log",
  "prost",
  "prost-build",
@@ -12764,7 +12780,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-timeout",
  "hyper-util",
- "jsonwebtoken",
+ "jsonwebtoken 10.3.0",
  "once_cell",
  "percent-encoding",
  "pin-project",
