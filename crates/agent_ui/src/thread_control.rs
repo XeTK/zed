@@ -447,6 +447,54 @@ fn is_in_reach(metadata: &ThreadMetadata, policy: &Policy) -> bool {
         && policy.includes(metadata.folder_paths().paths().iter().map(|p| p.as_path()))
 }
 
+/// Threads in a panel that are not saved yet, because their agent is still
+/// starting or could not start. Lookups must still find them.
+fn unsaved_threads(cx: &App) -> Vec<Value> {
+    let policy = Policy::current(cx);
+    let store = ThreadMetadataStore::global(cx).read(cx);
+    live_conversation_views(cx)
+        .into_iter()
+        .filter_map(|(_, view)| {
+            let view = view.read(cx);
+            let agent_id = view.agent_key().id();
+            let project = view.project().read(cx);
+            let worktree_paths = project.worktree_paths(cx);
+            let folders = worktree_paths.folder_path_list().paths();
+            if store.entry(view.thread_id).is_some()
+                || crate::overseer::is_overseer(&agent_id)
+                || !policy.includes(folders.iter().map(|path| path.as_path()))
+            {
+                return None;
+            }
+            let (status, message) = match view.load_error() {
+                Some(error) => ("failed_to_start", error.to_string()),
+                None => (
+                    "starting",
+                    "Still starting: its agent is not ready yet. Look again shortly. If this \
+                     lasts, the thread may need attention in Zed, such as signing in."
+                        .to_string(),
+                ),
+            };
+            Some(json!({
+                "id": view.thread_id.to_key_string(),
+                "title": view.title(cx),
+                "agent": agent_id.to_string(),
+                "status": status,
+                "message": message,
+                "open": true,
+                "host": host_name(project.remote_connection_options(cx)),
+                "folders": folders,
+            }))
+        })
+        .collect()
+}
+
+fn unsaved_thread(id: &str, cx: &App) -> Option<Value> {
+    unsaved_threads(cx)
+        .into_iter()
+        .find(|thread| thread["id"] == id)
+}
+
 /// A thread by id. A thread out of reach looks exactly like one that does not
 /// exist.
 fn find_thread_metadata(id: &str, cx: &App) -> Result<ThreadMetadata> {
@@ -457,7 +505,13 @@ fn find_thread_metadata(id: &str, cx: &App) -> Result<ThreadMetadata> {
         .find(|metadata| metadata.thread_id.to_key_string() == id)
         .filter(|metadata| is_in_reach(metadata, &policy))
         .cloned()
-        .with_context(|| format!("no thread with id {id}"))
+        .with_context(|| match unsaved_thread(id, cx) {
+            Some(thread) if thread["status"] == "starting" => {
+                format!("thread {id} is still starting")
+            }
+            Some(thread) => format!("thread {id} failed to start: {}", thread["message"]),
+            None => format!("no thread with id {id}"),
+        })
 }
 
 fn truncate_for_prompt(text: &str) -> String {
@@ -646,48 +700,60 @@ fn list_threads(params: Value, cx: &App) -> Result<Value> {
     threads.sort_by_key(|metadata| {
         std::cmp::Reverse(metadata.interacted_at.unwrap_or(metadata.updated_at))
     });
-    let total = threads.len();
-
-    let threads: Vec<Value> = threads
+    let unsaved: Vec<Value> = unsaved_threads(cx)
         .into_iter()
-        .take(limit)
-        .map(|metadata| {
-            json!({
-                "id": metadata.thread_id.to_key_string(),
-                "title": metadata.display_title(),
-                "link": metadata.session_id.clone().map(|id| {
-                    let name = metadata.display_title().to_string();
-                    MentionUri::Thread { id, name }.to_uri().to_string()
-                }),
-                "agent": metadata.agent_id.to_string(),
-                "status": statuses.get(&metadata.thread_id).copied().unwrap_or("idle"),
-                "open": statuses.contains_key(&metadata.thread_id),
-                "parent_thread_id": lineage
-                    .as_ref()
-                    .and_then(|lineage| lineage.read(cx).parent(metadata.thread_id))
-                    .map(|parent| parent.to_key_string()),
-                "draft": metadata.is_draft(),
-                "archived": metadata.archived,
-                "claimed_by": claims::holder(metadata.thread_id, cx),
-                "model": model::current_or_unknown(
-                    live_views
-                        .iter()
-                        .find(|(_, view)| view.read(cx).thread_id == metadata.thread_id)
-                        .and_then(|(_, view)| model::current(view, cx)),
-                ),
-                "created_at": metadata.created_at,
-                "updated_at": metadata.updated_at,
-                "last_interacted_at": metadata.interacted_at,
-                "host": host_name(metadata.remote_connection.as_ref()),
-                "folders": metadata
-                    .folder_paths()
-                    .paths()
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>(),
+        .filter(|thread| {
+            params.project.as_ref().is_none_or(|project| {
+                thread["folders"].as_array().is_some_and(|folders| {
+                    folders.iter().any(|folder| {
+                        folder
+                            .as_str()
+                            .is_some_and(|folder| folder.contains(project.as_str()))
+                    })
+                })
             })
         })
         .collect();
+    let total = unsaved.len() + threads.len();
+
+    // Unsaved threads are the newest, so they come first.
+    let saved = threads.into_iter().map(|metadata| {
+        json!({
+            "id": metadata.thread_id.to_key_string(),
+            "title": metadata.display_title(),
+            "link": metadata.session_id.clone().map(|id| {
+                let name = metadata.display_title().to_string();
+                MentionUri::Thread { id, name }.to_uri().to_string()
+            }),
+            "agent": metadata.agent_id.to_string(),
+            "status": statuses.get(&metadata.thread_id).copied().unwrap_or("idle"),
+            "open": statuses.contains_key(&metadata.thread_id),
+            "parent_thread_id": lineage
+                .as_ref()
+                .and_then(|lineage| lineage.read(cx).parent(metadata.thread_id))
+                .map(|parent| parent.to_key_string()),
+            "draft": metadata.is_draft(),
+            "archived": metadata.archived,
+            "claimed_by": claims::holder(metadata.thread_id, cx),
+            "model": model::current_or_unknown(
+                live_views
+                    .iter()
+                    .find(|(_, view)| view.read(cx).thread_id == metadata.thread_id)
+                    .and_then(|(_, view)| model::current(view, cx)),
+            ),
+            "created_at": metadata.created_at,
+            "updated_at": metadata.updated_at,
+            "last_interacted_at": metadata.interacted_at,
+            "host": host_name(metadata.remote_connection.as_ref()),
+            "folders": metadata
+                .folder_paths()
+                .paths()
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        })
+    });
+    let threads: Vec<Value> = unsaved.into_iter().chain(saved).take(limit).collect();
     Ok(json!({ "total": total, "threads": threads }))
 }
 
@@ -974,6 +1040,9 @@ async fn get_thread(params: Value, cx: &mut AsyncApp) -> Result<Value> {
         .unwrap_or(DEFAULT_ENTRY_LIMIT)
         .min(MAX_ENTRY_LIMIT);
 
+    if let Some(thread) = cx.update(|cx| unsaved_thread(&params.id, cx)) {
+        return Ok(thread);
+    }
     let (metadata, source) = resolve_source(&params.id, cx)?;
 
     let (status, entries): (&str, Vec<Value>) = match source {
@@ -1092,6 +1161,9 @@ struct GetHandoffParams {
 async fn get_handoff(params: Value, cx: &mut AsyncApp) -> Result<Value> {
     let params: GetHandoffParams =
         serde_json::from_value(params).context("get_handoff needs an id")?;
+    if let Some(thread) = cx.update(|cx| unsaved_thread(&params.id, cx)) {
+        return Ok(thread);
+    }
     handoff_json(&params.id, params.recent, cx).await
 }
 

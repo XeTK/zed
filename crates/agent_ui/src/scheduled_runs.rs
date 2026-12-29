@@ -43,13 +43,17 @@ pub struct Resume {
     /// Lower for a thread that stopped earlier. Threads on the same limit share a reset
     /// time, so this decides which resumes first.
     queued: i64,
+    /// Not before this, because the thread was busy. Not stored: after a restart only
+    /// the reset time decides when the resume is due.
+    retry_at: Option<i64>,
 }
 
 impl Resume {
     /// When the resume message goes out, if one is waiting.
     pub fn due_at(&self) -> Option<Timestamp> {
         let reset_at = self.reset_at.filter(|_| self.enabled)?;
-        Timestamp::from_second(reset_at.saturating_add(AFTER_RESET_SECONDS)).ok()
+        let due = reset_at.saturating_add(AFTER_RESET_SECONDS);
+        Timestamp::from_second(due.max(self.retry_at.unwrap_or(due))).ok()
     }
 }
 
@@ -364,6 +368,7 @@ impl ScheduledRuns {
                             attempts,
                             needs_you,
                             queued,
+                            retry_at: None,
                         });
                     }
                     for (id, thread_id, message, first, repeat, next_at, attempts, paused, note) in
@@ -622,6 +627,14 @@ impl ScheduledRuns {
         });
     }
 
+    /// The waiting resume cannot go out without you.
+    pub fn needs_you(&mut self, thread_id: ThreadId, reason: &str, cx: &mut Context<Self>) {
+        self.change(thread_id, cx, |resume| {
+            resume.reset_at = None;
+            resume.needs_you = Some(reason.to_string());
+        });
+    }
+
     pub fn turn_succeeded(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
         if let Some(id) = self.running.remove(&thread_id) {
             if self
@@ -799,14 +812,29 @@ impl ScheduledRuns {
                     return;
                 }
                 let Some((id, scheduled)) = schedule.zip(scheduled) else {
-                    if let Err(error) = result {
-                        this.change(thread_id, cx, |resume| {
+                    match result {
+                        Ok(Outcome::Busy) => {
+                            // Waiting is not an attempt, and must not hold up other threads.
+                            this.next_send_at = previous_send_at;
+                            let retry_at = now.as_second().saturating_add(GAP_SECONDS);
+                            // A limit may have been hit while the thread was being opened.
+                            let blocked_until = this.blocked_until.map(|until| until.as_second());
+                            this.change(thread_id, cx, |resume| {
+                                resume.attempts = (resume.attempts - 1).max(0);
+                                if resume.needs_you.is_none() {
+                                    resume.reset_at = reset_at.max(blocked_until);
+                                    resume.retry_at = Some(retry_at);
+                                }
+                            });
+                        }
+                        Err(error) => this.change(thread_id, cx, |resume| {
                             if resume.attempts >= MAX_ATTEMPTS {
                                 resume.needs_you = Some(format!("Could not resume: {error:#}"));
                             } else {
                                 resume.reset_at = reset_at;
                             }
-                        });
+                        }),
+                        Ok(Outcome::Sent | Outcome::Gone) => {}
                     }
                     return;
                 };
@@ -1295,6 +1323,52 @@ mod tests {
             .update(cx, |runs, cx| runs.set_enabled(unticked, true, cx));
         harness.pass(1, cx);
         assert_eq!(harness.sent(), []);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_busy_thread_is_tried_again_without_using_up_an_attempt(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = Harness::new(cx);
+        let thread = harness.stopped(100, cx);
+        harness.reply.set(Reply::Busy);
+        harness.pass(3600, cx);
+        for _ in 0..MAX_ATTEMPTS + 1 {
+            harness.pass(GAP_SECONDS, cx);
+        }
+        assert_eq!(harness.sent(), []);
+        let resume = harness.runs.read_with(cx, |runs, _| runs.resume(thread));
+        assert_eq!(
+            resume.due_at(),
+            harness
+                .now
+                .get()
+                .checked_add(SignedDuration::from_secs(GAP_SECONDS))
+                .ok()
+        );
+        assert_eq!(resume.attempts, 0);
+        harness.reply.set(Reply::Sent);
+        harness.pass(GAP_SECONDS - 1, cx);
+        assert_eq!(harness.sent(), []);
+        harness.pass(1, cx);
+        assert_eq!(harness.sent(), [thread]);
+        let resume = harness.runs.read_with(cx, |runs, _| runs.resume(thread));
+        assert_eq!(resume.attempts, 1);
+        assert_eq!(resume.needs_you, None);
+    }
+
+    #[gpui::test]
+    async fn scenario_a_busy_thread_does_not_hold_up_the_others(cx: &mut TestAppContext) {
+        let harness = Harness::new(cx);
+        let busy = harness.stopped(100, cx);
+        let free = harness.stopped(200, cx);
+        harness.reply.set(Reply::Busy);
+        harness.pass(3600, cx);
+        harness.reply.set(Reply::Sent);
+        harness.pass(1, cx);
+        assert_eq!(harness.sent(), [free]);
+        harness.pass(GAP_SECONDS, cx);
+        assert_eq!(harness.sent(), [free, busy]);
     }
 
     fn local(text: &str) -> civil::DateTime {

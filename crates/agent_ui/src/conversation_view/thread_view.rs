@@ -2834,9 +2834,14 @@ impl ThreadView {
             || self.thread.read(cx).status() != ThreadStatus::Idle
             || self.is_loading_contents
             || self.externally_controlled
-            || self.has_queued_messages()
         {
             return Outcome::Busy;
+        }
+        if self.has_queued_messages() {
+            return match unattended {
+                Unattended::Resume => self.send_queued_as_resume(&runs, window, cx),
+                Unattended::Scheduled(_) => Outcome::Busy,
+            };
         }
         let text = unattended.text();
         // Sending counts as stepping in, which clears the firing state.
@@ -2851,6 +2856,38 @@ impl ThreadView {
             cx,
         );
         runs.update(cx, |runs, _| runs.sent_as(still_firing));
+        Outcome::Sent
+    }
+
+    /// A message you queued is how the thread carries on, so nothing else is added.
+    fn send_queued_as_resume(
+        &mut self,
+        runs: &Entity<ScheduledRuns>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Outcome {
+        let Some(entry) = self.message_queue.first() else {
+            return Outcome::Busy;
+        };
+        // With the cursor in it, it may be half edited.
+        if entry.editor.focus_handle(cx).is_focused(window) {
+            return Outcome::Busy;
+        }
+        let id = entry.id;
+        if !self.validate_queued_entry(id, cx) {
+            let thread_id = self.root_thread_id;
+            runs.update(cx, |runs, cx| {
+                let reason = "A queued message could not be sent, so this needs you";
+                runs.needs_you(thread_id, reason, cx);
+            });
+            return Outcome::Busy;
+        }
+        let Some(entry) = self.message_queue.remove(id) else {
+            return Outcome::Busy;
+        };
+        // The limit paused the queue; the rest follow as usual.
+        self.message_queue.resume();
+        self.dispatch_queued_entry(entry, QueuedMessageDispatchSource::Automatic, window, cx);
         Outcome::Sent
     }
 
