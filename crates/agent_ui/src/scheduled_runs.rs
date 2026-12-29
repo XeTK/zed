@@ -43,8 +43,8 @@ pub struct Resume {
     /// Lower for a thread that stopped earlier. Threads on the same limit share a reset
     /// time, so this decides which resumes first.
     queued: i64,
-    /// Not before this, because the thread was busy. Not stored: after a restart it is
-    /// simply tried at once.
+    /// Not before this, because the thread was busy. Not stored: after a restart only
+    /// the reset time decides when the resume is due.
     retry_at: Option<i64>,
 }
 
