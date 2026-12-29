@@ -5269,6 +5269,7 @@ fn user_message_byte_len(message: &LanguageModelRequestMessage) -> usize {
             | MessageContent::ToolResult(_)
             | MessageContent::ToolUse(_)
             | MessageContent::Compaction(_)
+            | MessageContent::ToolSet(_)
             | MessageContent::ReasoningEffort { .. } => 0,
         })
         .sum()
@@ -5307,6 +5308,7 @@ fn truncate_user_message_to_byte_budget(
             | MessageContent::ToolResult(_)
             | MessageContent::ToolUse(_)
             | MessageContent::Compaction(_)
+            | MessageContent::ToolSet(_)
             | MessageContent::ReasoningEffort { .. } => {}
         }
     }
