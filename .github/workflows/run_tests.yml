@@ -159,7 +159,7 @@ jobs:
     - name: steps::setup_pnpm
       uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
       with:
-        version: '9'
+        version: '12'
     - name: steps::prettier
       run: ./script/prettier
     - name: steps::cargo_fmt
