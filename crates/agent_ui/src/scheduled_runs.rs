@@ -88,7 +88,7 @@ impl Repeat {
     /// Steps through calendar days, so the time of day survives daylight saving.
     fn next(self, first: civil::DateTime, after: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
         let mut date = after
-            .to_zoned(zone.clone())
+            .to_zoned_datetime(zone.clone())
             .date()
             .yesterday()
             .ok()?
@@ -107,7 +107,7 @@ impl Repeat {
             if matches {
                 let time = date
                     .to_datetime(first.time())
-                    .to_zoned(zone.clone())
+                    .to_zoned_datetime(zone.clone())
                     .ok()?
                     .timestamp();
                 if time > after {
@@ -163,7 +163,7 @@ pub fn parse_when(text: &str, now: Timestamp, zone: &TimeZone) -> Option<civil::
         );
     }
     let time = time_of_day(text)?;
-    let now = now.to_zoned(zone.clone()).datetime();
+    let now = now.to_zoned_datetime(zone.clone()).datetime();
     let today = now.date().to_datetime(time);
     // The minute being typed in still counts as today.
     if (time.hour(), time.minute()) >= (now.time().hour(), now.time().minute()) {
@@ -891,7 +891,7 @@ pub fn parse_reset(message: &str, now: Timestamp) -> Option<Timestamp> {
     let time = parse_time(time)?;
     // A message read just after its reset must not be taken to mean tomorrow.
     let earliest = now.checked_sub(SignedDuration::from_mins(10)).ok()?;
-    let today = now.to_zoned(zone.clone()).date();
+    let today = now.to_zoned_datetime(zone.clone()).date();
     let dates = match date {
         [] => vec![today.yesterday().ok()?, today, today.tomorrow().ok()?],
         [month, day, year @ ..] => {
@@ -912,7 +912,7 @@ pub fn parse_reset(message: &str, now: Timestamp) -> Option<Timestamp> {
         _ => return None,
     };
     dates.into_iter().find_map(|date| {
-        let ambiguous = zone.to_ambiguous_zoned(date.to_datetime(time));
+        let ambiguous = zone.to_ambiguous_zoned_datetime(date.to_datetime(time));
         // When the clocks go back the same time happens twice.
         [ambiguous.clone().compatible(), ambiguous.later()]
             .into_iter()
@@ -967,8 +967,8 @@ pub fn limit_reset(
 /// "14:05", with the day when it is not today.
 pub fn describe_time(time: Timestamp, now: Timestamp) -> Result<String> {
     let zone = TimeZone::system();
-    let time = time.to_zoned(zone.clone());
-    let format = if time.date() == now.to_zoned(zone).date() {
+    let time = time.to_zoned_datetime(zone.clone());
+    let format = if time.date() == now.to_zoned_datetime(zone).date() {
         "%H:%M"
     } else {
         "%a %-d %b, %H:%M"

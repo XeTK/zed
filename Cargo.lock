@@ -533,7 +533,7 @@ dependencies = [
  "image",
  "indoc",
  "itertools 0.14.0",
- "jiff 0.2.15",
+ "jiff 1.1.1",
  "jsonschema",
  "language",
  "language_model",
