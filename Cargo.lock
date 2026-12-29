@@ -6364,7 +6364,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -17270,7 +17270,7 @@ name = "settings_macros"
 version = "0.1.0"
 dependencies = [
  "quote",
- "syn 2.0.117",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -17905,7 +17905,7 @@ version = "0.1.0"
 dependencies = [
  "sqlez",
  "sqlformat",
- "syn 2.0.117",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -20157,7 +20157,7 @@ version = "0.1.0"
 dependencies = [
  "component",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.12",
  "ui",
 ]
 
@@ -20427,7 +20427,7 @@ version = "0.1.0"
 dependencies = [
  "perf",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.12",
 ]
 
 [[package]]
