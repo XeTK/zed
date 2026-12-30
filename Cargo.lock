@@ -3118,7 +3118,7 @@ dependencies = [
  "tempfile",
  "util",
  "uuid",
- "walkdir",
+ "walkdir 3.1.1",
  "windows 0.62.2",
  "windows_resources",
 ]
@@ -4292,7 +4292,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tinytemplate",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -4995,7 +4995,7 @@ dependencies = [
  "shlex 2.0.1",
  "ui",
  "util",
- "walkdir",
+ "walkdir 3.1.1",
  "workspace",
  "worktree",
  "yaml-rust2",
@@ -8875,7 +8875,7 @@ dependencies = [
  "memchr",
  "regex-automata",
  "same-file",
- "walkdir",
+ "walkdir 2.5.0",
  "winapi-util",
 ]
 
@@ -9403,7 +9403,7 @@ dependencies = [
  "jni-sys 0.3.0",
  "log",
  "thiserror 1.0.69",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-sys 0.45.0",
 ]
 
@@ -9420,7 +9420,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-link 0.2.1",
 ]
 
@@ -10183,9 +10183,9 @@ checksum = "2c4a545a15244c7d945065b5d392b2d2d7f21526fba56ce51467b06ed445e8f7"
 
 [[package]]
 name = "libc"
-version = "0.2.186"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libdbus-sys"
@@ -12058,7 +12058,7 @@ dependencies = [
  "notify-types",
  "objc2-core-foundation",
  "objc2-core-services",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-sys 0.61.2",
  "xxhash-rust",
 ]
@@ -16290,7 +16290,7 @@ dependencies = [
  "include-flate",
  "rust-embed-impl",
  "rust-embed-utils",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -16303,7 +16303,7 @@ dependencies = [
  "quote",
  "rust-embed-utils",
  "syn 2.0.117",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -16314,7 +16314,7 @@ checksum = "5bcdef0be6fe7f6fa333b1073c949729274b05f123a0ad7efcb8efd878e5c3b1"
 dependencies = [
  "globset",
  "sha2 0.10.9",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -20360,7 +20360,7 @@ dependencies = [
  "unicase",
  "url",
  "util_macros",
- "walkdir",
+ "walkdir 3.1.1",
  "which",
  "windows 0.62.2",
 ]
@@ -20602,6 +20602,18 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -23530,7 +23542,7 @@ dependencies = [
  "log",
  "pathfinder_geometry",
  "pathfinder_simd",
- "walkdir",
+ "walkdir 2.5.0",
  "winapi",
  "yeslogic-fontconfig-sys",
 ]
