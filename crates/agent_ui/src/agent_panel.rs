@@ -4479,7 +4479,8 @@ impl AgentPanel {
             .iter()
             .filter(|(_id, view)| {
                 let view = view.read(cx);
-                if view.has_pending_selections() || view.has_saved_input() {
+                // Nothing is saved until the agent connects, so unloading now loses the thread.
+                if view.is_loading() || view.has_pending_selections() || view.has_saved_input() {
                     return false;
                 }
                 let Some(thread_view) = view.root_thread_view() else {
@@ -14132,6 +14133,107 @@ mod tests {
         assert_eq!(created_later["created"], true);
         assert!(pending_approval(&mut cx).is_none());
         assert_eq!(threads_started_with_it(&mut cx), 2);
+    }
+
+    #[gpui::test]
+    async fn test_a_new_thread_can_be_found_while_its_agent_is_still_starting(
+        cx: &mut TestAppContext,
+    ) {
+        use futures::FutureExt as _;
+        use settings::{ThreadControlMode, ThreadControlPermission};
+        let (panel, mut cx, _) = setup_panel_with_thread(cx).await;
+        set_thread_control(
+            ThreadControlMode::ReadWrite,
+            ThreadControlPermission::Allow,
+            &[],
+            &mut cx,
+        );
+        // Any thread that may be unloaded is, as soon as another one is opened.
+        cx.update(|_, cx| {
+            let mut settings = AgentSettings::get_global(cx).clone();
+            settings.max_idle_retained_threads = 0;
+            AgentSettings::override_global(settings, cx);
+        });
+        let gate_agent = |cx: &mut VisualTestContext| {
+            let (open_gate, gate) = futures::channel::oneshot::channel();
+            panel.update(cx, |panel, cx| {
+                panel.connection_store.update(cx, |store, cx| {
+                    store.restart_connection(
+                        Agent::Custom {
+                            id: "modelled".into(),
+                        },
+                        Rc::new(GatedModelServer {
+                            connection: StubAgentConnection::new(),
+                            gate: gate.shared(),
+                        }),
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            open_gate
+        };
+        let start = async |text: &str, cx: &mut VisualTestContext| {
+            let task = start_control_call(
+                "create_thread",
+                json!({ "project": "/project", "agent": "modelled", "text": text }),
+                cx,
+            );
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(15));
+            cx.run_until_parked();
+            task.await.unwrap()
+        };
+        let listed = async |id: &str, cx: &mut VisualTestContext| {
+            let list = control_call("list_threads", json!({}), cx).await.unwrap();
+            list["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|thread| thread["id"] == id)
+                .map(|thread| thread["status"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        let open_gate = gate_agent(&mut cx);
+        let created = start("go", &mut cx).await;
+        assert_eq!(created["created"], true);
+        assert_eq!(created["status"], "starting");
+        let id = created["id"].as_str().unwrap().to_string();
+        start("and another", &mut cx).await;
+        for method in ["get_thread", "get_handoff"] {
+            let found = control_call(method, json!({ "id": id }), &mut cx)
+                .await
+                .unwrap();
+            assert_eq!(found["status"], "starting", "{method}: {found}");
+        }
+        assert_eq!(listed(&id, &mut cx).await, [json!("starting")]);
+        let error = control_call("rename_thread", json!({ "id": id, "title": "x" }), &mut cx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("still starting"), "{error}");
+
+        open_gate.send(()).unwrap();
+        cx.run_until_parked();
+        let found = control_call("get_handoff", json!({ "id": id }), &mut cx)
+            .await
+            .unwrap();
+        assert_ne!(found["status"], "starting", "{found}");
+        assert_eq!(listed(&id, &mut cx).await.len(), 1);
+
+        // An agent that never starts leaves the thread findable, and says why.
+        let open_gate = gate_agent(&mut cx);
+        let id = start("go", &mut cx).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        drop(open_gate);
+        cx.run_until_parked();
+        let found = control_call("get_handoff", json!({ "id": id }), &mut cx)
+            .await
+            .unwrap();
+        assert_eq!(found["status"], "failed_to_start", "{found}");
+        assert_eq!(listed(&id, &mut cx).await, [json!("failed_to_start")]);
     }
 
     /// Makes `modelled`, an external agent with these models, available to the panel.

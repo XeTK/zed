@@ -221,7 +221,7 @@ jobs:
     - name: steps::setup_node
       uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
       with:
-        node-version: '24'
+        node-version: '26'
         check-latest: true
         package-manager-cache: false
     - name: steps::cargo_install_nextest
@@ -454,7 +454,7 @@ jobs:
     - name: steps::setup_node
       uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
       with:
-        node-version: '24'
+        node-version: '26'
         check-latest: true
         package-manager-cache: false
     - name: steps::setup_sentry
@@ -521,7 +521,7 @@ jobs:
     - name: steps::setup_node
       uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
       with:
-        node-version: '24'
+        node-version: '26'
         check-latest: true
         package-manager-cache: false
     - name: steps::setup_sentry

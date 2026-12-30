@@ -7,7 +7,9 @@ use super::model;
 use super::policy::{
     Approval, Capability, Policy, authorize, authorize_in_modal, ensure_not_denied,
 };
-use super::{find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt};
+use super::{
+    find_thread_metadata, host_name, live_conversation_views, truncate_for_prompt, unsaved_thread,
+};
 use crate::DEFAULT_THREAD_TITLE;
 use crate::agent_panel::CreateThreadOptions;
 use crate::conversation_view::ConversationView;
@@ -37,6 +39,8 @@ use workspace::{MultiWorkspace, OpenMode, Workspace};
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
 const OPEN_THREAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// How many tenths of a second `create_thread` waits for a new thread to be saved.
+const SAVE_THREAD_POLLS: usize = 100;
 
 fn parse<T: for<'de> Deserialize<'de>>(params: Value, what: &str) -> Result<T> {
     serde_json::from_value(params).with_context(|| format!("{what} was given the wrong arguments"))
@@ -580,8 +584,23 @@ pub async fn create_thread(raw: Value, cx: &mut AsyncApp) -> Result<Value> {
             )
         })
     })??;
-    cx.update(|cx| a2ui_preview::message_sent(&thread_id.to_key_string(), cx));
-    Ok(json!({ "created": true, "id": thread_id.to_key_string() }))
+    let id = thread_id.to_key_string();
+    cx.update(|cx| a2ui_preview::message_sent(&id, cx));
+    for _ in 0..SAVE_THREAD_POLLS {
+        match cx.update(|cx| unsaved_thread(&id, cx)) {
+            Some(thread) if thread["status"] == "starting" => {}
+            _ => break,
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    }
+    let mut result = json!({ "created": true, "id": id });
+    if let Some(thread) = cx.update(|cx| unsaved_thread(&id, cx)) {
+        result["status"] = thread["status"].clone();
+        result["message"] = thread["message"].clone();
+    }
+    Ok(result)
 }
 
 /// What the approval prompt says about the model.
