@@ -8,7 +8,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "danger": "13.0.8",
+    "danger": "14.2.2",
     "danger-plugin-pr-hygiene": "0.7.1",
     "typescript": "5.9.3"
   }
