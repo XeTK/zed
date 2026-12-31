@@ -8,7 +8,9 @@
     "helpers:pinGitHubActionDigests",
     "group:serdeMonorepo"
   ],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "timezone": "America/New_York",
   "schedule": ["after 3pm on Wednesday"],
   "prFooter": "Release Notes:\n\n- N/A",
