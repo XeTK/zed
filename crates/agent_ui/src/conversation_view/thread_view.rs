@@ -13175,6 +13175,7 @@ impl ThreadView {
     ) -> AnyElement {
         let menu_id = format!("agent-output-image-menu-{entry_ix}-{}", image.id);
         let image = img(image)
+            .debug_selector(|| "agent-output-image-picture".into())
             .max_w_96()
             .max_h_96()
             .object_fit(ObjectFit::ScaleDown);
@@ -13182,7 +13183,8 @@ impl ThreadView {
             let url = SharedString::from(location.path.to_string_lossy().into_owned());
             let workspace = self.workspace.clone();
             right_click_menu(menu_id)
-                .trigger(move |_, _, _| image)
+                // Directly inside the menu, a tall image ignores its maximum height.
+                .trigger(move |_, _, _| v_flex().child(image))
                 .maybe_menu(move |window, cx| {
                     let entries = link_menu_entries(url.clone(), &workspace, cx);
                     (!entries.is_empty())
