@@ -14396,6 +14396,65 @@ pub(crate) mod tests {
         );
     }
 
+    async fn assert_tall_image_stays_in_its_box(
+        locations: Vec<acp_v1::ToolCallLocation>,
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::UpdateGlobal as _;
+
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.agent.get_or_insert_default().expand_image_card = Some(true);
+                });
+            });
+        });
+
+        // A blank 400x1600 PNG: the shape of a phone screenshot.
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAZAAQAAAAB/XSnAAAAAZklEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+Bj7PAAFxjje8AAAAAElFTkSuQmCC";
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::ToolCall(
+            acp_v1::ToolCall::new(acp_v1::ToolCallId::new("screenshot"), "Read screenshot")
+                .kind(acp_v1::ToolKind::Read)
+                .status(acp_v1::ToolCallStatus::Completed)
+                .locations(locations)
+                .content(vec![acp_v1::ToolCallContent::Content(
+                    acp_v1::Content::new(acp_v1::ContentBlock::Image(acp_v1::ImageContent::new(
+                        image,
+                        "image/png",
+                    ))),
+                )]),
+        )]);
+        let (_conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Show an image", cx).await;
+
+        let container = cx
+            .debug_bounds("agent-output-image")
+            .expect("the image card should be rendered");
+        let picture = cx
+            .debug_bounds("agent-output-image-picture")
+            .expect("the picture should be rendered");
+        assert!(
+            picture.size.height > px(100.) && picture.bottom() <= container.bottom() + px(1.),
+            "the picture must not be drawn over the messages below it: picture {picture:?}, container {container:?}",
+        );
+    }
+
+    #[gpui::test]
+    async fn test_tall_image_stays_in_its_box(cx: &mut TestAppContext) {
+        assert_tall_image_stays_in_its_box(Vec::new(), cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_tall_image_with_a_location_stays_in_its_box(cx: &mut TestAppContext) {
+        assert_tall_image_stays_in_its_box(
+            vec![acp_v1::ToolCallLocation::new("/project/screenshot.png")],
+            cx,
+        )
+        .await;
+    }
+
     #[gpui::test]
     async fn test_mixed_assistant_content_search_and_copy_preserve_order(cx: &mut TestAppContext) {
         init_test(cx);
