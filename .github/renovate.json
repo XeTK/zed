@@ -17,6 +17,11 @@
   "ignorePaths": ["**/node_modules/**"],
   "packageRules": [
     {
+      "description": "Fork: Rust dependency updates come from upstream Zed, not from here.",
+      "matchManagers": ["cargo"],
+      "enabled": false
+    },
+    {
       "description": "Group wasmtime crates together.",
       "groupName": "wasmtime",
       "matchPackageNames": ["wasmtime{/,}**"]
